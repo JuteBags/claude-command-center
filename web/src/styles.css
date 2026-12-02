@@ -1011,3 +1011,8 @@ textarea:focus, input:not([type="checkbox"]):focus { border-color: var(--border-
 .st-dot.sync { background: var(--work); animation: pulse 1.2s infinite; }
 .stale-note { display: flex; align-items: center; gap: 8px; }
 .stale-note .spin { width: 11px; height: 11px; border-width: 1.5px; }
+/* old numbers look old */
+.limits.stale .limit, .agent-stats.stale { opacity: .55; }
+.agent-stats.stale .num, .agent-stats.stale .rm-val { color: var(--faint); stroke: var(--faint); }
+.limit.is-reset .lim-v { color: var(--faint); font-style: italic; }
+.lim-asof { margin-top: -2px; }
