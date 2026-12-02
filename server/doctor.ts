@@ -28,7 +28,7 @@ export async function doctor(opts: { ci?: boolean } = {}): Promise<Check[]> {
   add('npm packages installed', fs.existsSync(path.join(root, 'node_modules', 'ws')), root, 'npm ci');
   add('web app built', fs.existsSync(path.join(root, 'web', 'dist', 'index.html')), 'web/dist', 'npm run build');
   add('CCC_HOME is private (0700)', !linux || mode(CCC_HOME) === 0o700, `${CCC_HOME} ${linux ? (mode(CCC_HOME) >= 0 ? mode(CCC_HOME).toString(8) : 'missing') : ''}`.trim(), `chmod 700 ${CCC_HOME}`);
-  for (const f of ['secrets.json', 'auth.json']) {
+  for (const f of ['secrets.json', 'auth.json', 'ccc.db', 'ccc.db-wal', 'ccc.db-shm', 'install-state', 'guard.json', 'config.json']) {
     const p = path.join(CCC_HOME, f);
     if (fs.existsSync(p) && linux) add(`${f} is 0600`, mode(p) === 0o600, mode(p).toString(8), `chmod 600 ${p}`);
   }

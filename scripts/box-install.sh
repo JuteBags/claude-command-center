@@ -52,7 +52,7 @@ note() { printf '    %s\n' "$*"; }
 warn() { printf '\033[33m    ! %s\033[0m\n' "$*"; }
 run()  { if [ "$DRY" = 1 ]; then printf '    [dry-run] %s\n' "$*"; else "$@"; fi; }
 sudo_() { if [ "$(id -u)" = 0 ]; then run "$@"; else run sudo "$@"; fi; }
-record() { [ "$DRY" = 1 ] && return 0; mkdir -p "$CCC_HOME"; touch "$STATE"; grep -qxF "$1" "$STATE" || echo "$1" >> "$STATE"; }
+record() { [ "$DRY" = 1 ] && return 0; mkdir -p "$CCC_HOME"; touch "$STATE"; chmod 600 "$STATE"; grep -qxF "$1" "$STATE" || echo "$1" >> "$STATE"; }
 recorded() { [ -f "$STATE" ] && grep -qxF "$1" "$STATE"; }
 ask_yes() { # ask_yes "question" -> 0 for yes
   [ -t 0 ] || return 1

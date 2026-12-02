@@ -38,7 +38,7 @@ export interface Config {
   terminal: { cols: number; rows: number };
   /** Added to every agent's system prompt (empty string to turn off). */
   appendSystemPrompt: string;
-  /** Public listener (127.0.0.1 only) for Tailscale Funnel: passkey or password + TOTP login. null = off. */
+  /** Public listener (127.0.0.1 only) for Tailscale Funnel: passkey or authenticator-code sign-in. null = off. */
   publicPort: number | null;
   /** Host names the public listener answers to (the Funnel name, e.g. box.tailnet.ts.net). Set by box-install. */
   publicHosts: string[];

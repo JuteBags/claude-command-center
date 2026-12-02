@@ -1,7 +1,9 @@
 {
+  "id": "/",
   "name": "Claude Command Center",
   "short_name": "Command Center",
   "start_url": "/",
+  "scope": "/",
   "display": "standalone",
   "background_color": "#1d1c1a",
   "theme_color": "#1d1c1a",

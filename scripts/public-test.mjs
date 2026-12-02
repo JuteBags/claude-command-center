@@ -123,7 +123,7 @@ try {
   r = await req(PRIV, 'GET', '/api/state', { host: '127.0.0.1', headers: { authorization: `Bearer ${tok}` } });
   check('the private listener still works with the token', r.s === 200, r.s);
   const audit = r.s === 200 ? (await req(PRIV, 'GET', '/api/audit', { host: '127.0.0.1', headers: { authorization: `Bearer ${tok}` } })).j : [];
-  check('audit log has the sign-ins, failures and the IP block', ['login', 'login-failed', 'login-ip-blocked', 'recovery-code-used'].every((a) => audit.some((x) => x.action === a)), audit.map((x) => x.action).join(','));
+  check('audit log has the sign-ins, failures and the IP block', ['login', 'logout', 'login-failed', 'login-ip-blocked', 'recovery-code-used'].every((a) => audit.some((x) => x.action === a)), audit.map((x) => x.action).join(','));
 } finally {
   d.kill();
   await new Promise((r) => setTimeout(r, 300));

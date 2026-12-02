@@ -34,18 +34,37 @@ export async function enablePush(): Promise<PushStatus> {
   const key = getState().vapidPublicKey;
   if (!key) { toast('Server has no push key yet', 'error'); return 'off'; }
   const perm = await Notification.requestPermission();
-  if (perm !== 'granted') { toast('Notifications are blocked in the browser settings', 'warn'); return perm === 'denied' ? 'denied' : 'off'; }
-  const reg = await registration();
-  await navigator.serviceWorker.ready;
-  let sub = await reg.pushManager.getSubscription();
-  // A key change on the server (new secrets) invalidates old subscriptions.
-  const want = keyBytes(key);
-  const have = sub?.options.applicationServerKey ? new Uint8Array(sub.options.applicationServerKey) : null;
-  if (sub && (!have || have.length !== want.length || have.some((b, i) => b !== want[i]))) { await sub.unsubscribe(); sub = null; }
-  sub ??= await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: want as BufferSource });
-  const r = await api.pushSubscribe(sub.toJSON()) as { count?: number };
-  setState({ pushSubscriptions: r?.count ?? getState().pushSubscriptions });
-  return 'on';
+  if (perm !== 'granted') {
+    report('permission', perm);
+    toast('Notifications are blocked in the browser settings', 'warn');
+    return perm === 'denied' ? 'denied' : 'off';
+  }
+  let step = 'service-worker';
+  try {
+    const reg = await registration();
+    await navigator.serviceWorker.ready;
+    let sub = await reg.pushManager.getSubscription();
+    // A key change on the server (new secrets) invalidates old subscriptions.
+    const want = keyBytes(key);
+    const have = sub?.options.applicationServerKey ? new Uint8Array(sub.options.applicationServerKey) : null;
+    if (sub && (!have || have.length !== want.length || have.some((b, i) => b !== want[i]))) { await sub.unsubscribe(); sub = null; }
+    step = 'subscribe';
+    sub ??= await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: want as BufferSource });
+    step = 'save';
+    const r = await api.pushSubscribe(sub.toJSON()) as { count?: number };
+    setState({ pushSubscriptions: r?.count ?? getState().pushSubscriptions });
+    return 'on';
+  } catch (e: any) {
+    report(step, e?.message ?? String(e));
+    // Browsers without a push service (some Chromium forks) still get notifications while the app is open.
+    toast(step === 'subscribe' ? 'This browser has no push service; notifications show only while the app is open' : `Could not turn on notifications: ${e?.message ?? e}`, 'warn');
+    return 'off';
+  }
+}
+
+/** Tell the daemon why push failed (lands in the audit log). */
+function report(step: string, error: string) {
+  void fetch('/api/push/report', { method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json', 'x-ccc': '1' }, body: JSON.stringify({ step, error }) }).catch(() => {});
 }
 
 export async function disablePush(): Promise<PushStatus> {

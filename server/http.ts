@@ -79,7 +79,7 @@ async function readBody(req: http.IncomingMessage, limit = 1_000_000): Promise<a
 
 export function startServer(cfg: Config, secrets: Secrets, store: Store, mgr: AgentManager, pusher: Pusher) {
   // Two listeners. PRIVATE (cfg.port, loopback): owner token, CLI, Claude's hooks, SSH-tunnel access.
-  // PUBLIC (cfg.publicPort, the Tailscale Funnel target): passkey or password + TOTP sessions; no hooks, no token.
+  // PUBLIC (cfg.publicPort, the Tailscale Funnel target): passkey or authenticator-code sessions; no hooks, no token.
   const allowedHosts = new Set(['localhost', '127.0.0.1', '[::1]', ...cfg.allowedHosts.map((h) => h.toLowerCase())]);
   const publicHosts = new Set(cfg.publicHosts.map((h) => h.toLowerCase()));
   const hostOf = (req: http.IncomingMessage) => (req.headers.host ?? '').toLowerCase().replace(/:\d+$/, '');
@@ -263,8 +263,16 @@ export function startServer(cfg: Config, secrets: Secrets, store: Store, mgr: Ag
       const b = await readBody(req);
       if (!b?.subscription?.endpoint) throw new HttpError(400, 'subscription required');
       pusher.subscribe(b.subscription);
-      store.audit('owner', 'push:subscribe', null);
+      let service = '?';
+      try { service = new URL(b.subscription.endpoint).host; } catch { /* odd endpoint */ }
+      store.audit('owner', 'push:subscribe', null, { service, ua: String(req.headers['user-agent'] ?? '').slice(0, 200) });
       return json(res, 200, { ok: true, count: pusher.count() });
+    }
+    if (m === 'POST' && p === '/api/push/report') {
+      // The browser could not subscribe (no push service, blocked, …): keep a trace for debugging.
+      const b = await readBody(req, 4096);
+      store.audit('owner', 'push:failed', null, { step: String(b.step ?? '').slice(0, 40), error: String(b.error ?? '').slice(0, 300), ua: String(req.headers['user-agent'] ?? '').slice(0, 200) });
+      return json(res, 200, { ok: true });
     }
     if (m === 'POST' && p === '/api/push/unsubscribe') {
       const b = await readBody(req);
@@ -323,7 +331,9 @@ export function startServer(cfg: Config, secrets: Secrets, store: Store, mgr: Ag
         if (url.pathname === '/api/login' && req.method === 'POST') return await login(req, res);
         if (url.pathname === '/api/logout' && req.method === 'POST') {
           const sid = cookie(req, SESSION_COOKIE);
+          const how = sessionHow(req);
           if (sid) store.dropSession(sessionHash(sid));
+          if (how) store.audit('owner', 'logout', null, { via: `public:${how}`, ip: clientIp(req), ua: String(req.headers['user-agent'] ?? '').slice(0, 200) });
           res.writeHead(200, { 'content-type': 'application/json', 'set-cookie': `${SESSION_COOKIE}=; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=0` });
           return res.end('{"ok":true}');
         }
@@ -407,7 +417,7 @@ export function startServer(cfg: Config, secrets: Secrets, store: Store, mgr: Ag
 
   server.listen(cfg.port, cfg.bind);
   if (cfg.publicPort) {
-    if (!readAuth() && !store.passkeys().length) console.error('[ccc] public listener NOT started: no login set up yet. Run `ccc passwd` (and `ccc passkey-link`), then restart.');
+    if (!readAuth() && !store.passkeys().length) console.error('[ccc] public listener NOT started: no login set up yet. Run `ccc totp`, then restart.');
     else if (!publicHosts.size) console.error('[ccc] public listener NOT started: publicHosts is empty in config.json (the Funnel name).');
     else {
       const pubServer = http.createServer(handler(true));

@@ -1,4 +1,5 @@
 // SQLite registry (node:sqlite, no native build): agents, audit log, push subscriptions.
+import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { CCC_HOME, type PermissionMode } from './config.ts';
@@ -47,6 +48,9 @@ export interface PasskeyRow {
 export class Store {
   db: DatabaseSync;
   constructor(file = path.join(CCC_HOME, 'ccc.db')) {
+    // Private files: create the database 0600 before SQLite does (its -wal/-shm copy the main file's mode).
+    if (!fs.existsSync(file)) fs.writeFileSync(file, '', { mode: 0o600 });
+    for (const f of [file, `${file}-wal`, `${file}-shm`]) { try { fs.chmodSync(f, 0o600); } catch { /* not there yet */ } }
     this.db = new DatabaseSync(file);
     this.db.exec(`
       PRAGMA journal_mode = WAL;
