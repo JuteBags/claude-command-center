@@ -217,6 +217,10 @@ export class AgentManager extends EventEmitter {
     super();
     this.cfg = cfg; this.secrets = secrets; this.store = store; this.backend = backend; this.push = push;
     this.voice = new VoiceRig(cfg.backend, cfg.voice ?? 'auto');
+    // The last known numbers survive restarts and quiet times (shown with their "as of" time).
+    this.limits = store.setting<Limits | null>('limits', null as unknown as Limits) ?? null;
+    if (this.limits && !('at' in this.limits)) this.limits = null;
+    for (const [id, st] of Object.entries(store.setting<Record<string, AgentStats>>('agentStats', {}))) this.stats.set(id, st);
     this.setMaxListeners(100);
   }
 
@@ -532,9 +536,13 @@ export class AgentManager extends EventEmitter {
       const lim: Limits = { fiveHour: win(rl.five_hour), week: win(rl.seven_day ?? rl.weekly), at: Date.now() };
       const changed = JSON.stringify([lim.fiveHour, lim.week]) !== JSON.stringify([this.limits?.fiveHour, this.limits?.week]);
       this.limits = lim;
+      this.store.setSetting('limits', lim);
       if (changed) this.emit('limits', lim);
     }
-    if (!prev || prev.contextPct !== next.contextPct || prev.model !== next.model || prev.costUsd !== next.costUsd) this.emitAgent(id);
+    if (!prev || prev.contextPct !== next.contextPct || prev.model !== next.model || prev.costUsd !== next.costUsd) {
+      this.store.setSetting('agentStats', Object.fromEntries(this.stats));
+      this.emitAgent(id);
+    }
   }
 
   notifyPrefs(): NotifyPrefs { return this.store.setting('notify', DEFAULT_NOTIFY); }
