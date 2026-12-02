@@ -18,7 +18,7 @@ try {
   check('process list has rows with pid/user/cpu/rss/command', snap.processes.length > 5 && snap.processes.every((p) => p.pid > 0 && p.user && typeof p.cpu === 'number' && p.command !== undefined));
   const a = snap.agents.find((x) => x.agentId === ID);
   check('the fake agent is found by its tmux pane', !!a, JSON.stringify(snap.agents.map((x) => x.agentId)));
-  const kids = a?.procs.filter((p) => /sleep 30[12]/.test(p.command)) ?? [];
+  const kids = a?.procs.filter((p) => /^sleep 30[12]$/.test(p.command)) ?? [];
   check('its tree holds both children', kids.length === 2, JSON.stringify(a?.procs.map((p) => p.command)));
   check('sums are numbers', typeof a?.cpu === 'number' && a.rssKb > 0);
   check('system rates and load are there', Array.isArray(snap.system.load) && snap.system.cpus > 0);

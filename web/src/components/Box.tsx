@@ -6,7 +6,7 @@ import { toast, useStore } from '../store.ts';
 import type { AuditRow } from '../types.ts';
 import { ago, bytes, setVerbosity, shortPath, useVerbosity } from '../util.ts';
 import { Icon } from './Icon.tsx';
-import { SecuritySection } from './SignIn.tsx';
+import { SecuritySection } from './Security.tsx';
 
 function Meter({ label, value, max, text, sub }: { label: string; value: number; max: number; text: string; sub?: string }) {
   const pct = max > 0 ? Math.min(100, (value / max) * 100) : 0;

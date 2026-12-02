@@ -4,11 +4,10 @@
 // On the private address (localhost, token link) the old token-link screen shows instead.
 import { useEffect, useRef, useState } from 'react';
 import {
-  addPasskey, authStatus, deviceName, listPasskeys, passkeysSupported, removePasskey,
-  signInWithCode, signInWithPasskey, signOut, type AuthStatus, type Passkey,
+  addPasskey, authStatus, deviceName, passkeysSupported,
+  signInWithCode, signInWithPasskey, type AuthStatus,
 } from '../auth.ts';
 import { getState, toast, useStore } from '../store.ts';
-import { ago } from '../util.ts';
 import { Icon } from './Icon.tsx';
 import { Logo } from './Logo.tsx';
 
@@ -127,60 +126,5 @@ export function PasskeyNudge() {
         finally { setBusy(false); }
       }}>{busy ? <span className="spin" /> : null}Add</button>
     </div>
-  );
-}
-
-/** Settings → Security: only on the public address. Passkeys on this machine, add this device, sign out. */
-export function SecuritySection() {
-  const [st, setSt] = useState<AuthStatus | null>(null);
-  const [keys, setKeys] = useState<Passkey[] | null>(null);
-  const [busy, setBusy] = useState(false);
-  const load = async () => {
-    if (isDemo()) {
-      setSt({ signedIn: true, how: 'code', passkeys: 2, code: true, canAddPasskey: true });
-      setKeys([{ id: 'k1', name: 'Pixel 9', createdAt: Date.now() - 9 * 864e5, lastUsed: Date.now() - 2 * 36e5, synced: true },
-        { id: 'k2', name: 'Windows laptop', createdAt: Date.now() - 2 * 864e5, lastUsed: null, synced: false }]);
-      return;
-    }
-    const s = await authStatus().catch(() => null);
-    setSt(s);
-    if (s) setKeys(await listPasskeys().catch(() => []));
-  };
-  useEffect(() => { void load(); }, []);
-  if (!st) return null;
-  return (
-    <section aria-labelledby="h-sec">
-      <h2 id="h-sec" className="sec-h">Security</h2>
-      <div className="card">
-        <p className="faint small">Signed in with {st.how === 'passkey' ? 'a passkey' : 'a code'}.</p>
-        <div className="list">
-          {(keys ?? []).map((k) => (
-            <div key={k.id} className="key-row">
-              <Icon name="fingerprint" size={18} />
-              <span className="grow"><span className="row-name">{k.name}</span><span className="faint small"> · {k.lastUsed ? `used ${ago(k.lastUsed)} ago` : 'not used yet'}{k.synced ? ' · synced' : ''}</span></span>
-              <button className="btn small ghost" onClick={async () => {
-                if (isDemo()) { setKeys((ks) => (ks ?? []).filter((x) => x.id !== k.id)); return; }
-                try { await removePasskey(k.id); toast(`Removed ${k.name}`); void load(); } catch (e: any) { toast(e?.message ?? 'Could not remove', 'error'); }
-              }}>Remove</button>
-            </div>
-          ))}
-          {keys && !keys.length ? <p className="faint small pad">No passkeys yet.</p> : null}
-        </div>
-        <div className="actions">
-          {st.canAddPasskey && passkeysSupported() ? (
-            <button className="btn small" disabled={busy} onClick={async () => {
-              setBusy(true);
-              try { if (isDemo()) throw new Error('Demo: passkeys need the real daemon.'); await addPasskey(deviceName()); toast('Passkey added'); void load(); }
-              catch (e: any) { if (!cancelled(e)) toast(e?.message ?? 'Could not add the passkey', 'error'); }
-              finally { setBusy(false); }
-            }}><Icon name="fingerprint" size={15} />Add this device</button>
-          ) : st.how === 'passkey' ? <p className="faint small">To add another device, sign in on it with a code.</p> : null}
-          <button className="btn small ghost push" onClick={async () => {
-            if (isDemo()) { toast('Demo: sign out needs the real daemon'); return; }
-            try { await signOut(); } finally { location.reload(); }
-          }}>Sign out</button>
-        </div>
-      </div>
-    </section>
   );
 }
