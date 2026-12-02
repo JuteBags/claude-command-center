@@ -12,6 +12,7 @@ import type { Pusher } from './push.ts';
 import { AgentManager, HttpError } from './agents.ts';
 import { hostInfo, type HostInfo } from './host.ts';
 import * as files from './files.ts';
+import { slashCommands } from './commands.ts';
 import { claudeConfigDir } from './config.ts';
 
 export interface RuleSet { allow: string[]; ask: string[]; deny: string[] }
@@ -119,7 +120,13 @@ export function startServer(cfg: Config, secrets: Secrets, store: Store, mgr: Ag
       const b = await readBody(req);
       return json(res, 201, mgr.create(b));
     }
-    let r = /^\/api\/agents\/([^/]+)\/(files|file)$/.exec(p);
+    let r = /^\/api\/agents\/([^/]+)\/commands$/.exec(p);
+    if (m === 'GET' && r) {
+      const agent = mgr.views().find((v) => v.id === decodeURIComponent(r![1]) || v.name === decodeURIComponent(r![1]));
+      if (!agent) throw new HttpError(404, 'no such agent');
+      return json(res, 200, slashCommands(agent.cwd));
+    }
+    r = /^\/api\/agents\/([^/]+)\/(files|file)$/.exec(p);
     if (r) {
       const agent = mgr.views().find((v) => v.id === decodeURIComponent(r![1]) || v.name === decodeURIComponent(r![1]));
       if (!agent) throw new HttpError(404, 'no such agent');
