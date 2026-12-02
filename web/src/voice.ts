@@ -7,6 +7,64 @@ export const VOICE_RATE = 16000;
 export const voiceSupported = () =>
   typeof window !== 'undefined' && window.isSecureContext && !!navigator.mediaDevices?.getUserMedia && typeof MediaRecorder !== 'undefined';
 
+import { SilenceWatch, rmsOfBytes } from './silence.ts';
+
+/** Options shared by both ways of recording. */
+export interface VoiceOpts {
+  /** Stop after this much silence once the owner has spoken; 0 or missing: never. */
+  silenceMs?: number;
+  /** Called once when that silence is reached: do what tapping send does. */
+  onSilence?: () => void;
+}
+
+/**
+ * Keep the screen on while recording: a phone that dims mid-sentence can suspend the page and the mic.
+ * The browser drops the lock whenever the page is hidden, so take it again when it is visible.
+ * Returns the release function; a no-op where Wake Lock is missing (needs HTTPS) or refused.
+ */
+export function keepAwake(): () => void {
+  const wl = typeof navigator !== 'undefined' ? navigator.wakeLock : undefined;
+  if (!wl?.request) return () => {};
+  let on = true;
+  let lock: WakeLockSentinel | null = null;
+  let asking = false;
+  const take = async () => {
+    if (!on || asking || document.visibilityState !== 'visible' || (lock && !lock.released)) return;
+    asking = true;
+    try {
+      const l = await wl.request('screen');
+      if (on) lock = l; else void l.release().catch(() => {});
+    } catch { /* not allowed (battery saver, iframe policy…): record anyway */ } finally { asking = false; }
+  };
+  const onVis = () => { if (document.visibilityState === 'visible') void take(); };
+  document.addEventListener('visibilitychange', onVis);
+  void take();
+  return () => {
+    if (!on) return;
+    on = false;
+    document.removeEventListener('visibilitychange', onVis);
+    if (lock) { void lock.release().catch(() => {}); lock = null; }
+  };
+}
+
+/** Watch an analyser for sustained silence after speech; calls onSilence once. */
+function watchSilence(an: AnalyserNode, opts: VoiceOpts) {
+  const limit = opts.silenceMs ?? 0;
+  const w = new SilenceWatch(limit);
+  const buf = new Uint8Array(an.fftSize);
+  let fired = false;
+  // A timer, not animation frames: it keeps counting if the page is in the background.
+  const timer = limit > 0 ? setInterval(() => {
+    an.getByteTimeDomainData(buf);
+    const left = w.feed(rmsOfBytes(buf), performance.now());
+    if (left === 0 && !fired) { fired = true; clearInterval(timer); opts.onSilence?.(); }
+  }, 100) : undefined;
+  return {
+    left: () => (fired ? null : w.left(performance.now())),
+    stop: () => { if (timer) clearInterval(timer); },
+  };
+}
+
 export interface Recorder {
   /** Stop and return the recording as WAV. */
   stop(): Promise<Blob>;
@@ -14,39 +72,60 @@ export interface Recorder {
   cancel(): void;
   /** 0..1 input level, for a meter. */
   level(): number;
+  /** ms until the silence auto-stop, or null while it is not counting. */
+  silenceLeft(): number | null;
   startedAt: number;
 }
 
-export async function startRecording(): Promise<Recorder> {
+export async function startRecording(opts: VoiceOpts = {}): Promise<Recorder> {
   const stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
-  const mr = new MediaRecorder(stream);
-  const chunks: Blob[] = [];
-  mr.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data); };
-  // A small analyser for the level meter.
-  const ctx = new AudioContext();
-  const an = ctx.createAnalyser();
-  an.fftSize = 512;
-  ctx.createMediaStreamSource(stream).connect(an);
-  const buf = new Uint8Array(an.fftSize);
-  const release = () => { stream.getTracks().forEach((t) => t.stop()); void ctx.close().catch(() => {}); };
-  const stopped = new Promise<void>((r) => { mr.onstop = () => r(); });
-  mr.start(250);
-  return {
-    startedAt: Date.now(),
-    level() {
-      an.getByteTimeDomainData(buf);
-      let sum = 0;
-      for (const v of buf) { const x = (v - 128) / 128; sum += x * x; }
-      return Math.min(1, Math.sqrt(sum / buf.length) * 3);
-    },
-    async stop() {
-      if (mr.state !== 'inactive') mr.stop();
-      await stopped;
-      release();
-      return toWav(new Blob(chunks, { type: mr.mimeType }));
-    },
-    cancel() { if (mr.state !== 'inactive') mr.stop(); release(); },
-  };
+  let ctx: AudioContext | null = null;
+  try {
+    const mr = new MediaRecorder(stream);
+    const chunks: Blob[] = [];
+    mr.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data); };
+    // A small analyser for the level meter; a bigger window for the silence watch.
+    ctx = new AudioContext();
+    const actx = ctx;
+    const src = ctx.createMediaStreamSource(stream);
+    const an = ctx.createAnalyser();
+    an.fftSize = 512;
+    src.connect(an);
+    const quiet = ctx.createAnalyser();
+    quiet.fftSize = 2048;
+    src.connect(quiet);
+    const buf = new Uint8Array(an.fftSize);
+    const silence = watchSilence(quiet, opts);
+    const awake = keepAwake();
+    let released = false;
+    const release = () => {
+      if (released) return;
+      released = true;
+      silence.stop(); awake();
+      stream.getTracks().forEach((t) => t.stop()); void actx.close().catch(() => {});
+    };
+    const stopped = new Promise<void>((r) => { mr.onstop = () => r(); });
+    mr.onerror = () => release();
+    mr.start(250);
+    return {
+      startedAt: Date.now(),
+      silenceLeft: () => (released ? null : silence.left()),
+      level() {
+        an.getByteTimeDomainData(buf);
+        return Math.min(1, rmsOfBytes(buf) * 3);
+      },
+      async stop() {
+        if (mr.state !== 'inactive') mr.stop();
+        try { await stopped; } finally { release(); }
+        return toWav(new Blob(chunks, { type: mr.mimeType }));
+      },
+      cancel() { if (mr.state !== 'inactive') mr.stop(); release(); },
+    };
+  } catch (e) {
+    stream.getTracks().forEach((t) => t.stop());
+    void ctx?.close().catch(() => {});
+    throw e;
+  }
 }
 
 /** Any audio the browser can decode (webm/opus, mp4/aac, wav…) → 16 kHz mono 16-bit WAV. */
@@ -88,6 +167,8 @@ export interface LiveVoice {
   cancel(): void;
   /** 0..1 input level, for a meter. */
   level(): number;
+  /** ms until the silence auto-stop, or null while it is not counting. */
+  silenceLeft(): number | null;
   startedAt: number;
 }
 
@@ -100,13 +181,18 @@ const WORKLET = `class Tap extends AudioWorkletProcessor { process(inputs) { con
  * progress (preparing → listening → transcribing with interim text → done | error).
  * Throws if the live connection is down: fall back to startRecording() + api.voice() then.
  */
-export async function startLiveVoice(agentId: string, onState: (s: LiveVoiceState) => void): Promise<LiveVoice> {
+export async function startLiveVoice(agentId: string, onState: (s: LiveVoiceState) => void, opts: VoiceOpts = {}): Promise<LiveVoice> {
   if (!wsOpen()) throw new Error('not connected');
   const stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
   const ctx = new AudioContext();
-  const url = URL.createObjectURL(new Blob([WORKLET], { type: 'text/javascript' }));
-  await ctx.audioWorklet.addModule(url);
-  URL.revokeObjectURL(url);
+  try {
+    const url = URL.createObjectURL(new Blob([WORKLET], { type: 'text/javascript' }));
+    try { await ctx.audioWorklet.addModule(url); } finally { URL.revokeObjectURL(url); }
+  } catch (e) {
+    stream.getTracks().forEach((t) => t.stop());
+    void ctx.close().catch(() => {});
+    throw e;
+  }
   const src = ctx.createMediaStreamSource(stream);
   const tap = new AudioWorkletNode(ctx, 'ccc-tap');
   src.connect(tap);
@@ -114,6 +200,12 @@ export async function startLiveVoice(agentId: string, onState: (s: LiveVoiceStat
   const mute = ctx.createGain();
   mute.gain.value = 0;
   tap.connect(mute).connect(ctx.destination);
+  // The silence watch listens on its own analyser, beside the tap.
+  const quiet = ctx.createAnalyser();
+  quiet.fftSize = 2048;
+  src.connect(quiet);
+  const silence = watchSilence(quiet, opts);
+  const awake = keepAwake();
   const rid = Math.random().toString(36).slice(2, 10);
   let done = false;
   let lvl = 0;
@@ -141,6 +233,7 @@ export async function startLiveVoice(agentId: string, onState: (s: LiveVoiceStat
   };
 
   const release = () => {
+    silence.stop(); awake();
     try { tap.port.onmessage = null; src.disconnect(); tap.disconnect(); } catch { /* gone */ }
     stream.getTracks().forEach((t) => t.stop());
     void ctx.close().catch(() => {});
@@ -155,6 +248,7 @@ export async function startLiveVoice(agentId: string, onState: (s: LiveVoiceStat
   return {
     startedAt: Date.now(),
     level: () => lvl,
+    silenceLeft: () => (done ? null : silence.left()),
     stop() { if (done) return; done = true; flush(); release(); wsSend({ type: 'voice.end', rid }); },
     cancel() { if (done) return; done = true; release(); wsSend({ type: 'voice.cancel', rid }); off(); },
   };

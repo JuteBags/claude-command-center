@@ -4,7 +4,8 @@ import { api } from '../api.ts';
 import { disablePush, enablePush, pushStatus, type PushStatus } from '../push.ts';
 import { toast, useStore } from '../store.ts';
 import type { AuditRow } from '../types.ts';
-import { ago, bytes, setVerbosity, shortPath, useVerbosity } from '../util.ts';
+import { ago, bytes, setVerbosity, setVoiceSilence, shortPath, useVerbosity, useVoiceSilence } from '../util.ts';
+import { SILENCE_CHOICES } from '../silence.ts';
 import { Icon } from './Icon.tsx';
 import { SecuritySection } from './Security.tsx';
 import { LimitsBar } from './Usage.tsx';
@@ -172,6 +173,7 @@ export function Box() {
   const [audit, setAudit] = useState<AuditRow[] | null>(null);
   const [ruleTab, setRuleTab] = useState<'deny' | 'ask' | 'allow'>('deny');
   const verbosity = useVerbosity();
+  const silence = useVoiceSilence();
 
   useEffect(() => {
     void pushStatus().then(setPush).catch(() => setPush('unsupported'));
@@ -200,6 +202,22 @@ export function Box() {
           </p>
         </div>
       </section>
+
+      {cfg?.voice ? <section aria-labelledby="h-voice">
+        <h2 id="h-voice" className="sec-h">Voice notes</h2>
+        <div className="card">
+          <p>Stop after silence</p>
+          <div className="seg" role="radiogroup" aria-label="Stop a voice note after this much silence">
+            {SILENCE_CHOICES.map((x) => (
+              <button key={x} role="radio" aria-checked={silence === x} onClick={() => setVoiceSilence(x)}>{x ? `${x} s` : 'Off'}</button>
+            ))}
+          </div>
+          <p className="faint small">
+            {silence ? `Once you've spoken, ${silence} s of quiet sends the note as if you'd tapped send.` : 'Notes run until you tap send (3 min at most).'}
+            {' '}This device only.
+          </p>
+        </div>
+      </section> : null}
 
       <section aria-labelledby="h-notify">
         <h2 id="h-notify" className="sec-h">Notifications</h2>

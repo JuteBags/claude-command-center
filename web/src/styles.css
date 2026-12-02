@@ -286,6 +286,11 @@ textarea:focus, input:not([type="checkbox"]):focus { border-color: var(--border-
 .msg.command { display: flex; justify-content: flex-end; }
 .cmd-chip { font-family: var(--mono); font-size: 12.5px; color: var(--accent); background: var(--accent-soft); padding: 3px 10px; border-radius: var(--r-ctl); }
 .msg.system { text-align: center; }
+/* A compaction: one quiet divider row; open it to read the summary as a system note, not a chat bubble. */
+.msg.compacted { display: flex; flex-direction: column; align-items: center; gap: 8px; }
+.compacted-head { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: var(--r-ctl); border: 1px dashed var(--border); }
+.compacted-head:not(:disabled):hover { background: var(--hover); color: var(--text); }
+.compacted-body { align-self: stretch; text-align: left; padding: 10px 14px; border-left: 2px solid var(--border-strong); background: var(--side); border-radius: 0 var(--r-ctl) var(--r-ctl) 0; color: var(--muted); max-height: 60vh; overflow-y: auto; }
 .typing { display: flex; align-items: center; gap: 10px; color: var(--work); font-size: 13.5px; }
 .jump { position: sticky; bottom: 12px; margin-left: auto; margin-right: 16px; display: flex; align-items: center; gap: 4px; height: 32px; padding: 0 12px; border-radius: var(--r-ctl); background: var(--raised); box-shadow: 0 6px 18px rgba(0,0,0,.35); font-size: 13px; font-weight: 600; }
 
