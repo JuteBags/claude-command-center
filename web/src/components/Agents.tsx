@@ -3,9 +3,10 @@ import { useState } from 'react';
 import { api } from '../api.ts';
 import { pendingApprovals, useStore } from '../store.ts';
 import type { AgentView, ApprovalView } from '../types.ts';
-import { ago, base, byAttention, go, pendingLabel, waitLabel, statusLine, useTick, useVerbosity } from '../util.ts';
+import { ago, base, byAttention, go, pendingLabel, waitLabel, statusLine, useTick, useVerbosity, useSyncing } from '../util.ts';
 import { Avatar } from './Avatar.tsx';
 import { Icon } from './Icon.tsx';
+import { Skeleton } from './Skeleton.tsx';
 
 export function AgentRow({ a, approvals, selected }: { a: AgentView; approvals: ApprovalView[]; selected?: boolean }) {
   const [waking, setWaking] = useState(false);
@@ -41,6 +42,7 @@ export function AgentRow({ a, approvals, selected }: { a: AgentView; approvals: 
 }
 
 export function Agents({ selected }: { selected?: string | null }) {
+  const syncing = useSyncing();
   useTick();
   const agents = useStore((s) => s.agents);
   const approvals = useStore(pendingApprovals);
@@ -89,7 +91,7 @@ export function Agents({ selected }: { selected?: string | null }) {
         </section>
       ) : null}
 
-      {!list.length ? <p className="empty muted">{q ? `No agent matches “${q}”.` : 'No agents yet.'}</p> : null}
+      {!list.length ? (syncing && !q ? <Skeleton /> : <p className="empty muted">{q ? `No agent matches “${q}”.` : 'No agents yet.'}</p>) : null}
     </div>
   );
 }

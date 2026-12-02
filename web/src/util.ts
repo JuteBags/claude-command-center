@@ -1,6 +1,6 @@
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import type { AgentView, ApprovalView, ChatItem } from './types.ts';
-import { getState as getStateForLabels } from './store.ts';
+import { getState as getStateForLabels, useStore as useStoreForSync } from './store.ts';
 
 // ---------- routing (hash, so the phone's back button and push links just work) ----------
 export type Route = { tab: 'inbox' | 'agents' | 'monitor' | 'files' | 'settings'; agent: string | null; pane: 'chat' | 'changes' | 'files' | 'artifacts' | 'terminal' };
@@ -197,4 +197,9 @@ export function waitLabel(a: { id: string; dialog?: unknown }): string {
   if (perms) parts.push(`${perms} permission${perms > 1 ? 's' : ''}`);
   if (q) parts.push(`${q} question${q > 1 ? 's' : ''}`);
   return parts.join(' · ') || 'needs you';
+}
+
+/** True while what's on screen may be stale: reconnecting, or showing the device's cached last view. */
+export function useSyncing(): boolean {
+  return useStoreForSync((s) => !s.demo && (s.conn !== 'live' || s.cached));
 }

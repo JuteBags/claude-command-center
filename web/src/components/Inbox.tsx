@@ -3,7 +3,8 @@ import { useState } from 'react';
 import { api } from '../api.ts';
 import { pendingApprovals, useStore } from '../store.ts';
 import type { AgentView } from '../types.ts';
-import { ago, byAttention, go, pendingLabel, waitLabel, prettyActivity, useTick, useVerbosity } from '../util.ts';
+import { Skeleton } from './Skeleton.tsx';
+import { ago, byAttention, go, useSyncing, pendingLabel, waitLabel, prettyActivity, useTick, useVerbosity } from '../util.ts';
 import { Avatar } from './Avatar.tsx';
 import { ApprovalCard, DialogCard } from './Cards.tsx';
 import { Icon } from './Icon.tsx';
@@ -27,9 +28,11 @@ export function Inbox({ desktop, onNew, current }: { desktop: boolean; onNew: ()
   const asleep = agents.filter((a) => a.status === 'closed').length;
   const needCount = waiting.length + dialogs.length;
   const v = useVerbosity();
+  const syncing = useSyncing();
   const waitingAgents = agents.filter((a) => approvals.some((p) => p.agentId === a.id) || a.dialog)
     .sort((a, b) => (a.needsSince ?? a.lastActive) - (b.needsSince ?? b.lastActive));
 
+  if (syncing && !agents.length) return <div className="inbox"><Skeleton /></div>;
   return (
     <div className="inbox">
       {needCount ? (

@@ -4,7 +4,7 @@ import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState }
 import { api, attachmentText, loadChat, setFocus, type Upload } from '../api.ts';
 import { getState, pendingApprovals, toast, useStore } from '../store.ts';
 import { MODE_LABEL, MODE_HINT, type AgentView as A, type ChatItem, type PermissionMode } from '../types.ts';
-import { ago, base, byAttention, changes, clock, diffCount, go, kTokens, pendingLabel, waitLabel, prettyActivity, shortPath, statusLine, toolDiff, useMedia, useTick, useVerbosity } from '../util.ts';
+import { ago, base, byAttention, changes, clock, diffCount, go, kTokens, pendingLabel, waitLabel, prettyActivity, shortPath, statusLine, toolDiff, useMedia, useTick, useVerbosity, useSyncing } from '../util.ts';
 import { Avatar } from './Avatar.tsx';
 import { ApprovalCard, DialogCard, Diff } from './Cards.tsx';
 import { Icon } from './Icon.tsx';
@@ -20,6 +20,7 @@ const Terminal = (p: { id: string; running: boolean; onWake: () => void }) => <S
 type Pane = 'chat' | 'changes' | 'files' | 'artifacts' | 'terminal';
 
 export function AgentView({ id, pane, desktop }: { id: string; pane: Pane; desktop: boolean }) {
+  const syncing = useSyncing();
   useTick();
   const agent = useStore((s) => s.agents.find((a) => a.id === id || a.name === id));
   const all = useStore((s) => s.agents);
@@ -59,6 +60,7 @@ export function AgentView({ id, pane, desktop }: { id: string; pane: Pane; deskt
     return () => window.removeEventListener('keydown', k);
   });
 
+  if (!agent && syncing) return <div className="agent-missing"><span className="spin" /><p className="muted">Loading…</p></div>;
   if (!agent) {
     return <div className="agent-missing"><p className="muted">No agent “{id}”. It may have been archived.</p><button className="btn" onClick={() => go('agents')}>All agents</button></div>;
   }

@@ -2,7 +2,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { api } from './api.ts';
 import { pendingApprovals, useStore } from './store.ts';
-import { ago, base, byAttention, go, pendingLabel, waitLabel, statusLine, useMedia, useRoute, useVerbosity } from './util.ts';
+import { useSyncing, ago, base, byAttention, go, pendingLabel, waitLabel, statusLine, useMedia, useRoute, useVerbosity } from './util.ts';
 import { DANGER, type AgentView as AgentT } from './types.ts';
 import { Avatar, agentLook } from './components/Avatar.tsx';
 import { AgentView } from './components/AgentView.tsx';
@@ -19,6 +19,7 @@ import { Logo, setBadge } from './components/Logo.tsx';
 import { Files } from './components/Files.tsx';
 import { Monitor } from './components/Monitor.tsx';
 import { LimitsBar } from './components/Usage.tsx';
+import { Skeleton } from './components/Skeleton.tsx';
 import { WORKSPACE } from './api.ts';
 
 export function App() {
@@ -31,6 +32,15 @@ export function App() {
   const dialogs = useStore((s) => s.agents.filter((a) => a.dialog && !s.approvals.some((p) => p.agentId === a.id && !s.answered[p.id])).length);
   const agentsCount = useStore((s) => s.agents.filter((a) => a.status !== 'closed').length);
   const needs = approvals.length + dialogs;
+  const syncing = useSyncing();
+  const anyAgents = useStore((s) => s.agents.length > 0);
+  // If nothing (live or cached) shows after 12 s, say so with a way out, instead of a blank screen.
+  const [stuck, setStuck] = useState(false);
+  useEffect(() => {
+    if (!syncing || anyAgents) { setStuck(false); return; }
+    const t = setTimeout(() => setStuck(true), 12000);
+    return () => clearTimeout(t);
+  }, [syncing, anyAgents]);
   const working = useStore((s) => s.agents.some((a) => a.status === 'working'));
   const workRoot = useStore((s) => s.config?.workRoot ?? '');
   const [sheet, setSheet] = useState<null | 'new' | 'palette'>(null);
@@ -111,7 +121,7 @@ export function App() {
       </a>
       {/* Reconnects are quiet: only a real outage (8 s+) says anything, and only as a word, never a banner. */}
       <span className={`conn c-${conn}`} title={conn === 'live' ? `Connected to ${host}` : conn === 'offline' ? 'Offline: reconnecting' : 'Connecting'}>
-        {conn === 'offline' ? <><span className="st-dot" />offline</> : demo ? 'demo' : desktop && conn === 'live' ? host : null}
+        {conn === 'offline' ? <><span className="st-dot" />offline</> : demo ? 'demo' : syncing ? <><span className="st-dot sync" />updating…</> : desktop && conn === 'live' ? host : null}
       </span>
       <LimitsBar compact />
       <div className="topbar-actions">
@@ -120,6 +130,17 @@ export function App() {
       </div>
     </header>
   );
+
+  if (stuck) {
+    return (
+      <div className="login">
+        <Logo size={56} />
+        <h1>Can’t reach CCC right now</h1>
+        <p className="muted">The machine may be asleep or offline. It will reconnect by itself; you can also try now.</p>
+        <button className="btn primary" onClick={() => location.reload()}>Try again</button>
+      </div>
+    );
+  }
 
   return (
     <div className={`app ${desktop ? 'desk' : 'phone'} ${route.agent ? 'has-agent' : ''}`}>
@@ -158,6 +179,8 @@ function Welcome({ onNew, needs }: { onNew: () => void; needs: number }) {
   const working = agents.filter((a) => a.status === 'working').length;
   const awake = agents.filter((a) => a.status !== 'closed').sort(byAttention);
   const asleep = agents.filter((a) => a.status === 'closed').sort((a, b) => b.lastActive - a.lastActive);
+  const syncingW = useSyncing();
+  if (!agents.length && syncingW) return <div className="board"><Skeleton rows={3} /></div>;
   if (!agents.length) {
     return (
       <div className="welcome">

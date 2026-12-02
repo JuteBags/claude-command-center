@@ -999,3 +999,15 @@ textarea:focus, input:not([type="checkbox"]):focus { border-color: var(--border-
 .ring-mini.cool .rm-val { stroke: var(--done); }
 .agent-stats.cool .num { color: var(--done); }
 .limit.cool .lim-bar span { background: var(--done); } .limit.cool .lim-v { color: var(--done); }
+
+/* resume: placeholders and the quiet "updating…" */
+.skeleton { display: flex; flex-direction: column; gap: 6px; padding: 18px 4px; }
+.sk-row { display: flex; align-items: center; gap: 14px; padding: 10px 6px; }
+.sk-circle { width: 40px; height: 40px; border-radius: 50%; background: var(--surface); flex: none; }
+.sk-lines { flex: 1; display: flex; flex-direction: column; gap: 8px; }
+.sk-lines span { height: 10px; border-radius: 5px; background: var(--surface); }
+.skeleton > * { animation: sk 1.4s ease-in-out infinite; }
+@keyframes sk { 50% { opacity: .45; } }
+.st-dot.sync { background: var(--work); animation: pulse 1.2s infinite; }
+.stale-note { display: flex; align-items: center; gap: 8px; }
+.stale-note .spin { width: 11px; height: 11px; border-width: 1.5px; }

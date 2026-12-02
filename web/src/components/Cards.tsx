@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from 'react';
 import { api } from '../api.ts';
 import { setState } from '../store.ts';
 import { DANGER, RISK_LABEL, type AgentView, type ApprovalView, type Dialog } from '../types.ts';
-import { ago, diffCount, shortPath, toolDiff, type DiffLine } from '../util.ts';
+import { ago, diffCount, shortPath, toolDiff, type DiffLine, useSyncing } from '../util.ts';
 import { Icon } from './Icon.tsx';
 import { Avatar } from './Avatar.tsx';
 
@@ -69,6 +69,7 @@ function ApprovalBody({ a, agent, inInbox, hotkeys, timeoutSec, compact }: {
 }) {
   const [denying, setDenying] = useState(false);
   const [more, setMore] = useState(!compact);
+  const stale = useSyncing();
   const [reason, setReason] = useState('');
   const isCmd = a.tool === 'Bash' || a.tool === 'PowerShell' || a.tool === 'Monitor';
   const diff = toolDiff(a.tool, a.input);
@@ -124,9 +125,10 @@ function ApprovalBody({ a, agent, inInbox, hotkeys, timeoutSec, compact }: {
         </form>
       ) : (
         <>
+          {stale ? <p className="faint small stale-note"><span className="spin" />Reconnecting… answers unlock in a moment</p> : null}
           <div className="actions decide">
-            <button className="btn" onClick={() => void api.decide(a.id, 'deny')}>Deny{keys ? <kbd>3</kbd> : null}</button>
-            <button className="btn primary" onClick={() => void api.decide(a.id, 'allow')}>Allow{keys && !danger.length ? <kbd>1</kbd> : null}</button>
+            <button className="btn" disabled={stale} onClick={() => void api.decide(a.id, 'deny')}>Deny{keys ? <kbd>3</kbd> : null}</button>
+            <button className="btn primary" disabled={stale} onClick={() => void api.decide(a.id, 'allow')}>Allow{keys && !danger.length ? <kbd>1</kbd> : null}</button>
           </div>
           <div className="ap-more">
             {a.canAlways ? (
@@ -164,6 +166,7 @@ function escLabel(footer: string) {
 
 export function DialogCard({ agent, dialog, inInbox }: { agent: AgentView; dialog: Dialog; inInbox?: boolean }) {
   const [busy, setBusy] = useState<number | null>(null);
+  const stale = useSyncing();
   const choose = async (index: number, action: 'select' | 'toggle' | 'submit' | 'cancel' = 'select') => {
     setBusy(index);
     navigator.vibrate?.(10);
@@ -183,7 +186,7 @@ export function DialogCard({ agent, dialog, inInbox }: { agent: AgentView; dialo
       {bodyLines(dialog).map((b, i) => <p key={i} className={`dlg-body ${/^([~/\\]|[A-Z]:\\)/.test(b) ? 'mono' : ''}`}>{b}</p>)}
       <div className="options" role="group">
         {dialog.options.map((o) => (
-          <button key={o.index} className={`option ${o.checkbox ? 'check' : ''} ${o.checked ? 'on' : ''}`} disabled={busy !== null}
+          <button key={o.index} className={`option ${o.checkbox ? 'check' : ''} ${o.checked ? 'on' : ''}`} disabled={busy !== null || stale}
             aria-pressed={o.checkbox ? o.checked : undefined}
             onClick={() => void choose(o.index, o.checkbox ? 'toggle' : 'select')}>
             {o.checkbox ? <span className="box">{o.checked ? <Icon name="check" size={14} /> : null}</span> : null}
@@ -210,6 +213,7 @@ export function QuestionsCard({ a, agent, inInbox }: { a: ApprovalView; agent?: 
   const [picked, setPicked] = useState<Record<number, string[]>>({});
   const [other, setOther] = useState<Record<number, string>>({});
   const [busy, setBusy] = useState(false);
+  const stale = useSyncing();
   const answerOf = (i: number) => (other[i]?.trim() ? other[i].trim() : (picked[i] ?? []).join(', '));
   const ready = qs.length > 0 && qs.every((_, i) => answerOf(i));
   const toggle = (i: number, label: string, multi?: boolean) => {
@@ -256,7 +260,7 @@ export function QuestionsCard({ a, agent, inInbox }: { a: ApprovalView; agent?: 
       ))}
       <div className="actions decide">
         <button className="btn" onClick={() => void api.decide(a.id, 'deny')}>Skip</button>
-        <button className="btn primary" disabled={!ready || busy} onClick={() => void send()}>{busy ? <span className="spin" /> : null}{qs.length > 1 ? 'Send answers' : 'Send answer'}</button>
+        <button className="btn primary" disabled={!ready || busy || stale} onClick={() => void send()}>{busy ? <span className="spin" /> : null}{qs.length > 1 ? 'Send answers' : 'Send answer'}</button>
       </div>
     </article>
   );
