@@ -61,6 +61,21 @@ export function AgentView({ id, pane, desktop }: { id: string; pane: Pane; deskt
     return () => window.removeEventListener('keydown', k);
   });
 
+  // Every hook stays above the early returns below: a page opened straight on #/agent/<id> renders first
+  // without the agent (still syncing), then with it, and React needs the same hooks both times.
+  const arts = useMemo(() => collectArtifacts(chat ?? []).length, [chat]);
+  // Waking: from Wake, or from a message sent while asleep. "Starting…" until it's really up (10–30 s on a
+  // long conversation). Messages sent meanwhile show as pending until they land in the conversation.
+  const [waking, setWaking] = useState(false);
+  const [pending, setPending] = useState<{ text: string; at: number }[]>([]);
+  const up = agent?.status === 'idle' || agent?.status === 'working' || agent?.status === 'needs-you';
+  useEffect(() => { if (up) setWaking(false); }, [up]);
+  useEffect(() => {
+    if (!pending.length || !chat) return;
+    const sent = new Set(chat.filter((c) => c.kind === 'user' || c.kind === 'command').map((c) => (c as { text: string }).text.trim()));
+    setPending((p) => p.filter((x) => !sent.has(x.text.trim())));
+  }, [chat]); // eslint-disable-line react-hooks/exhaustive-deps
+
   if (!agent && syncing) return <div className="agent-missing"><span className="spin" /><p className="muted">Loading…</p></div>;
   if (!agent) {
     return <div className="agent-missing"><p className="muted">No agent “{id}”. It may have been archived.</p><button className="btn" onClick={() => go('agents')}>All agents</button></div>;
@@ -68,24 +83,12 @@ export function AgentView({ id, pane, desktop }: { id: string; pane: Pane; deskt
 
   const mine = approvals.filter((p) => p.agentId === agent.id).sort((a, b) => a.createdAt - b.createdAt);
   const files = changes(chat ?? []);
-  const arts = useMemo(() => collectArtifacts(chat ?? []).length, [chat]);
   const setPaneTo = (p: Pane) => {
     if (p === 'terminal' && wide && desktop) { const v = !split; setSplit(v); localStorage.setItem('ccc.split', v ? '1' : '0'); if (pane === 'terminal') go(`agent/${agent.id}`, true); return; }
     go(`agent/${agent.id}${p === 'chat' ? '' : `/${p}`}`, true);
   };
   const showSplit = split && wide && desktop;
   const termTabOn = showSplit || pane === 'terminal';
-  // Waking: from Wake, or from a message sent while asleep. "Starting…" until it's really up (10–30 s on a
-  // long conversation). Messages sent meanwhile show as pending until they land in the conversation.
-  const [waking, setWaking] = useState(false);
-  const [pending, setPending] = useState<{ text: string; at: number }[]>([]);
-  const up = agent.status === 'idle' || agent.status === 'working' || agent.status === 'needs-you';
-  useEffect(() => { if (up) setWaking(false); }, [up]);
-  useEffect(() => {
-    if (!pending.length || !chat) return;
-    const sent = new Set(chat.filter((c) => c.kind === 'user' || c.kind === 'command').map((c) => (c as { text: string }).text.trim()));
-    setPending((p) => p.filter((x) => !sent.has(x.text.trim())));
-  }, [chat]); // eslint-disable-line react-hooks/exhaustive-deps
   const starting = !up && (waking || agent.status === 'starting');
   const wake = () => { setWaking(true); navigator.vibrate?.(10); void api.open(agent.id, undefined, agent.name).catch(() => setWaking(false)); };
   const onQueued = (text: string) => { setPending((p) => [...p, { text, at: Date.now() }]); setWaking(true); };
