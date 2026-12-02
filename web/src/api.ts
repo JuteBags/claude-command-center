@@ -31,6 +31,11 @@ export interface Monitor {
   containers: { list: { id: string; name: string; image: string; status: string; cpu: number; mem: string; memPct: number }[]; reason: string | null };
 }
 
+export interface PublishedArtifact { url: string; agentId: string; title: string; updatedAt: number; kind: 'html' | 'markdown'; available: boolean; viewUrl: string }
+const DEMO_ARTIFACTS: PublishedArtifact[] = [
+  { url: 'https://claude.ai/artifact/9f3e2a1b-demo', agentId: 'a1', title: 'Ludo 2.5 announcement', updatedAt: Date.now() - 30 * 60_000, kind: 'html', available: true, viewUrl: '/demo-artifact.html' },
+];
+
 export class ApiError extends Error { status: number; constructor(s: number, m: string) { super(m); this.status = s; } }
 
 async function realCall<T = any>(method: 'GET' | 'POST', path: string, body?: unknown): Promise<T> {
@@ -159,6 +164,14 @@ export const api = {
   /** What an update would bring (box installs): {canUpdate, reason?, current, latest, changes:[{sha,date,subject}], running}. */
   /** Task manager: the machine, every agent's processes, GPU, containers. Poll only while it's on screen. */
   monitor: () => call<Monitor>('GET', '/api/monitor'),
+  /** claude.ai artifacts an agent here published, newest first; each has a signed, sandboxed viewUrl (1 h). */
+  artifacts: (agentId?: string) => (getState().demo ? Promise.resolve(DEMO_ARTIFACTS.filter((a) => !agentId || a.agentId === agentId)) : call<PublishedArtifact[]>('GET', `/api/artifacts${agentId ? `?agent=${enc(agentId)}` : ''}`)),
+  /** The in-app preview for a claude.ai artifact link, or null when no agent here published it. */
+  async resolveArtifact(url: string): Promise<PublishedArtifact | null> {
+    if (getState().demo) return DEMO_ARTIFACTS.find((a) => a.url === url) ?? null;
+    try { return await call<PublishedArtifact>('GET', `/api/artifacts/resolve?url=${enc(url)}`); }
+    catch (e: any) { if (e?.status === 404) return null; throw e; }
+  },
   /** Stop a process an agent started (never Claude itself). force = SIGKILL. */
   stopProcess: (pid: number, force = false) => act(call<{ ok: boolean }>('POST', '/api/monitor/stop', { pid, force })),
   checkUpdate: () => call<{ canUpdate: boolean; reason?: string; current: string | null; latest: string | null; changes: { sha: string; date: string; subject: string }[]; running: boolean }>('GET', '/api/update'),
@@ -279,6 +292,7 @@ async function open() {
       case 'chat': mergeChat(m.id, m.added ?? [], m.updated ?? []); break;
       case 'host': setState({ host: m.host }); break;
       case 'limits': setState({ limits: m.limits ?? null }); break;
+      case 'artifacts': window.dispatchEvent(new CustomEvent('ccc:artifacts', { detail: m.agentId })); break;
       case 'toast': toast(m.text, m.level === 'warn' ? 'warn' : m.level === 'error' ? 'error' : 'info'); break;
       case 'term': case 'term.snap': termHandler?.(m); break;
       case 'notify': void localNotify(m.payload); break;

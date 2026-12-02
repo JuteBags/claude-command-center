@@ -1,19 +1,24 @@
-// The Artifacts tab: everything the agent made that you'd want to look at, gathered from the conversation —
-// claude.ai artifact links, and the HTML, Markdown, SVG and image files it wrote — with a preview.
-// Local HTML renders in a sandboxed frame (served under CSP sandbox, so it can't touch CCC).
-// claude.ai pages refuse to be embedded, so those open on claude.ai in a new tab.
-import { useEffect, useMemo, useState } from 'react';
-import { api } from '../api.ts';
+// Artifacts, previewed inside CCC.
+//  • Published claude.ai artifacts: CCC keeps the page the agent published from; it renders in a sandboxed
+//    frame (signed, same-origin, no cookies, no allow-same-origin). "Open in Claude" is a small link.
+//  • Local files the agent wrote: .html (sandboxed), .md, .svg, images.
+//  • Only artifacts no agent here published (typed decks/docs) open in Claude.
+// A claude.ai artifact link anywhere in a reply opens the full-screen viewer (openArtifact).
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { api, type PublishedArtifact } from '../api.ts';
+import { toast } from '../store.ts';
 import type { ChatItem } from '../types.ts';
 import { ago, base, shortPath } from '../util.ts';
 import { Icon } from './Icon.tsx';
 import { Md } from './Md.tsx';
+import { Sheet } from './Sheet.tsx';
 
-export interface Artifact { key: string; kind: 'link' | 'html' | 'md' | 'image' | 'svg'; title: string; ref: string; ts: string }
+export interface Artifact { key: string; kind: 'link' | 'html' | 'md' | 'image' | 'svg' | 'published'; title: string; ref: string; ts: string | number; pub?: PublishedArtifact }
 
 const LINK = /https?:\/\/claude\.ai\/(?:code\/)?artifact\/[A-Za-z0-9_-]+/g;
 const FILE = /\.(html?|md|markdown|svg|png|jpe?g|gif|webp)$/i;
 const kindOf = (p: string): Artifact['kind'] => (/\.html?$/i.test(p) ? 'html' : /\.(md|markdown)$/i.test(p) ? 'md' : /\.svg$/i.test(p) ? 'svg' : 'image');
+const sameLink = (a: string, b: string) => a.replace(/\/+$/, '') === b.replace(/\/+$/, '');
 
 export function collectArtifacts(items: ChatItem[]): Artifact[] {
   const out = new Map<string, Artifact>();
@@ -39,23 +44,43 @@ export function collectArtifacts(items: ChatItem[]): Artifact[] {
   return [...out.values()].reverse();
 }
 
-const ICON: Record<Artifact['kind'], string> = { link: 'link', html: 'globe', md: 'files', svg: 'image', image: 'image' };
-const LABEL: Record<Artifact['kind'], string> = { link: 'claude.ai', html: 'Web page', md: 'Document', svg: 'Image', image: 'Image' };
+/** Published artifacts for an agent, kept fresh when a new one is published. */
+function usePublished(agentId: string) {
+  const [list, setList] = useState<PublishedArtifact[]>([]);
+  const load = useCallback(() => { void api.artifacts(agentId).then(setList).catch(() => {}); }, [agentId]);
+  useEffect(() => {
+    load();
+    const f = (e: Event) => { const id = (e as CustomEvent).detail; if (!id || id === agentId) load(); };
+    window.addEventListener('ccc:artifacts', f);
+    return () => window.removeEventListener('ccc:artifacts', f);
+  }, [agentId, load]);
+  return { list, reload: load };
+}
+
+const ICON: Record<Artifact['kind'], string> = { link: 'link', published: 'globe', html: 'globe', md: 'files', svg: 'image', image: 'image' };
+const LABEL: Record<Artifact['kind'], string> = { link: 'Opens in Claude', published: 'Artifact', html: 'Web page', md: 'Document', svg: 'Image', image: 'Image' };
+const tsOf = (t: string | number) => (typeof t === 'number' ? t : Date.parse(t));
 
 export function Artifacts({ agentId, cwd, items, desktop }: { agentId: string; cwd: string; items: ChatItem[] | undefined; desktop: boolean }) {
-  const list = useMemo(() => collectArtifacts(items ?? []), [items]);
+  const { list: pubs, reload } = usePublished(agentId);
+  const list = useMemo(() => {
+    const local = collectArtifacts(items ?? []);
+    const published: Artifact[] = pubs.map((p) => ({ key: p.url, kind: 'published', title: p.title || 'Artifact', ref: p.url, ts: p.updatedAt, pub: p }));
+    const rest = local.filter((l) => !(l.kind === 'link' && pubs.some((p) => sameLink(p.url, l.ref))));
+    return [...published, ...rest].sort((a, b) => tsOf(b.ts) - tsOf(a.ts));
+  }, [items, pubs]);
   const key = `ccc.art.${agentId}`;
   const [sel, setSel] = useState<string | null>(() => sessionStorage.getItem(key));
   const pick = (k: string | null) => { setSel(k); try { if (k) sessionStorage.setItem(key, k); else sessionStorage.removeItem(key); } catch { /* ignore */ } };
-  const cur = list.find((a) => a.key === sel) ?? (desktop ? list[0] : undefined);
+  const cur = list.find((a) => a.key === sel || (a.kind === 'published' && sel && sameLink(a.ref, sel))) ?? (desktop ? list[0] : undefined);
 
-  if (!items) return <div className="arts"><p className="faint center pad">Loading…</p></div>;
+  if (!items && !pubs.length) return <div className="arts"><p className="faint center pad">Loading…</p></div>;
   if (!list.length) {
     return (
       <div className="arts empty-state">
         <Icon name="image" size={30} />
         <p className="quiet-big">Nothing to preview yet</p>
-        <p className="muted">Web pages, documents, images and claude.ai artifacts this agent makes show up here.</p>
+        <p className="muted">Artifacts, web pages, documents and images this agent makes show up here.</p>
       </div>
     );
   }
@@ -64,24 +89,35 @@ export function Artifacts({ agentId, cwd, items, desktop }: { agentId: string; c
       {list.map((a) => (
         <button key={a.key} role="listitem" className={`art-row ${cur?.key === a.key ? 'sel' : ''}`} onClick={() => pick(a.key)}>
           <span className={`art-icon k-${a.kind}`}><Icon name={ICON[a.kind]} size={18} /></span>
-          <span className="art-text"><span className="art-title trunc">{a.title}</span><span className="faint small trunc">{LABEL[a.kind]} · {a.kind === 'link' ? a.ref.replace(/^https?:\/\//, '') : shortPath(a.ref, cwd)}</span></span>
-          <span className="faint small">{ago(a.ts)}</span>
+          <span className="art-text"><span className="art-title trunc">{a.title}</span><span className="faint small trunc">{LABEL[a.kind]}{a.kind === 'published' || a.kind === 'link' ? '' : ` · ${shortPath(a.ref, cwd)}`}</span></span>
+          <span className="faint small">{ago(tsOf(a.ts))}</span>
         </button>
       ))}
     </div>
   );
-  if (!desktop && cur) {
-    return <div className="arts"><Preview a={cur} agentId={agentId} onBack={() => pick(null)} /></div>;
-  }
+  if (!desktop && cur) return <div className="arts"><Preview a={cur} agentId={agentId} onBack={() => pick(null)} onReload={reload} /></div>;
   return (
     <div className={`arts ${desktop ? 'desk' : ''}`}>
       {listView}
-      {desktop && cur ? <div className="arts-view"><Preview a={cur} agentId={agentId} /></div> : null}
+      {desktop && cur ? <div className="arts-view"><Preview a={cur} agentId={agentId} onReload={reload} /></div> : null}
     </div>
   );
 }
 
-function Preview({ a, agentId, onBack }: { a: Artifact; agentId: string; onBack?: () => void }) {
+/** The published page itself: a sandboxed frame (html) or rendered Markdown. */
+export function PublishedFrame({ pub }: { pub: PublishedArtifact }) {
+  const [md, setMd] = useState<string | null>(null);
+  useEffect(() => {
+    if (pub.kind !== 'markdown') return;
+    setMd(null);
+    void fetch(pub.viewUrl).then((r) => (r.ok ? r.text() : Promise.reject(r.status))).then(setMd).catch(() => setMd('*This preview has expired. Tap Reload.*'));
+  }, [pub.viewUrl, pub.kind]);
+  if (!pub.available) return <div className="art-link"><p className="muted">The page this was published from is gone from the machine.</p><a className="btn primary" href={pub.url} target="_blank" rel="noopener noreferrer">Open in Claude</a></div>;
+  if (pub.kind === 'markdown') return md === null ? <p className="faint center pad">Opening…</p> : <div className="fx-md"><Md text={md} /></div>;
+  return <div className="art-zoom"><iframe key={pub.viewUrl} className="art-frame" src={pub.viewUrl} sandbox="allow-scripts allow-popups allow-forms" title={pub.title} /></div>;
+}
+
+function Preview({ a, agentId, onBack, onReload }: { a: Artifact; agentId: string; onBack?: () => void; onReload: () => void }) {
   const [md, setMd] = useState<string | null>(null);
   useEffect(() => {
     setMd(null);
@@ -93,26 +129,64 @@ function Preview({ a, agentId, onBack }: { a: Artifact; agentId: string; onBack?
         {onBack ? <button className="icon-btn" onClick={onBack} aria-label="Back to the list"><Icon name="back" size={20} /></button> : null}
         <span className="fx-title trunc" title={a.ref}>{a.title}</span>
         <div className="fx-actions">
-          {a.kind === 'link' ? <a className="btn small primary" href={a.ref} target="_blank" rel="noopener noreferrer">Open</a>
+          {a.kind === 'published' ? <button className="icon-btn" onClick={onReload} aria-label="Reload" title="Reload"><Icon name="refresh" size={17} /></button> : null}
+          {a.kind === 'published' || a.kind === 'link' ? <a className="link-btn small" href={a.ref} target="_blank" rel="noopener noreferrer">Open in Claude</a>
             : a.kind === 'html' ? <a className="btn small" href={api.fileViewUrl(agentId, a.ref)} target="_blank" rel="noopener noreferrer">Full screen</a> : null}
         </div>
       </header>
       <div className="art-body">
-        {a.kind === 'html' ? <iframe className="art-frame" src={api.fileViewUrl(agentId, a.ref)} sandbox="allow-scripts" title={a.title} />
+        {a.kind === 'published' && a.pub ? <PublishedFrame pub={a.pub} />
+          : a.kind === 'html' ? <div className="art-zoom"><iframe className="art-frame" src={api.fileViewUrl(agentId, a.ref)} sandbox="allow-scripts" title={a.title} /></div>
           : a.kind === 'md' ? (md === null ? <p className="faint center pad">Opening…</p> : <div className="fx-md"><Md text={md} fileBase={agentId} /></div>)
           : a.kind === 'image' || a.kind === 'svg' ? <div className="fx-img"><img src={api.fileUrl(agentId, a.ref)} alt={a.title} /></div>
           : (
             <div className="art-link">
               <Icon name="link" size={28} />
-              <p className="quiet-big">Opens on claude.ai</p>
-              <p className="muted">claude.ai pages can’t be shown inside another site. Open it in a new tab; you’ll need to be signed in to claude.ai.</p>
+              <p className="quiet-big">Opens in Claude</p>
+              <p className="muted">This one wasn’t published by an agent on this machine (for example a deck or document made from a type), so it can only be viewed on claude.ai.</p>
               <div className="actions center">
-                <a className="btn primary" href={a.ref} target="_blank" rel="noopener noreferrer">Open artifact</a>
+                <a className="btn primary" href={a.ref} target="_blank" rel="noopener noreferrer">Open in Claude</a>
                 <button className="btn" onClick={() => void navigator.clipboard?.writeText(a.ref)}>Copy link</button>
               </div>
             </div>
           )}
       </div>
     </div>
+  );
+}
+
+// ---------- full-screen viewer for artifact links in replies ----------
+
+/** Open a claude.ai artifact link: in CCC when an agent here published it, otherwise in Claude. */
+export function openArtifact(url: string) { window.dispatchEvent(new CustomEvent('ccc:open-artifact', { detail: url })); }
+
+export function ArtifactViewer() {
+  const [pub, setPub] = useState<PublishedArtifact | null>(null);
+  const [url, setUrl] = useState<string | null>(null);
+  const resolve = useCallback(async (u: string) => {
+    const r = await api.resolveArtifact(u).catch(() => null);
+    if (r && r.available) { setPub(r); setUrl(u); return; }
+    setPub(null); setUrl(null);
+    window.open(u, '_blank', 'noopener,noreferrer');
+    toast('Opens in Claude: this one wasn’t published from this machine');
+  }, []);
+  useEffect(() => {
+    const f = (e: Event) => void resolve((e as CustomEvent).detail as string);
+    window.addEventListener('ccc:open-artifact', f);
+    return () => window.removeEventListener('ccc:open-artifact', f);
+  }, [resolve]);
+  if (!pub || !url) return null;
+  const close = () => { setPub(null); setUrl(null); };
+  return (
+    <Sheet title={pub.title || 'Artifact'} onClose={close} wide full>
+      <div className="art-viewer">
+        <div className="art-viewer-bar">
+          <span className="faint small">{ago(pub.updatedAt)} ago</span>
+          <button className="btn small ghost" onClick={() => void resolve(url)}><Icon name="refresh" size={15} />Reload</button>
+          <a className="btn small" href={pub.url} target="_blank" rel="noopener noreferrer">Open in Claude</a>
+        </div>
+        <div className="art-body"><PublishedFrame pub={pub} /></div>
+      </div>
+    </Sheet>
   );
 }

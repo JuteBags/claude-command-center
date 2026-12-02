@@ -20,6 +20,7 @@ import { Files } from './components/Files.tsx';
 import { Monitor } from './components/Monitor.tsx';
 import { LimitsBar } from './components/Usage.tsx';
 import { Skeleton } from './components/Skeleton.tsx';
+import { ArtifactViewer } from './components/Artifacts.tsx';
 import { WORKSPACE } from './api.ts';
 
 export function App() {
@@ -167,6 +168,7 @@ export function App() {
       {sheet === 'new' ? <NewAgent onClose={closeSheet} /> : null}
       {sheet === 'palette' ? <Palette onClose={closeSheet} onNew={openNew} current={route.agent} /> : null}
       <PasskeyNudge />
+      <ArtifactViewer />
       <Toasts />
     </div>
   );

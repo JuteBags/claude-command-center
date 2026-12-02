@@ -6,6 +6,7 @@ import { createPortal } from 'react-dom';
 import { api } from '../api.ts';
 import { go } from '../util.ts';
 import { getState } from '../store.ts';
+import { openArtifact } from './Artifacts.tsx';
 
 const INLINE = /(!\[([^\]\n]*)\]\(<?([^)>\n]+?)>?\))|(`[^`\n]+`)|(\*\*[^*\n]+\*\*)|(\[([^\]\n]+)\]\(<?([^)>\s]+)>?\))|(https?:\/\/[^\s<>()]+[^\s<>().,;:!?'"])|((?:^|(?<=[\s(]))\*[^*\s][^*\n]*?\*(?=[\s).,;:!?]|$))|((?:^|(?<=[\s(]))@[A-Za-z0-9][\w.-]*)|\[image: ([^\]\n]+)\]|\[(PDF|archive|video|audio|file)(?: \(([^)\n]+)\))?: ([^\]\n]+)\](?: \([^)\n]*\))?/g;
 
@@ -35,7 +36,7 @@ function inline(s: string, base?: string): ReactNode[] {
 }
 
 function Link({ text, href, base }: { text: string; href: string; base?: string }) {
-  if (base && /^https?:\/\/claude\.ai\/(code\/)?artifact\//i.test(href)) return <ArtLink text={text} href={href} base={base} />;
+  if (/^https?:\/\/claude\.ai\/(code\/)?artifact\//i.test(href)) return <a href={href} title="Preview in CCC" onClick={(e) => { e.preventDefault(); openArtifact(href); }}>{text}</a>;
   if (base && /\.html?$/i.test(href) && !/^https?:/i.test(href)) return <ArtLink text={text} href={href.replace(/^file:\/\//, '')} base={base} />;
   if (/^https?:\/\//i.test(href)) return <a href={href} target="_blank" rel="noopener noreferrer nofollow" title={href}>{text}</a>;
   if (/^(mailto:|#)/i.test(href) || !base) return <span>{text}</span>;

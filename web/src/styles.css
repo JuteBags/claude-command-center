@@ -1016,3 +1016,14 @@ textarea:focus, input:not([type="checkbox"]):focus { border-color: var(--border-
 .agent-stats.stale .num, .agent-stats.stale .rm-val { color: var(--faint); stroke: var(--faint); }
 .limit.is-reset .lim-v { color: var(--faint); font-style: italic; }
 .lim-asof { margin-top: -2px; }
+
+/* published artifacts: in-app, pinch-zoom friendly */
+.art-zoom { flex: 1; min-height: 0; display: flex; overflow: auto; touch-action: pan-x pan-y pinch-zoom; -webkit-overflow-scrolling: touch; background: #fff; }
+.art-zoom .art-frame { min-height: 100%; }
+.art-viewer { flex: 1; display: flex; flex-direction: column; min-height: 0; margin: 0 -20px; }
+.art-viewer-bar { display: flex; align-items: center; justify-content: flex-end; gap: 6px; padding: 0 16px 10px; }
+.art-viewer-bar .faint { margin-right: auto; }
+.art-viewer .art-body { flex: 1; min-height: 0; }
+.art-viewer .art-frame { min-height: 0; height: 100%; }
+.art-icon.k-published { background: var(--accent-soft); color: var(--accent); }
+.fx-actions .link-btn.small { font-size: 12.5px; }

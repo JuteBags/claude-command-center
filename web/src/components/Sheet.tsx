@@ -13,7 +13,7 @@ export function Sheet({ title, onClose, children, wide, full }: { title: string;
 
   useEffect(() => {
     const prev = document.activeElement as HTMLElement | null;
-    const first = panel.current?.querySelector<HTMLElement>('[autofocus], input, textarea, button:not(.sheet-x)');
+    const first = panel.current?.querySelector<HTMLElement>('[autofocus], input:not([type=checkbox]), textarea');
     (first ?? panel.current)?.focus();
     const key = (e: KeyboardEvent) => { if (e.key === 'Escape') { e.stopPropagation(); close.current(); } };
     window.addEventListener('keydown', key, true);
