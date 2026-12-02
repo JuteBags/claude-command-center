@@ -15,6 +15,7 @@ import type { Pusher, PushPayload } from './push.ts';
 import { plainText, DEFAULT_NOTIFY, type NotifyPrefs } from './push.ts';
 import { riskTags, isDangerous, type RiskTag } from './risk.ts';
 import { VoiceRig, silence, RATE } from './voice.ts';
+import { fetchLimits } from './limits.ts';
 
 const MAX_VOICE_SECONDS = 180;
 export type VoiceState =
@@ -516,6 +517,23 @@ export class AgentManager extends EventEmitter {
   private stats = new Map<string, AgentStats>();
   limits: Limits | null = null;
 
+  private limitsFetchedAt = 0;
+  /** Ask Claude's account for the current limits (the app calls this when it opens). At most once a minute. */
+  async refreshLimits(): Promise<Limits | null> {
+    if (Date.now() - this.limitsFetchedAt < 60_000) return this.limits;
+    this.limitsFetchedAt = Date.now();
+    const lim = await fetchLimits();
+    if (lim) this.setLimits(lim);
+    return this.limits;
+  }
+
+  private setLimits(lim: Limits) {
+    this.limits = lim;
+    this.store.setSetting('limits', lim);
+    // Always tell the app: the "as of" time moved even when the numbers didn't.
+    this.emit('limits', lim);
+  }
+
   /** Claude's status line JSON for an agent (see statusline.mjs). */
   statusLine(id: string, d: Record<string, any>) {
     if (!this.store.agent(id)) return;
@@ -535,9 +553,7 @@ export class AgentManager extends EventEmitter {
       const win = (w: any) => (w && num(w.used_percentage) !== null ? { pct: num(w.used_percentage)!, resetsAt: resets(w.resets_at ?? w.reset_at ?? w.resets) } : null);
       const lim: Limits = { fiveHour: win(rl.five_hour), week: win(rl.seven_day ?? rl.weekly), at: Date.now() };
       const changed = JSON.stringify([lim.fiveHour, lim.week]) !== JSON.stringify([this.limits?.fiveHour, this.limits?.week]);
-      this.limits = lim;
-      this.store.setSetting('limits', lim);
-      if (changed) this.emit('limits', lim);
+      if (changed || !this.limits || Date.now() - this.limits.at > 60_000) this.setLimits(lim);
     }
     if (!prev || prev.contextPct !== next.contextPct || prev.model !== next.model || prev.costUsd !== next.costUsd) {
       this.store.setSetting('agentStats', Object.fromEntries(this.stats));

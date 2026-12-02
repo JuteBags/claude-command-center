@@ -213,6 +213,7 @@ export function startServer(cfg: Config, secrets: Secrets, store: Store, mgr: Ag
       return json(res, 200, out);
     }
     if (m === 'GET' && p === '/api/audit') return json(res, 200, store.recentAudit(200));
+    if (m === 'POST' && p === '/api/limits/refresh') return json(res, 200, { limits: await mgr.refreshLimits() });
     if (m === 'GET' && p === '/api/monitor') {
       // Task manager: processes, per-agent trees, GPU processes, containers, rates. Poll every 2–5 s while open.
       return json(res, 200, await monitor.snapshot(mgr.views().map((a) => ({ id: a.id, name: a.name }))));

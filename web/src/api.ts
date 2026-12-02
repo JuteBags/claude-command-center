@@ -203,6 +203,9 @@ export async function loadState() {
     bypassSkips: s.bypassSkips ?? [], vapidPublicKey: s.vapidPublicKey ?? null, pushSubscriptions: s.pushSubscriptions ?? 0, limits: s.limits ?? null,
     cached: false,
   });
+  // Fresh 5-hour / weekly limits every time the app opens or comes back (server asks Claude's account;
+  // at most once a minute). Live updates also arrive as WS 'limits'.
+  void realCall<{ limits: any }>('POST', '/api/limits/refresh', {}).then((r) => { if (r?.limits) setState({ limits: r.limits }); }).catch(() => {});
 }
 
 export async function loadChat(id: string) {
