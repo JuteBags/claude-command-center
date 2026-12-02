@@ -19,10 +19,10 @@ function agent(p: Partial<AgentView> & { id: string; name: string; cwd: string }
 }
 
 const AGENTS: AgentView[] = [
-  agent({ id: 'a1', name: 'ludo-web', cwd: '/home/me/work/ludo', status: 'needs-you', needsSince: now - 2 * min,
+  agent({ id: 'a1', name: 'ludo-web', cwd: '/home/me/work/ludo', status: 'needs-you', needsSince: now - 2 * min, stats: { model: 'Opus 5.5', modelId: 'claude-opus-5-5', contextPct: 12, contextSize: 1_000_000, costUsd: 1.84, at: now },
     activity: 'Waiting: Bash git push', mode: 'acceptEdits', label: 'release 2.5', pinned: true,
     usage: { contextTokens: 118_000, outputTokens: 31_000 }, lastActive: now - 2 * min }),
-  agent({ id: 'a2', name: 'kernels', cwd: '/home/me/work/triton-gemm', status: 'working', activity: 'Bash pytest -q tests/test_gemm.py',
+  agent({ id: 'a2', name: 'kernels', cwd: '/home/me/work/triton-gemm', status: 'working', stats: { model: 'Sonnet 5.5', contextPct: 74, contextSize: 200_000, costUsd: 0.62, at: now }, activity: 'Bash pytest -q tests/test_gemm.py',
     lastActive: now - 1 * min, subagents: [{ id: 's1', type: 'Explore', startedAt: now - 3 * min }], background: '1 shell', mode: 'auto',
     usage: { contextTokens: 64_000, outputTokens: 12_400 } }),
   agent({ id: 'a3', name: 'docs', cwd: '/home/me/work/new-docs', status: 'needs-you', needsSince: now - 6 * min, model: 'sonnet',
@@ -94,6 +94,7 @@ export function startDemo() {
     conn: 'live', agents: AGENTS, approvals: APPROVALS, host: HOST, pushSubscriptions: 0, vapidPublicKey: null,
     config: { hostLabel: 'gpu-box', workRoot: '/home/me/work', defaultMode: 'manual', modes: ['manual', 'acceptEdits', 'plan', 'auto', 'bypassPermissions'], backend: 'tmux', approvalTimeoutSec: 600, voice: true },
     bypassSkips: ['Bash(git push:*)', 'Bash(rm -rf:*)', 'mcp__slack__send_message'],
+    limits: { fiveHour: { pct: 48, resetsAt: now + 3 * 3600e3 }, week: { pct: 81, resetsAt: now + 4 * 864e5 }, at: now },
   });
   // A little life: the working agents change what they are doing.
   const acts = ['Bash pytest -q tests/test_gemm.py', 'Read kernels/gemm.py', 'Edit kernels/gemm.py', 'Bash python bench.py --m 4096'];

@@ -18,6 +18,7 @@ import { PasskeyNudge, SignInGate } from './components/SignIn.tsx';
 import { Logo, setBadge } from './components/Logo.tsx';
 import { Files } from './components/Files.tsx';
 import { Monitor } from './components/Monitor.tsx';
+import { LimitsBar } from './components/Usage.tsx';
 import { WORKSPACE } from './api.ts';
 
 export function App() {
@@ -112,6 +113,7 @@ export function App() {
       <span className={`conn c-${conn}`} title={conn === 'live' ? `Connected to ${host}` : conn === 'offline' ? 'Offline: reconnecting' : 'Connecting'}>
         {conn === 'offline' ? <><span className="st-dot" />offline</> : demo ? 'demo' : desktop && conn === 'live' ? host : null}
       </span>
+      <LimitsBar compact />
       <div className="topbar-actions">
         {desktop ? <button className="icon-btn" onClick={() => setSheet('palette')} aria-label="Go to (Ctrl K)" title="Go to  ⌘K"><Icon name="search" size={19} /></button> : null}
         <button className="btn primary small" onClick={openNew} title="New agent  N"><Icon name="plus" size={16} />New</button>

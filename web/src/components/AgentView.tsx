@@ -11,6 +11,7 @@ import { Icon } from './Icon.tsx';
 import { Md } from './Md.tsx';
 import { Sheet } from './Sheet.tsx';
 import { Files } from './Files.tsx';
+import { AgentStats } from './Usage.tsx';
 import { Artifacts, collectArtifacts } from './Artifacts.tsx';
 import { startLiveVoice, startRecording, voiceSupported, type LiveVoice, type LiveVoiceState, type Recorder } from '../voice.ts';
 const TerminalLazy = lazy(() => import('./Terminal.tsx').then((m) => ({ default: m.Terminal })));
@@ -93,8 +94,9 @@ export function AgentView({ id, pane, desktop }: { id: string; pane: Pane; deskt
         <Avatar agent={agent} size={desktop ? 40 : 36} waiting={!!mine.length} />
         <div className="ah-text">
           <h1 className="ah-name">{agent.name}{agent.label ? <span className="row-label">{agent.label}</span> : null}{agent.notify === false ? <span className="muted-glyph" title="Muted" aria-label="Muted"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round"><path d="M6 16V11a6 6 0 019.5-4.9M18 11v5l1.5 2H8M10 20.5h4M4 4l16 16" /></svg></span> : null}</h1>
+          <AgentStats a={agent} />
           <p className={`ah-status st-${mine.length || agent.dialog ? 'needs-you' : agent.status}`}>
-            <span className="st-dot" />{starting ? 'Starting… this can take a few seconds' : v === 'minimal' && (mine.length || agent.dialog) ? `Waiting on you · ${waitLabel(agent)}` : statusLine(agent, approvals)}
+            <span className="st-dot" /><span className="st-text">{starting ? 'Starting… this can take a few seconds' : v === 'minimal' && (mine.length || agent.dialog) ? `Waiting on you · ${waitLabel(agent)}` : statusLine(agent, approvals)}</span>
           </p>
         </div>
         <div className="ah-actions">
@@ -115,7 +117,7 @@ export function AgentView({ id, pane, desktop }: { id: string; pane: Pane; deskt
         <span title={agent.cwd}><Icon name="folder" size={14} />{base(agent.cwd)}</span>
         <span className={`mode-chip m-${agent.mode}`}>{MODE_LABEL[agent.mode]}</span>
         {agent.model ? <span>{agent.model}</span> : null}
-        {agent.usage.contextTokens ? <span className="num" title="Context in use">{kTokens(agent.usage.contextTokens)} ctx</span> : null}
+        {agent.stats?.costUsd != null ? <span className="num" title="Cost of this session">${agent.stats.costUsd.toFixed(2)}</span> : agent.usage.contextTokens ? <span className="num" title="Context in use">{kTokens(agent.usage.contextTokens)} ctx</span> : null}
         {agent.subagents.length ? <span>{agent.subagents.length} sub-agent{agent.subagents.length > 1 ? 's' : ''}</span> : null}
         {agent.background ? <span>{agent.background}</span> : null}
       </div> : null}

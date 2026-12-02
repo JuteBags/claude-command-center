@@ -968,3 +968,29 @@ textarea:focus, input:not([type="checkbox"]):focus { border-color: var(--border-
 .row-l1 .row-name { flex: 0 1 auto; min-width: 72px; }
 .row-l1 .pill { min-width: 0; overflow: hidden; text-overflow: ellipsis; flex: 0 1 auto; }
 @media (max-width: 899px) { .agent-row .row-l1 .row-label { display: none; } }
+
+/* usage: context ring + plan limits, quiet until they matter */
+.ring-mini { flex: none; }
+.ring-mini circle { fill: none; stroke-width: 2.6; }
+.ring-mini .rm-base { stroke: var(--border-strong); }
+.ring-mini .rm-val { stroke: var(--muted); stroke-linecap: round; }
+.ring-mini.warm .rm-val { stroke: var(--need); }
+.ring-mini.hot .rm-val { stroke: var(--bad); }
+.agent-stats { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--muted); font-weight: 550; margin: 1px 0 2px; }
+.agent-stats.warm .num { color: var(--need); } .agent-stats.hot .num { color: var(--bad); }
+.limits { display: flex; flex-direction: column; gap: 10px; }
+.limits.compact { flex-direction: row; gap: 10px; margin-left: 4px; }
+.limit { display: flex; align-items: center; gap: 8px; font-size: 12.5px; color: var(--muted); }
+.lim-k { font-weight: 650; color: var(--faint); min-width: 18px; }
+.lim-bar { width: 120px; height: 5px; border-radius: 3px; background: var(--raised); overflow: hidden; }
+.limits:not(.compact) .lim-bar { flex: 1; width: auto; height: 6px; }
+.lim-bar span { display: block; height: 100%; border-radius: 3px; background: var(--muted); }
+.limit.warm .lim-bar span { background: var(--need); } .limit.hot .lim-bar span { background: var(--bad); }
+.limit.warm .lim-v { color: var(--need); } .limit.hot .lim-v { color: var(--bad); }
+.limits.compact .lim-bar { width: 34px; height: 4px; }
+.limits.compact .lim-v { font-size: 11.5px; }
+.limits.compact .lim-k { min-width: 0; font-size: 11px; }
+@media (max-width: 380px) { .limits.compact .lim-bar { display: none; } }
+.count-row .row-name { flex: 1 1 auto; min-width: 96px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.count-row .pill { min-width: 0; overflow: hidden; text-overflow: ellipsis; flex: 0 1 auto; }
+.ah-status .st-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }

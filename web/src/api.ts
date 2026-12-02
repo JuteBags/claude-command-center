@@ -200,7 +200,7 @@ export async function loadState() {
   const s = await realCall<any>('GET', '/api/state');
   setState({
     agents: s.agents, approvals: s.approvals, host: s.host, config: s.config,
-    bypassSkips: s.bypassSkips ?? [], vapidPublicKey: s.vapidPublicKey ?? null, pushSubscriptions: s.pushSubscriptions ?? 0,
+    bypassSkips: s.bypassSkips ?? [], vapidPublicKey: s.vapidPublicKey ?? null, pushSubscriptions: s.pushSubscriptions ?? 0, limits: s.limits ?? null,
   });
 }
 
@@ -274,6 +274,7 @@ async function open() {
       }); break;
       case 'chat': mergeChat(m.id, m.added ?? [], m.updated ?? []); break;
       case 'host': setState({ host: m.host }); break;
+      case 'limits': setState({ limits: m.limits ?? null }); break;
       case 'toast': toast(m.text, m.level === 'warn' ? 'warn' : m.level === 'error' ? 'error' : 'info'); break;
       case 'term': case 'term.snap': termHandler?.(m); break;
       case 'notify': void localNotify(m.payload); break;

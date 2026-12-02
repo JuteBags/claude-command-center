@@ -7,6 +7,7 @@ import type { AuditRow } from '../types.ts';
 import { ago, bytes, setVerbosity, shortPath, useVerbosity } from '../util.ts';
 import { Icon } from './Icon.tsx';
 import { SecuritySection } from './Security.tsx';
+import { LimitsBar } from './Usage.tsx';
 
 function Meter({ label, value, max, text, sub }: { label: string; value: number; max: number; text: string; sub?: string }) {
   const pct = max > 0 ? Math.min(100, (value / max) * 100) : 0;
@@ -151,6 +152,17 @@ export function HostCard() {
   );
 }
 
+function UsageSection() {
+  const l = useStore((s) => s.limits);
+  if (!l) return null;
+  return (
+    <section aria-labelledby="h-usage">
+      <h2 id="h-usage" className="sec-h">Plan usage</h2>
+      <div className="card"><LimitsBar /></div>
+    </section>
+  );
+}
+
 export function Box() {
   const host = useStore((s) => s.host);
   const cfg = useStore((s) => s.config);
@@ -170,6 +182,8 @@ export function Box() {
 
   return (
     <div className="box">
+      <UsageSection />
+
       <section aria-labelledby="h-display">
         <h2 id="h-display" className="sec-h">Display</h2>
         <div className="card">

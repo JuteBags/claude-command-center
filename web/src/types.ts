@@ -16,6 +16,8 @@ export interface AgentView {
   label: string | null; unread: boolean; seenAt: number;
   /** Fixed at creation: icon index (0-23) and hue index (0-11). */
   look?: { icon: number; hue: number };
+  /** From Claude's own status line; null until its first update. */
+  stats?: { model: string; modelId?: string; contextPct: number; contextSize?: number; costUsd?: number; at: number } | null;
 }
 
 export interface ApprovalView {
@@ -66,3 +68,6 @@ export const RISK_LABEL: Record<RiskTag, string> = {
   privileged: 'needs root', secrets: 'touches secrets', 'changes-files': 'changes files',
 };
 export const DANGER: RiskTag[] = ['cant-undo', 'leaves-box', 'installs', 'privileged', 'secrets'];
+
+/** The account's plan limits (5-hour and weekly use), from Claude's status line. Null until an agent has run. */
+export interface Limits { fiveHour: { pct: number; resetsAt: number | null } | null; week: { pct: number; resetsAt: number | null } | null; at: number }

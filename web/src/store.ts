@@ -2,7 +2,7 @@
 // Components read it with useStore(selector). Writes go through api(), which is swapped for a local
 // simulation in demo mode (?demo).
 import { useRef, useSyncExternalStore } from 'react';
-import type { AgentView, ApprovalView, ChatItem, HostInfo, ServerConfig } from './types.ts';
+import type { AgentView, ApprovalView, ChatItem, HostInfo, ServerConfig, Limits } from './types.ts';
 
 export type Conn = 'connecting' | 'live' | 'offline' | 'login';
 export interface Toast { id: number; text: string; level: 'info' | 'warn' | 'error' }
@@ -21,10 +21,11 @@ export interface State {
   answered: Record<string, true>;
   toasts: Toast[];
   demo: boolean;
+  limits: Limits | null;
 }
 
 let state: State = {
-  conn: 'connecting', agents: [], approvals: [], host: null, config: null, bypassSkips: [],
+  conn: 'connecting', agents: [], approvals: [], host: null, config: null, bypassSkips: [], limits: null,
   vapidPublicKey: null, pushSubscriptions: 0, chats: {}, answered: {}, toasts: [], demo: false,
 };
 const subs = new Set<() => void>();
