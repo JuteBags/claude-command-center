@@ -88,3 +88,26 @@ test('prompts put in Claude\'s own queue are counted (task notifications are not
   assert.equal(r.lastEnqueued, 'Status of this folder.');
   assert.deepEqual(r.items.map((i) => i.kind), ['user']);
 });
+
+test('a message sent mid-turn (queued_command attachment) shows as the owner\'s message', () => {
+  const att = (attachment: Record<string, unknown>) => rec({ type: 'attachment', attachment: { type: 'queued_command', commandMode: 'prompt', ...attachment } });
+  write('s7', [
+    user('build the thing'),
+    assistant('Working on it.'),
+    rec({ type: 'queue-operation', operation: 'enqueue', content: 'also add tests' }),
+    rec({ type: 'queue-operation', operation: 'remove' }),
+    att({ prompt: 'also add tests', origin: { kind: 'human' } }),
+    att({ prompt: '<pasted_content id="x">log</pasted_content> what is this?', origin: { kind: 'human' } }),
+    att({ prompt: '<task-notification>\n<task-id>b1</task-id>', commandMode: 'task-notification', origin: { kind: 'task-notification' } }),
+    att({ prompt: '<cross-session-message from="x">hi</cross-session-message>', origin: { kind: 'peer' }, isMeta: true }),
+    att({ prompt: 'older build without origin' }),
+  ]);
+  const { r } = read('s7');
+  const users = r.items.filter((i) => i.kind === 'user') as Extract<Item, { kind: 'user' }>[];
+  assert.deepEqual(users.map((u) => [u.text.slice(0, 26), !!u.midTurn]), [
+    ['build the thing', false],
+    ['also add tests', true],
+    ['<pasted_content id="x">log', true],
+    ['older build without origin', true],
+  ]);
+});

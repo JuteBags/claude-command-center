@@ -302,8 +302,10 @@ function Chat({ items, agent, pending = [], starting, onWake }: { items: ChatIte
         {agent.status === 'closed' && ts.length && !starting && !pending.length && onWake ? (
           <div className="asleep-bar"><Icon name="moon" size={16} /><span>Asleep. Its conversation is kept.</span><button className="btn small primary" onClick={onWake}>Wake</button></div>
         ) : null}
-        {live && !ts.length ? (
-          <Progress agent={agent} steps={0} since={ts[ts.length - 1]?.ask?.ts} />
+        {/* Working, but no running turn shows it (a prompt handed to a running turn, a background task's
+            turn, a message still being typed in): one live row at the bottom, always. */}
+        {agent.status === 'working' && (!ts.length || ts[ts.length - 1].done) ? (
+          <Progress agent={agent} steps={0} since={agent.turnStart ? new Date(agent.turnStart).toISOString() : undefined} />
         ) : null}
       </div>
       {below ? <button className="jump" onClick={toEnd}><Icon name="down" size={16} />New</button> : null}
@@ -402,7 +404,7 @@ function Timeline({ work, agent }: { work: ChatItem[]; agent: A }) {
 }
 
 function Msg({ it, fileBase, interim }: { it: ChatItem; fileBase: string; interim?: boolean }) {
-  if (it.kind === 'user') return <div className="msg user"><div className="bubble"><Md text={it.text} fileBase={fileBase} /></div><time className="faint small">{clock(it.ts)}</time></div>;
+  if (it.kind === 'user') return <div className="msg user"><div className="bubble"><Md text={it.text} fileBase={fileBase} /></div><time className="faint small">{it.midTurn ? 'sent mid-turn · ' : ''}{clock(it.ts)}</time></div>;
   if (it.kind === 'assistant') return <div className={`msg assistant ${interim ? 'interim' : ''}`}><Md text={it.text} fileBase={fileBase} /></div>;
   if (it.kind === 'command') return <div className="msg command"><span className="cmd-chip">{it.text}</span></div>;
   if (it.kind === 'system' && it.compact) return <Compacted it={it} fileBase={fileBase} />;

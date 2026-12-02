@@ -149,6 +149,8 @@ export interface AgentView {
   unread: boolean;
   /** Text Claude put back into its input box after an interrupt, waiting for send or discard. */
   draft: string | null;
+  /** When the running turn started (ms), for the elapsed time in the chat; null when not working. */
+  turnStart: number | null;
   seenAt: number;
   look: { icon: number; hue: number };
 }
@@ -264,6 +266,7 @@ export class AgentManager extends EventEmitter {
       look: this.ensureLook(row),
       unread: !!row.last_text && (row.last_reply_at ?? 0) > row.seen_at,
       draft: l?.draft ?? null,
+      turnStart: l && (l.hookBusy || l.screenBusy) ? l.turnStart : null,
     };
   }
   views(): AgentView[] { return this.store.agents().map((r) => this.view(r)); }
@@ -1081,7 +1084,8 @@ export class AgentManager extends EventEmitter {
     switch (ev) {
       case 'UserPromptSubmit':
         if (l) { l.submits++; l.lastPrompt = String(p.prompt ?? ''); }
-        if (l) { l.hookBusy = true; l.turnStart = Date.now(); l.activity = 'Thinking…'; }
+        // A prompt queued or handed to a running turn fires this too: that turn's clock keeps running.
+        if (l) { if (!l.hookBusy || !l.turnStart) l.turnStart = Date.now(); l.hookBusy = true; l.activity = 'Thinking…'; }
         break;
       case 'PreToolUse':
         if (l) { l.hookBusy = true; l.activity = `${p.tool_name} ${summarizeTool(p.tool_name, p.tool_input)}`.slice(0, 200); }

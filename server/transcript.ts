@@ -5,7 +5,8 @@ import path from 'node:path';
 import { claudeConfigDir } from './config.ts';
 
 export type ChatItem =
-  | { kind: 'user'; id: string; ts: string; text: string }
+  /** `midTurn`: sent while a turn ran; Claude handed it to that turn instead of starting a new one. */
+  | { kind: 'user'; id: string; ts: string; text: string; midTurn?: boolean }
   | { kind: 'assistant'; id: string; ts: string; text: string }
   | { kind: 'command'; id: string; ts: string; text: string }
   | { kind: 'tool'; id: string; ts: string; name: string; summary: string; input: unknown; result?: string; error?: boolean; agentType?: string }
@@ -200,6 +201,17 @@ export class TranscriptReader {
           this.push({ kind: 'user', id: `${uuid}:${n}`, ts, text: '[image]' }, added);
         }
       });
+    } else if (rec.type === 'attachment' && rec.attachment?.type === 'queued_command') {
+      // A prompt sent while a turn ran, delivered into that turn: Claude writes no user record for it.
+      // Only the owner's own (origin human); task notifications and other agents' messages are not.
+      const a = rec.attachment;
+      const kind = a.origin?.kind;
+      const text = typeof a.prompt === 'string' ? a.prompt : userText(a.prompt);
+      const human = kind === 'human' || (!kind && a.commandMode === 'prompt' && !/^\s*<(task-notification|cross-session-message)\b/.test(text));
+      if (!human || a.isMeta || !text.trim()) return;
+      const c = cleanUserText(text);
+      if (c?.kind === 'user') this.push({ kind: 'user', id: uuid, ts: a.timestamp ?? ts, text: c.text, midTurn: true }, added);
+      else if (c) this.push({ kind: c.kind, id: uuid, ts, text: c.text }, added);
     } else if (rec.type === 'system' && rec.subtype === 'turn_duration') {
       this.push({ kind: 'turn', id: uuid, ts, ms: Number(rec.durationMs) || 0 }, added);
     } else if (rec.type === 'system' && rec.subtype === 'compact_boundary') {

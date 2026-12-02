@@ -16,6 +16,8 @@ export interface AgentView {
   label: string | null; unread: boolean; seenAt: number;
   /** Text Claude put back into its input box after an interrupt, waiting for send or discard. */
   draft?: string | null;
+  /** When the running turn started (ms), for the elapsed time in the chat. */
+  turnStart?: number | null;
   /** Fixed at creation: icon index (0-23) and hue index (0-11). */
   look?: { icon: number; hue: number };
   /** From Claude's own status line; null until its first update. */
@@ -28,7 +30,8 @@ export interface ApprovalView {
 }
 
 export type ChatItem =
-  | { kind: 'user'; id: string; ts: string; text: string }
+  /** `midTurn`: sent while a turn ran; Claude handed it to that turn instead of starting a new one. */
+  | { kind: 'user'; id: string; ts: string; text: string; midTurn?: boolean }
   | { kind: 'assistant'; id: string; ts: string; text: string }
   | { kind: 'command'; id: string; ts: string; text: string }
   | { kind: 'tool'; id: string; ts: string; name: string; summary: string; input: any; result?: string; error?: boolean; agentType?: string }
