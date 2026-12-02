@@ -122,6 +122,35 @@ function UpdateSection() {
   );
 }
 
+/** The machine at a glance: CPU, memory, GPU memory, disks, health checks. Shown at the top of Monitor. */
+export function HostCard() {
+  const host = useStore((s) => s.host);
+  const cfg = useStore((s) => s.config);
+  return (
+    <>
+    <section aria-labelledby="h-host">
+      <h2 id="h-host" className="sec-h">{host?.label ?? cfg?.hostLabel ?? 'This machine'}{host ? <span className="faint small"> · up {fmtUptime(host.uptime)} · {host.platform}</span> : null}</h2>
+      {host ? (
+        <div className="card meters">
+          <Meter label="CPU" value={host.cpuPct} max={100} text={`${host.cpuPct}%`} sub={`${host.cpus} cores`} />
+          <Meter label="Memory" value={host.memUsed} max={host.memTotal} text={`${bytes(host.memUsed)} / ${bytes(host.memTotal)}`} />
+          {host.gpus.map((g, i) => <Meter key={i} label={g.name.replace(/^NVIDIA /, '')} value={g.memUsed} max={g.memTotal} text={`${bytes(g.memUsed)} / ${bytes(g.memTotal)}`} sub={`${g.util}% busy`} />)}
+          {host.disks.map((d) => <Meter key={d.path} label={`Disk ${d.path}`} value={d.total - d.free} max={d.total} text={`${bytes(d.free)} free`} sub={`of ${bytes(d.total)}`} />)}
+        </div>
+      ) : <p className="muted">Reading the machine…</p>}
+      {host?.health.length ? (
+        <div className="health">
+          {host.health.map((h) => (
+            <span key={h.name} className={`health-item ${h.ok ? 'ok' : 'down'}`}><span className="st-dot" />{h.name}<span className="faint num">{h.ok ? `${h.ms} ms` : 'down'}</span></span>
+          ))}
+        </div>
+      ) : null}
+    </section>
+
+    </>
+  );
+}
+
 export function Box() {
   const host = useStore((s) => s.host);
   const cfg = useStore((s) => s.config);
@@ -141,25 +170,6 @@ export function Box() {
 
   return (
     <div className="box">
-      <section aria-labelledby="h-host">
-        <h2 id="h-host" className="sec-h">{host?.label ?? cfg?.hostLabel ?? 'This machine'}{host ? <span className="faint small"> · up {fmtUptime(host.uptime)} · {host.platform}</span> : null}</h2>
-        {host ? (
-          <div className="card meters">
-            <Meter label="CPU" value={host.cpuPct} max={100} text={`${host.cpuPct}%`} sub={`${host.cpus} cores`} />
-            <Meter label="Memory" value={host.memUsed} max={host.memTotal} text={`${bytes(host.memUsed)} / ${bytes(host.memTotal)}`} />
-            {host.gpus.map((g, i) => <Meter key={i} label={g.name.replace(/^NVIDIA /, '')} value={g.memUsed} max={g.memTotal} text={`${bytes(g.memUsed)} / ${bytes(g.memTotal)}`} sub={`${g.util}% busy`} />)}
-            {host.disks.map((d) => <Meter key={d.path} label={`Disk ${d.path}`} value={d.total - d.free} max={d.total} text={`${bytes(d.free)} free`} sub={`of ${bytes(d.total)}`} />)}
-          </div>
-        ) : <p className="muted">Reading the machine…</p>}
-        {host?.health.length ? (
-          <div className="health">
-            {host.health.map((h) => (
-              <span key={h.name} className={`health-item ${h.ok ? 'ok' : 'down'}`}><span className="st-dot" />{h.name}<span className="faint num">{h.ok ? `${h.ms} ms` : 'down'}</span></span>
-            ))}
-          </div>
-        ) : null}
-      </section>
-
       <section aria-labelledby="h-display">
         <h2 id="h-display" className="sec-h">Display</h2>
         <div className="card">

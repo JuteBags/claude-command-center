@@ -71,7 +71,20 @@ export function AgentView({ id, pane, desktop }: { id: string; pane: Pane; deskt
   };
   const showSplit = split && wide && desktop;
   const termTabOn = showSplit || pane === 'terminal';
-  const wake = () => void api.open(agent.id);
+  // Waking: from Wake, or from a message sent while asleep. "Starting…" until it's really up (10–30 s on a
+  // long conversation). Messages sent meanwhile show as pending until they land in the conversation.
+  const [waking, setWaking] = useState(false);
+  const [pending, setPending] = useState<{ text: string; at: number }[]>([]);
+  const up = agent.status === 'idle' || agent.status === 'working' || agent.status === 'needs-you';
+  useEffect(() => { if (up) setWaking(false); }, [up]);
+  useEffect(() => {
+    if (!pending.length || !chat) return;
+    const sent = new Set(chat.filter((c) => c.kind === 'user' || c.kind === 'command').map((c) => (c as { text: string }).text.trim()));
+    setPending((p) => p.filter((x) => !sent.has(x.text.trim())));
+  }, [chat]); // eslint-disable-line react-hooks/exhaustive-deps
+  const starting = !up && (waking || agent.status === 'starting');
+  const wake = () => { setWaking(true); navigator.vibrate?.(10); void api.open(agent.id, undefined, agent.name).catch(() => setWaking(false)); };
+  const onQueued = (text: string) => { setPending((p) => [...p, { text, at: Date.now() }]); setWaking(true); };
 
   return (
     <div className={`agent ${showSplit ? 'split' : ''}`}>
@@ -81,10 +94,12 @@ export function AgentView({ id, pane, desktop }: { id: string; pane: Pane; deskt
         <div className="ah-text">
           <h1 className="ah-name">{agent.name}{agent.label ? <span className="row-label">{agent.label}</span> : null}{agent.notify === false ? <span className="muted-glyph" title="Muted" aria-label="Muted"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round"><path d="M6 16V11a6 6 0 019.5-4.9M18 11v5l1.5 2H8M10 20.5h4M4 4l16 16" /></svg></span> : null}</h1>
           <p className={`ah-status st-${mine.length || agent.dialog ? 'needs-you' : agent.status}`}>
-            <span className="st-dot" />{v === 'minimal' && (mine.length || agent.dialog) ? `Waiting on you · ${waitLabel(agent)}` : statusLine(agent, approvals)}
+            <span className="st-dot" />{starting ? 'Starting… this can take a few seconds' : v === 'minimal' && (mine.length || agent.dialog) ? `Waiting on you · ${waitLabel(agent)}` : statusLine(agent, approvals)}
           </p>
         </div>
         <div className="ah-actions">
+          {agent.status === 'closed' && !starting ? <button className="btn small primary wake-btn" onClick={wake}><Icon name="power" size={15} />Wake</button> : null}
+          {starting ? <span className="starting-pill"><span className="spin" />Starting</span> : null}
           {peers.length > 1 ? (
             <span className="stepper">
               <button className="icon-btn" onClick={() => step(-1)} aria-label="Previous agent" title="Previous agent  [ "><Icon name="back" size={18} /></button>
@@ -122,13 +137,13 @@ export function AgentView({ id, pane, desktop }: { id: string; pane: Pane; deskt
             : pane === 'changes' ? <Changes files={files} cwd={agent.cwd} loading={!chat} />
             : pane === 'files' ? <Files agentId={agent.id} cwd={agent.cwd} desktop={desktop} />
             : pane === 'artifacts' ? <Artifacts agentId={agent.id} cwd={agent.cwd} items={chat} desktop={desktop} />
-            : <Chat items={chat} agent={agent} />}
+            : <Chat items={chat} agent={agent} pending={pending} starting={starting} onWake={wake} />}
           {(pane !== 'terminal' || showSplit) && pane !== 'files' && pane !== 'artifacts' ? (
             <div className="dock">
               {mine.map((a, i) => <ApprovalCard key={a.id} a={a} agent={agent} compact={v !== 'detailed' && i > 0} hotkeys={desktop && i === 0} timeoutSec={timeout} />)}
               {agent.dialog && !mine.length ? <DialogCard key={agent.dialog.key} agent={agent} dialog={agent.dialog} /> : null}
               {!mine.length && !agent.dialog ? <NextUp current={agent.id} /> : null}
-              <Composer agent={agent} desktop={desktop} />
+              <Composer agent={agent} desktop={desktop} onQueued={onQueued} />
             </div>
           ) : null}
         </div>
@@ -192,7 +207,7 @@ function dur(ms: number) {
   return m < 60 ? `${m}m ${s % 60 ? `${s % 60}s` : ''}`.trim() : `${Math.floor(m / 60)}h ${m % 60}m`;
 }
 
-function Chat({ items, agent }: { items: ChatItem[] | undefined; agent: A }) {
+function Chat({ items, agent, pending = [], starting, onWake }: { items: ChatItem[] | undefined; agent: A; pending?: { text: string; at: number }[]; starting?: boolean; onWake?: () => void }) {
   const scroller = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
   const [below, setBelow] = useState(false);
@@ -202,7 +217,7 @@ function Chat({ items, agent }: { items: ChatItem[] | undefined; agent: A }) {
   useLayoutEffect(() => {
     const el = scroller.current; if (!el) return;
     if (stick.current) el.scrollTop = el.scrollHeight; else setBelow(true);
-  }, [ts.length, items]);
+  }, [ts.length, items, pending.length]);
   useLayoutEffect(() => { stick.current = true; const el = scroller.current; if (el) el.scrollTop = el.scrollHeight; }, [agent.id]);
   // An image that finishes loading grows the log: stay pinned to the bottom if we were there.
   useEffect(() => {
@@ -225,10 +240,18 @@ function Chat({ items, agent }: { items: ChatItem[] | undefined; agent: A }) {
         {items && !items.length ? (
           <div className="chat-empty">
             <Avatar agent={agent} size={56} />
-            <p className="muted">{agent.status === 'closed' ? 'Asleep. Send a message to wake it.' : 'Nothing yet. Say what it should do.'}</p>
+            <p className="muted">{starting ? 'Starting…' : agent.status === 'closed' ? 'Asleep. Wake it, or just send a message.' : 'Nothing yet. Say what it should do.'}</p>
+            {agent.status === 'closed' && !starting && onWake ? <button className="btn primary" onClick={onWake}><Icon name="power" size={16} />Wake {agent.name}</button> : null}
           </div>
         ) : null}
         {ts.map((t, i) => <TurnView key={t.id} t={t} agent={agent} running={live && i === ts.length - 1 && !t.done} />)}
+        {pending.map((p) => (
+          <div key={p.at} className="msg user pending"><div className="bubble"><Md text={p.text} fileBase={agent.id} /></div>
+            <span className="faint small pending-note"><span className="spin" />{starting || agent.status === 'closed' ? 'Will send when it’s awake' : 'Sending…'}</span></div>
+        ))}
+        {agent.status === 'closed' && ts.length && !starting && !pending.length && onWake ? (
+          <div className="asleep-bar"><Icon name="moon" size={16} /><span>Asleep. Its conversation is kept.</span><button className="btn small primary" onClick={onWake}>Wake</button></div>
+        ) : null}
         {live && !ts.length ? (
           <Progress agent={agent} steps={0} since={ts[ts.length - 1]?.ask?.ts} />
         ) : null}
@@ -446,7 +469,7 @@ function matchCommands(cmds: Cmd[], q: string): Cmd[] {
   return [...starts, ...inName, ...inDesc].slice(0, 40);
 }
 
-function Composer({ agent, desktop }: { agent: A; desktop: boolean }) {
+function Composer({ agent, desktop, onQueued }: { agent: A; desktop: boolean; onQueued?: (text: string) => void }) {
   const key = `ccc.draft.${agent.id}`;
   const [text, setText] = useState(() => { try { return sessionStorage.getItem(key) ?? ''; } catch { return ''; } });
   const [sel, setSel] = useState(0);
@@ -518,6 +541,8 @@ function Composer({ agent, desktop }: { agent: A; desktop: boolean }) {
     const t = [body || (ready.every((f) => f.up!.kind === 'image') ? 'Look at this image.' : 'Have a look at the attached file.'), ...ready.map((f) => attachmentText(f.up!, f.name))].join('\n');
     setText(''); setFiles([]);
     navigator.vibrate?.(8);
+    const asleepNow = agent.status === 'closed' || agent.status === 'starting';
+    if (asleepNow) onQueued?.(t);
     try { await api.send(agent.id, t); if (busy) toast(`Queued for ${agent.name}`); } catch { setText(t); }
     ta.current?.focus();
   };

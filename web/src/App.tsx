@@ -17,6 +17,7 @@ import { plain } from './components/Md.tsx';
 import { PasskeyNudge, SignInGate } from './components/SignIn.tsx';
 import { Logo, setBadge } from './components/Logo.tsx';
 import { Files } from './components/Files.tsx';
+import { Monitor } from './components/Monitor.tsx';
 import { WORKSPACE } from './api.ts';
 
 export function App() {
@@ -82,6 +83,9 @@ export function App() {
       <a href="#/agents" onClick={pickTab('agents')} aria-current={tab === 'agents' ? 'page' : undefined}>
         <span className="tb-icon"><Icon name="agents" size={22} /></span><span>Agents{agentsCount ? <span className="faint num"> {agentsCount}</span> : null}</span>
       </a>
+      <a href="#/monitor" onClick={pickTab('monitor')} aria-current={tab === 'monitor' ? 'page' : undefined}>
+        <span className="tb-icon"><Icon name="pulse" size={22} /></span><span>Monitor</span>
+      </a>
       <a href="#/files" onClick={pickTab('files')} aria-current={tab === 'files' ? 'page' : undefined}>
         <span className="tb-icon"><Icon name="folder" size={22} /></span><span>Files</span>
       </a>
@@ -93,9 +97,10 @@ export function App() {
 
   const listPane = tab === 'agents' ? <Agents selected={route.agent} />
     : tab === 'settings' ? <Box />
+    : tab === 'monitor' ? <Monitor />
     : tab === 'files' ? <Files agentId={WORKSPACE} cwd={workRoot} desktop={false} />
     : <Inbox desktop={desktop} onNew={openNew} current={route.agent} />;
-  const titles = { inbox: 'Inbox', agents: 'Agents', files: 'Files', settings: 'Settings' } as const;
+  const titles = { inbox: 'Inbox', agents: 'Agents', monitor: 'Monitor', files: 'Files', settings: 'Settings' } as const;
 
   const topbar = (
     <header className="topbar">

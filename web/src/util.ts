@@ -3,7 +3,7 @@ import type { AgentView, ApprovalView, ChatItem } from './types.ts';
 import { getState as getStateForLabels } from './store.ts';
 
 // ---------- routing (hash, so the phone's back button and push links just work) ----------
-export type Route = { tab: 'inbox' | 'agents' | 'files' | 'settings'; agent: string | null; pane: 'chat' | 'changes' | 'files' | 'artifacts' | 'terminal' };
+export type Route = { tab: 'inbox' | 'agents' | 'monitor' | 'files' | 'settings'; agent: string | null; pane: 'chat' | 'changes' | 'files' | 'artifacts' | 'terminal' };
 
 export function parseHash(h = location.hash): Route {
   const parts = h.replace(/^#\/?/, '').split('/').filter(Boolean);
@@ -13,7 +13,7 @@ export function parseHash(h = location.hash): Route {
     return { tab, agent: decodeURIComponent(parts[1]), pane };
   }
   // #/box is the old name of Settings; keep it working.
-  const tab = parts[0] === 'agents' || parts[0] === 'files' ? parts[0] : parts[0] === 'settings' || parts[0] === 'box' ? 'settings' : 'inbox';
+  const tab = parts[0] === 'agents' || parts[0] === 'files' || parts[0] === 'monitor' ? parts[0] : parts[0] === 'settings' || parts[0] === 'box' ? 'settings' : 'inbox';
   return { tab, agent: null, pane: 'chat' };
 }
 export function go(to: string, replace = false) {

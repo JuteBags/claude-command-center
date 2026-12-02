@@ -1,5 +1,6 @@
 // The roster: every agent, waiting ones first; asleep ones folded away. Group by state or by folder.
 import { useState } from 'react';
+import { api } from '../api.ts';
 import { pendingApprovals, useStore } from '../store.ts';
 import type { AgentView, ApprovalView } from '../types.ts';
 import { ago, base, byAttention, go, pendingLabel, waitLabel, statusLine, useTick, useVerbosity } from '../util.ts';
@@ -7,27 +8,35 @@ import { Avatar } from './Avatar.tsx';
 import { Icon } from './Icon.tsx';
 
 export function AgentRow({ a, approvals, selected }: { a: AgentView; approvals: ApprovalView[]; selected?: boolean }) {
+  const [waking, setWaking] = useState(false);
   const waiting = a.status === 'needs-you' || approvals.some((p) => p.agentId === a.id);
   const v = useVerbosity();
   const n = approvals.filter((p) => p.agentId === a.id).length;
   return (
-    <button className={`row-main agent-row ${selected ? 'sel' : ''} ${a.status === 'closed' ? 'asleep' : ''}`} onClick={() => go(`agent/${a.id}`)}
-      aria-current={selected ? 'true' : undefined}>
-      <Avatar agent={a} size={40} waiting={waiting} />
-      <span className="row-text">
-        <span className="row-l1">
-          <span className="row-name">{a.name}</span>
-          {a.label ? <span className="row-label">{a.label}</span> : null}
-          {a.pinned ? <Icon name="pin" size={13} className="faint" /> : null}
-          {a.notify === false ? <span className="muted-glyph" title="Muted" aria-label="Muted"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round"><path d="M6 16V11a6 6 0 019.5-4.9M18 11v5l1.5 2H8M10 20.5h4M4 4l16 16" /></svg></span> : null}
-          {v === 'minimal' && waiting ? <span className="pill p-need">{waitLabel(a) || 'needs you'}</span>
-            : v === 'minimal' && a.unread ? <span className="pill p-done">New</span>
-            : null}
-          <span className="faint num row-time">{ago(a.lastActive)}</span>
+    <div className="agent-row-wrap">
+      <button className={`row-main agent-row ${selected ? 'sel' : ''} ${a.status === 'closed' ? 'asleep' : ''}`} onClick={() => go(`agent/${a.id}`)}
+        aria-current={selected ? 'true' : undefined}>
+        <Avatar agent={a} size={40} waiting={waiting} />
+        <span className="row-text">
+          <span className="row-l1">
+            <span className="row-name">{a.name}</span>
+            {a.label ? <span className="row-label">{a.label}</span> : null}
+            {a.pinned ? <Icon name="pin" size={13} className="faint" /> : null}
+            {a.notify === false ? <span className="muted-glyph" title="Muted" aria-label="Muted"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round"><path d="M6 16V11a6 6 0 019.5-4.9M18 11v5l1.5 2H8M10 20.5h4M4 4l16 16" /></svg></span> : null}
+            {v === 'minimal' && waiting ? <span className="pill p-need">{waitLabel(a) || 'needs you'}</span>
+              : v === 'minimal' && a.unread ? <span className="pill p-done">New</span>
+              : null}
+            <span className="faint num row-time">{ago(a.lastActive)}</span>
+          </span>
+          {v !== 'minimal' ? <span className={`row-l2 ${waiting ? 'wait' : ''}`}>{statusLine(a, approvals)}</span> : null}
         </span>
-        {v !== 'minimal' ? <span className={`row-l2 ${waiting ? 'wait' : ''}`}>{statusLine(a, approvals)}</span> : null}
-      </span>
-    </button>
+      </button>
+      {a.status === 'closed' ? (
+        <button className={`chip wake-chip ${waking ? 'busy' : ''}`} disabled={waking} onClick={() => { setWaking(true); void api.open(a.id, undefined, a.name).catch(() => {}).finally(() => setTimeout(() => setWaking(false), 1500)); }}>
+          {waking ? <span className="spin" /> : <Icon name="power" size={13} />}{waking ? 'Starting' : 'Wake'}
+        </button>
+      ) : null}
+    </div>
   );
 }
 

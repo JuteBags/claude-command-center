@@ -21,6 +21,16 @@ export function attachmentText(u: Upload, name?: string): string {
   }
 }
 
+export interface Proc { pid: number; ppid: number; user: string; cpu: number; mem: number; rssKb: number; elapsedSec: number; state: string; name: string; command: string }
+export interface Monitor {
+  supported: boolean; reason?: string;
+  system: { load: number[]; uptimeSec: number; cpus: number; memTotal: number; memFree: number; netRxBps: number; netTxBps: number; diskReadBps: number; diskWriteBps: number } | null;
+  processes: Proc[]; topMemory: Proc[];
+  agents: { agentId: string; name: string; panePid: number | null; cpu: number; rssKb: number; procs: Proc[] }[];
+  gpu: { pid: number; name: string; usedMiB: number; container: string | null }[];
+  containers: { list: { id: string; name: string; image: string; status: string; cpu: number; mem: string; memPct: number }[]; reason: string | null };
+}
+
 export class ApiError extends Error { status: number; constructor(s: number, m: string) { super(m); this.status = s; } }
 
 async function realCall<T = any>(method: 'GET' | 'POST', path: string, body?: unknown): Promise<T> {
@@ -43,8 +53,14 @@ const enc = encodeURIComponent;
 export const WORKSPACE = '@workspace';
 const filesBase = (id: string) => (id === WORKSPACE ? '/api/workspace' : `/api/agents/${enc(id)}`);
 /** Run an action; on failure show the server's reason as a toast and rethrow. */
+/** One short line for a toast: never a stack or a long command line. */
+export function shortError(m: unknown): string {
+  let s = String(m ?? 'Failed').split('\n')[0].trim();
+  s = s.replace(/\s*(Command failed|command failed)[:\s].*$/i, '').replace(/\s+at\s+\S+\s*\(.*$/, '');
+  return s.length > 140 ? `${s.slice(0, 137)}…` : s || 'Failed';
+}
 async function act<T>(p: Promise<T>): Promise<T> {
-  try { return await p; } catch (e: any) { if (e?.status !== 401) toast(e?.message ?? 'Failed', 'error'); throw e; }
+  try { return await p; } catch (e: any) { if (e?.status !== 401) toast(shortError(e?.message), 'error'); throw e; }
 }
 
 export const api = {
@@ -52,7 +68,11 @@ export const api = {
     act(call<AgentView>('POST', '/api/agents', b)),
   send: (id: string, text: string) => act(call('POST', `/api/agents/${enc(id)}/send`, { text })),
   key: (id: string, key: string) => act(call('POST', `/api/agents/${enc(id)}/key`, { key })),
-  open: (id: string, mode?: PermissionMode) => act(call<AgentView>('POST', `/api/agents/${enc(id)}/open`, { mode })),
+  /** Wake (or reopen) an agent. Errors read "Couldn't wake <name>: <reason>", one line. */
+  async open(id: string, mode?: PermissionMode, name?: string) {
+    try { return await call<AgentView>('POST', `/api/agents/${enc(id)}/open`, { mode }); }
+    catch (e: any) { if (e?.status !== 401) toast(`Couldn't wake ${name ?? 'the agent'}: ${shortError(e?.message)}`, 'error'); throw e; }
+  },
   close: (id: string, how: 'graceful' | 'kill' = 'graceful') => act(call('POST', `/api/agents/${enc(id)}/close`, { how })),
   /** `label` is what the user saw at `index`; the server refuses (409) if the menu changed underneath. */
   choose: (id: string, dialogKey: string, index: number, action: 'select' | 'toggle' | 'submit' | 'cancel' = 'select', label?: string) =>
@@ -137,6 +157,10 @@ export const api = {
   /** Mute an agent: no notifications or toasts from it (same as prefs({notify:false})). */
   mute: (id: string, muted: boolean) => act(call('POST', `/api/agents/${enc(id)}/prefs`, { notify: !muted })),
   /** What an update would bring (box installs): {canUpdate, reason?, current, latest, changes:[{sha,date,subject}], running}. */
+  /** Task manager: the machine, every agent's processes, GPU, containers. Poll only while it's on screen. */
+  monitor: () => call<Monitor>('GET', '/api/monitor'),
+  /** Stop a process an agent started (never Claude itself). force = SIGKILL. */
+  stopProcess: (pid: number, force = false) => act(call<{ ok: boolean }>('POST', '/api/monitor/stop', { pid, force })),
   checkUpdate: () => call<{ canUpdate: boolean; reason?: string; current: string | null; latest: string | null; changes: { sha: string; date: string; subject: string }[]; running: boolean }>('GET', '/api/update'),
   /** Start the update (git pull + box-install). The service restarts; the app reconnects by itself. */
   startUpdate: () => act(call<{ ok: boolean; note: string }>('POST', '/api/update', {})),

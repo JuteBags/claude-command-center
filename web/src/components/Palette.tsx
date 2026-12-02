@@ -22,6 +22,7 @@ export function Palette({ onClose, onNew, current }: { onClose: () => void; onNe
       { id: 'new', label: 'New agent', hint: 'N', icon: <Icon name="plus" />, run: done(onNew) },
       { id: 'inbox', label: 'Inbox', icon: <Icon name="inbox" />, run: done(() => go('inbox')) },
       { id: 'agents', label: 'All agents', icon: <Icon name="agents" />, run: done(() => go('agents')) },
+      { id: 'monitor', label: 'Monitor', icon: <Icon name="pulse" />, run: done(() => go('monitor')) },
       { id: 'files', label: 'Files', icon: <Icon name="folder" />, run: done(() => go('files')) },
       { id: 'settings', label: 'Settings', icon: <Icon name="gear" />, run: done(() => go('settings')) },
     ];

@@ -233,7 +233,7 @@ export async function demoApi(method: string, path: string, body: any): Promise<
         return { ok: true };
       }
       case 'key': if (body.key === 'esc') patch(a.id, { status: 'idle', activity: null }); toast(`Sent ${body.key} to ${a.name}`); return { ok: true };
-      case 'open': patch(a.id, { status: 'idle', running: true }); return A(id);
+      case 'open': patch(a.id, { status: 'starting', running: true }); setTimeout(() => patch(a.id, { status: 'idle' }), 2500); return A(id);
       case 'close':
         patch(a.id, { status: 'closing' });
         setTimeout(() => patch(a.id, { status: 'closed', running: false, activity: null, dialog: null }), body.how === 'kill' ? 200 : 1200);
