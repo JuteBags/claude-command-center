@@ -196,7 +196,7 @@ function turns(items: ChatItem[], live: boolean): Turn[] {
   const out: Turn[] = [];
   let cur: Turn | null = null;
   for (const it of items) {
-    if (it.kind === 'user' || it.kind === 'command') { cur = { id: it.id, ask: it, work: [], final: null, notices: [], done: false, ms: 0 }; out.push(cur); continue; }
+    if (it.kind === 'user' || it.kind === 'command' || it.kind === 'peer') { cur = { id: it.id, ask: it, work: [], final: null, notices: [], done: false, ms: 0 }; out.push(cur); continue; }
     // A compaction stands on its own between turns, never tucked inside the previous turn's work.
     if (it.kind === 'system' && it.compact) { out.push({ id: it.id, ask: it, work: [], final: null, notices: [], done: true, ms: 0 }); cur = null; continue; }
     if (!cur) { cur = { id: `pre-${it.id}`, ask: null, work: [], final: null, notices: [], done: false, ms: 0 }; out.push(cur); }
@@ -359,6 +359,10 @@ function TurnView({ t, agent, running }: { t: Turn; agent: A; running: boolean }
           {open ? <Timeline work={t.work} agent={agent} /> : null}
         </div>
       ) : null}
+      {/* What this agent told other agents (its SendMessage calls), visible without opening the steps. */}
+      {tools.filter((x) => x.name === 'SendMessage' && x.input && typeof x.input.to === 'string').map((x) => (
+        <PeerBubble key={`${x.id}:out`} dir="out" name={String(x.input.to).replace(/\s*\[[^\]]*\]$/, '')} text={String(x.input.message ?? '')} summary={typeof x.input.summary === 'string' ? x.input.summary : undefined} ts={x.ts} fileBase={fileBase} />
+      ))}
       {t.final ? <div className="msg assistant final"><Md text={t.final.text} fileBase={fileBase} /></div> : null}
     </section>
   );
@@ -407,9 +411,33 @@ function Msg({ it, fileBase, interim }: { it: ChatItem; fileBase: string; interi
   if (it.kind === 'user') return <div className="msg user"><div className="bubble"><Md text={it.text} fileBase={fileBase} /></div><time className="faint small">{it.midTurn ? 'sent mid-turn · ' : ''}{clock(it.ts)}</time></div>;
   if (it.kind === 'assistant') return <div className={`msg assistant ${interim ? 'interim' : ''}`}><Md text={it.text} fileBase={fileBase} /></div>;
   if (it.kind === 'command') return <div className="msg command"><span className="cmd-chip">{it.text}</span></div>;
+  if (it.kind === 'peer') return <PeerBubble dir="in" name={it.from} text={it.text} ts={it.ts} fileBase={fileBase} />;
   if (it.kind === 'system' && it.compact) return <Compacted it={it} fileBase={fileBase} />;
   if (it.kind === 'system') return <p className="msg system faint small">{it.text}</p>;
   return null;
+}
+
+/**
+ * A message between agents: "↘ from CCC-Tester" (it came in) or "↗ to Vm-Manager" (this agent's SendMessage).
+ * Collapsed to its first line; tap to read it all. The name opens that agent when it is one of ours.
+ */
+function PeerBubble({ dir, name, text, summary, ts, fileBase }: { dir: 'in' | 'out'; name: string; text: string; summary?: string; ts: string; fileBase: string }) {
+  const [open, setOpen] = useState(false);
+  const peer = useStore((st) => st.agents.find((a) => a.name === name));
+  const first = (summary || text.split('\n').find((l) => l.trim()) || '').trim();
+  return (
+    <div className={`peer-msg ${dir} ${open ? 'open' : ''}`}>
+      <div className="peer-head">
+        <span className="peer-dir" aria-hidden="true">{dir === 'in' ? '↘' : '↗'}</span>
+        <span className="faint small">{dir === 'in' ? 'from' : 'to'}</span>
+        {peer ? <button className="peer-name" onClick={() => go(`agent/${peer.id}`)} title={`Open ${peer.name}`}><Avatar agent={peer} size={18} />{name}</button> : <b className="peer-name">{name}</b>}
+        <time className="faint small">{clock(ts)}</time>
+      </div>
+      <button className="peer-body" onClick={() => setOpen(!open)} aria-expanded={open} aria-label={open ? 'Collapse message' : 'Expand message'}>
+        {open ? <Md text={text} fileBase={fileBase} /> : <span className="peer-preview">{first}</span>}
+      </button>
+    </div>
+  );
 }
 
 /** "Session compacted · 14:02": collapsed by default; open it to read the summary Claude carried over. */

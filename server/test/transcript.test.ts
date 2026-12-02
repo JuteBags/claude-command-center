@@ -111,3 +111,22 @@ test('a message sent mid-turn (queued_command attachment) shows as the owner\'s 
     ['older build without origin', true],
   ]);
 });
+
+test('messages from other agents become peer items (meta prompt and mid-turn), once each', () => {
+  const wrapped = 'Another Claude session sent a message while you were working:\n<cross-session-message from="uds:/run/x.sock" from-name="CCC-Tester" from-mode="bypass">\nPR #4 passes.\nDetails follow.\n</cross-session-message>\n\nThis came from another Claude session.';
+  write('s8', [
+    user('start'),
+    rec({ type: 'attachment', attachment: { type: 'queued_command', commandMode: 'prompt', isMeta: true, prompt: '<cross-session-message from="x">Heads-up: port 7711</cross-session-message>', origin: { kind: 'peer', name: 'CCC-Tester', body: 'Heads-up: port 7711' } } }),
+    user(wrapped, { isMeta: true }),
+    user(wrapped, { isMeta: true }), // the same message recorded again
+    user('<cross-session-message from="uds:/y">no name given</cross-session-message>'),
+  ]);
+  const { r } = read('s8');
+  const peers = r.items.filter((i) => i.kind === 'peer') as Extract<Item, { kind: 'peer' }>[];
+  assert.deepEqual(peers.map((p) => [p.from, p.text]), [
+    ['CCC-Tester', 'Heads-up: port 7711'],
+    ['CCC-Tester', 'PR #4 passes.\nDetails follow.'],
+    ['another agent', 'no name given'],
+  ]);
+  assert.equal(r.items.filter((i) => i.kind === 'user').length, 1);
+});

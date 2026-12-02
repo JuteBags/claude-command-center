@@ -37,6 +37,8 @@ export type ChatItem =
   | { kind: 'tool'; id: string; ts: string; name: string; summary: string; input: any; result?: string; error?: boolean; agentType?: string }
   /** A note from Claude Code itself. `compact` marks a compaction; `summary` is the text Claude carried over. */
   | { kind: 'system'; id: string; ts: string; text: string; compact?: boolean; summary?: string }
+  /** A message from another agent (Claude Code's cross-session messages): `from` is its name. */
+  | { kind: 'peer'; id: string; ts: string; from: string; text: string }
   /** End of a turn, from Claude's own turn_duration record. */
   | { kind: 'turn'; id: string; ts: string; ms: number }
   /** A blocked or denied tool call (deny rule, hook, classifier), shown inline. */

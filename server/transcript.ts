@@ -12,6 +12,8 @@ export type ChatItem =
   | { kind: 'tool'; id: string; ts: string; name: string; summary: string; input: unknown; result?: string; error?: boolean; agentType?: string }
   /** A note from Claude Code itself. `compact` marks a compaction; `summary` is the text Claude carried over. */
   | { kind: 'system'; id: string; ts: string; text: string; compact?: boolean; summary?: string }
+  /** A message from another agent (Claude Code's cross-session messages): `from` is its name. */
+  | { kind: 'peer'; id: string; ts: string; from: string; text: string }
   /** End of one turn (Claude's own turn_duration record). */
   | { kind: 'turn'; id: string; ts: string; ms: number }
   /** Something the owner should see inline: a blocked or denied tool call. */
@@ -74,6 +76,18 @@ function userText(content: unknown): string {
   return content.map((c) => (c && typeof c === 'object' && (c as { type?: unknown }).type === 'text' ? String((c as { text?: unknown }).text ?? '') : '')).filter(Boolean).join('\n');
 }
 
+/** Messages from other agents inside a text: <cross-session-message from="…" from-name="…">body</cross-session-message>. */
+export function peerMessages(t: string): { from: string; text: string }[] {
+  const out: { from: string; text: string }[] = [];
+  for (const m of t.matchAll(/<cross-session-message\b([^>]*)>([\s\S]*?)<\/cross-session-message>/g)) {
+    const attr = (k: string) => new RegExp(`\\b${k}="([^"]*)"`).exec(m[1])?.[1];
+    const text = m[2].trim();
+    const from = attr('from');
+    if (text) out.push({ from: attr('from-name') || (from && !/^(uds:|\/)/.test(from) ? from : '') || 'another agent', text });
+  }
+  return out;
+}
+
 export class TranscriptReader {
   items: ChatItem[] = [];
   usage: Usage = { contextTokens: 0, outputTokens: 0 };
@@ -86,6 +100,8 @@ export class TranscriptReader {
   private tools = new Map<string, Extract<ChatItem, { kind: 'tool' }>>();
   private timer: NodeJS.Timeout | null = null;
   private max = 800;
+  /** Peer messages already shown (one can be recorded twice: queued mid-turn, then as a meta prompt). */
+  private peersSeen: string[] = [];
   /** The last compaction row, until its summary record arrives. */
   private compacted: Extract<ChatItem, { kind: 'system' }> | null = null;
 
@@ -132,6 +148,16 @@ export class TranscriptReader {
 
   private push(item: ChatItem, added: ChatItem[]) { this.items.push(item); added.push(item); }
 
+  private pushPeers(list: { from: string; text: string }[], id: string, ts: string, added: ChatItem[]) {
+    list.forEach((p, n) => {
+      const key = `${p.from}\u0000${p.text.slice(0, 300)}`;
+      if (this.peersSeen.includes(key)) return;
+      this.peersSeen.push(key);
+      if (this.peersSeen.length > 200) this.peersSeen.shift();
+      this.push({ kind: 'peer', id: `${id}:p${n}`, ts, from: p.from, text: p.text }, added);
+    });
+  }
+
   private ingest(rec: Record<string, any>, added: ChatItem[], updated: ChatItem[]) {
     if (rec.isSidechain) return;
     // Claude's own queue: a prompt sent while a turn runs. Its UserPromptSubmit only comes when it is dequeued,
@@ -175,6 +201,9 @@ export class TranscriptReader {
         }
         return;
       }
+      // Another agent's message arrives as a meta prompt wrapped in <cross-session-message>.
+      const peers = peerMessages(userText(content));
+      if (peers.length) { this.pushPeers(peers, uuid, ts, added); return; }
       if (rec.isMeta) return;
       if (typeof content === 'string') {
         const c = cleanUserText(content);
@@ -207,7 +236,13 @@ export class TranscriptReader {
       const a = rec.attachment;
       const kind = a.origin?.kind;
       const text = typeof a.prompt === 'string' ? a.prompt : userText(a.prompt);
-      const human = kind === 'human' || (!kind && a.commandMode === 'prompt' && !/^\s*<(task-notification|cross-session-message)\b/.test(text));
+      if (kind === 'peer' || /^\s*<cross-session-message\b/.test(text)) {
+        const body = typeof a.origin?.body === 'string' ? a.origin.body.trim() : '';
+        const from = String(a.origin?.name ?? '') || peerMessages(text)[0]?.from || 'another agent';
+        this.pushPeers(body ? [{ from, text: body }] : peerMessages(text), uuid, a.timestamp ?? ts, added);
+        return;
+      }
+      const human = kind === 'human' || (!kind && a.commandMode === 'prompt' && !/^\s*<task-notification\b/.test(text));
       if (!human || a.isMeta || !text.trim()) return;
       const c = cleanUserText(text);
       if (c?.kind === 'user') this.push({ kind: 'user', id: uuid, ts: a.timestamp ?? ts, text: c.text, midTurn: true }, added);

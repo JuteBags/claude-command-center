@@ -1037,3 +1037,16 @@ textarea:focus, input:not([type="checkbox"]):focus { border-color: var(--border-
 .draft-card { border: 1px solid var(--border); border-radius: var(--r-ctl); padding: 10px 12px; margin: 0 0 8px; background: var(--side); display: flex; flex-direction: column; gap: 6px; }
 .draft-text { white-space: pre-wrap; max-height: 30vh; overflow-y: auto; overflow-wrap: anywhere; }
 .voice-pending { display: inline-flex; align-items: center; gap: 6px; }
+
+/* Messages between agents: a quiet peer style, neither the owner's bubble nor the agent's reply. */
+.peer-msg { display: flex; flex-direction: column; gap: 4px; max-width: min(92%, 640px); padding: 8px 12px; border-radius: var(--r-in); border: 1px solid var(--border); background: var(--side); }
+.peer-msg.in { align-self: flex-start; border-left: 3px solid var(--teal); }
+.peer-msg.out { align-self: flex-end; border-right: 3px solid var(--accent); }
+.peer-head { display: flex; align-items: center; gap: 6px; font-size: 13px; }
+.peer-dir { color: var(--muted); }
+.peer-name { display: inline-flex; align-items: center; gap: 5px; font-weight: 600; }
+button.peer-name:hover { text-decoration: underline; }
+.peer-head time { margin-left: auto; }
+.peer-body { text-align: left; color: var(--muted); font-size: 13.5px; }
+.peer-msg.open .peer-body { color: var(--text); }
+.peer-preview { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
