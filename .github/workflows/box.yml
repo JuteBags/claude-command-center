@@ -24,7 +24,7 @@ jobs:
       - name: Dry run
         run: scripts/box-install.sh --ci --dry-run
 
-      - name: Install (CI mode: packages, user-level Node, app, config)
+      - name: "Install (CI mode: packages, user-level Node, app, config)"
         run: |
           # Use the Node the installer downloads, not the runner's.
           export PATH="$(echo "$PATH" | tr ':' '\n' | grep -v hostedtoolcache | paste -sd:)"
