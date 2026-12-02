@@ -201,6 +201,7 @@ export async function loadState() {
   setState({
     agents: s.agents, approvals: s.approvals, host: s.host, config: s.config,
     bypassSkips: s.bypassSkips ?? [], vapidPublicKey: s.vapidPublicKey ?? null, pushSubscriptions: s.pushSubscriptions ?? 0, limits: s.limits ?? null,
+    cached: false,
   });
 }
 

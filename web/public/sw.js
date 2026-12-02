@@ -1,6 +1,47 @@
-// Service worker: Web Push only (no offline cache; the app is useless without the daemon anyway).
-self.addEventListener('install', () => self.skipWaiting());
-self.addEventListener('activate', (e) => e.waitUntil(self.clients.claim()));
+// Service worker: Web Push, and the app shell kept on the device so opening or resuming is instant even when
+// the network is slow (the page then shows the last view from its own cache and refreshes it live).
+// Never caches the API, the WebSocket, hooks or sign-in: only the app's own files.
+const SHELL = 'ccc-shell-v1';
+self.addEventListener('install', (e) => {
+  self.skipWaiting();
+  e.waitUntil(caches.open(SHELL).then((c) => c.addAll(['/', '/manifest.webmanifest', '/icon-192.png'])).catch(() => {}));
+});
+self.addEventListener('activate', (e) => e.waitUntil((async () => {
+  for (const k of await caches.keys()) if (k.startsWith('ccc-shell-') && k !== SHELL) await caches.delete(k);
+  await self.clients.claim();
+})()));
+
+self.addEventListener('fetch', (e) => {
+  const req = e.request;
+  if (req.method !== 'GET') return;
+  const url = new URL(req.url);
+  if (url.origin !== self.location.origin) return;
+  if (/^\/(api|ws|hook|login)(\/|$)/.test(url.pathname)) return; // live data: always the network
+  // Built files have content hashes in their names: cache first, forever.
+  if (url.pathname.startsWith('/assets/')) {
+    e.respondWith(caches.open(SHELL).then(async (c) => (await c.match(req)) ?? fetch(req).then((r) => { if (r.ok) c.put(req, r.clone()); return r; })));
+    return;
+  }
+  // The page itself: the network if it answers within 2.5 s (so updates arrive), else the cached copy.
+  if (req.mode === 'navigate') {
+    e.respondWith((async () => {
+      const c = await caches.open(SHELL);
+      const net = fetch(req).then((r) => { if (r.ok) c.put('/', r.clone()); return r; });
+      const timeout = new Promise((r) => setTimeout(() => r(null), 2500));
+      const first = await Promise.race([net.catch(() => null), timeout]);
+      return first ?? (await c.match('/')) ?? net;
+    })());
+    return;
+  }
+  // Icons, manifest: cached copy now, refreshed in the background.
+  if (/\.(png|svg|webmanifest|ico)$/.test(url.pathname)) {
+    e.respondWith(caches.open(SHELL).then(async (c) => {
+      const hit = await c.match(req);
+      const net = fetch(req).then((r) => { if (r.ok) c.put(req, r.clone()); return r; }).catch(() => hit);
+      return hit ?? net;
+    }));
+  }
+});
 
 self.addEventListener('push', (e) => {
   let p = {};

@@ -1,6 +1,7 @@
 // Sign-in on the PUBLIC address (Tailscale Funnel): a passkey (fingerprint / screen lock) first, a 6-digit
 // authenticator code (or a recovery code) as the fallback. On the private address (localhost / SSH tunnel)
 // the owner-token link is used instead and none of this applies: authStatus() then returns null.
+import { clearCache } from './store.ts';
 import { startAuthentication, startRegistration, browserSupportsWebAuthn } from '@simplewebauthn/browser';
 
 export interface AuthStatus {
@@ -50,6 +51,7 @@ export async function signInWithCode(code: string): Promise<void> {
 }
 
 export async function signOut(): Promise<void> {
+  clearCache();
   await post('/api/logout');
 }
 
