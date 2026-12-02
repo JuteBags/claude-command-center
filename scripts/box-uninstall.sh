@@ -29,7 +29,8 @@ items() { [ -f "$STATE" ] && grep "^$1:" "$STATE" | cut -d: -f2- || true; }
 [ -f "$STATE" ] || note "no install-state at $STATE: removing only what is clearly CCC's"
 
 say "Funnel"
-for port in $(items funnel); do run sudo tailscale funnel --https=443 off || run sudo tailscale funnel reset || true; note "funnel for :$port off"; done
+# Only CCC's entry (HTTPS 443 → our port). Never `funnel reset`: that would wipe other serve/funnel config too.
+for port in $(items funnel); do run sudo tailscale funnel --https=443 off || note "could not turn off :443 funnel; check \`tailscale funnel status\`"; note "funnel for :$port off"; done
 
 say "Service"
 if systemctl --user list-unit-files ccc.service >/dev/null 2>&1; then
@@ -57,7 +58,7 @@ for f in $(items file); do
   # /etc and /usr entries are Tailscale's apt repo files: removed only with the Tailscale package.
   case "$f" in /etc/*|/usr/*) if [ "$PKGS" = 1 ] && [ "$TS" = 1 ]; then run sudo rm -f "$f"; fi ;; *) if [ -e "$f" ]; then run rm -f "$f"; fi ;; esac
 done
-for d in $(items node); do [ -d "$d" ] && run rm -rf "$d" && note "removed Node at $d"; done
+for d in $(items node) $(items dir); do if [ -d "$d" ]; then run rm -rf "$d"; note "removed $d"; fi; done
 
 say "Linger"
 for u in $(items linger); do run sudo loginctl disable-linger "$u"; note "linger off for $u (install had turned it on)"; done

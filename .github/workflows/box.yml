@@ -33,13 +33,17 @@ jobs:
       - name: Install again (must be a no-op)
         run: scripts/box-install.sh --ci
 
+      # The tests run inside the INSTALLED copy (~/.local/share/ccc/app), with the installer's Node.
       - name: Unit tests
+        working-directory: /home/runner/.local/share/ccc/app
         run: PATH="$HOME/.local/share/ccc/node/bin:$PATH" npm test
 
       - name: Public sign-in test (real daemon)
+        working-directory: /home/runner/.local/share/ccc/app
         run: PATH="$HOME/.local/share/ccc/node/bin:$PATH" node scripts/public-test.mjs
 
       - name: Voice plumbing (PulseAudio null sink → rec, as Claude records)
+        working-directory: /home/runner/.local/share/ccc/app
         run: PATH="$HOME/.local/share/ccc/node/bin:$PATH" node scripts/voice-pipe-test.mjs
 
       - name: Doctor (with the daemon running)
@@ -55,3 +59,4 @@ jobs:
           scripts/box-uninstall.sh
           test ! -e "$HOME/.local/bin/ccc"
           test ! -d "$HOME/.local/share/ccc/node"
+          test ! -d "$HOME/.local/share/ccc/app"

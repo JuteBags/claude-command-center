@@ -21,6 +21,13 @@ It stops for four human steps, each with a link or a question:
 
 Then open `https://ccc-box.<tailnet>.ts.net` on the phone, sign in with a code, and tap **Add fingerprint**.
 
+Clone into your home folder, not a scratch disk. CCC itself runs from its own copy in
+`~/.local/share/ccc/app`, so a wiped clone doesn't break it, but you update with
+`git pull && scripts/box-install.sh` from the clone.
+
+If you drive the box over non-interactive SSH, run `ccc totp` in a real terminal (`ssh -t box ccc totp`) to
+scan the QR. Then run the install again: it goes straight to Funnel.
+
 Re-run the script any time (after `git pull`, or to repair things). `ccc doctor` shows what is missing
 and how to fix it. `scripts/box-uninstall.sh` undoes what install recorded (see `--help`).
 
@@ -61,6 +68,7 @@ Each line maps something learned on the first box to where it now lives.
 | A6 | Name taken → `ccc-box-1` breaks passkeys: detect and say how to fix | install step 6; doctor "machine name is ccc-box"; this page |
 | A7 | Node ≥ 22.18: nodejs.org tarball checked against SHASUMS256, user-level in ~/.local/share/ccc/node; `npm ci` (node-pty is prebuilt) | install step 2–3; doctor "Node.js" |
 | A8 | Linger is off by default: ask, record, and uninstall reverts it only if install set it | install step 5; uninstall "Linger"; doctor "linger on" |
+| A10 | The clone may sit on a wipeable disk: CCC runs from a copy in ~/.local/share/ccc/app (committed files, `git archive`) | install step 3; uninstall removes it |
 | A9 | The systemd unit PATH includes the Node bin and ~/.local/bin (claude); `KillMode=process` so a restart keeps agents and PulseAudio | install step 5; doctor "KillMode=process" |
 | B10 | CCC's own PulseAudio in the agents' tmux server, its own socket under `$CCC_HOME/pulse` (0700), stopped by pidfile | `server/voice.ts` (VoiceRig); uninstall "Agents and voice" |
 | B11 | Mic = null-sink `.monitor`, not module-pipe-source (that one stalls `rec` when idle) | `server/voice.ts`; `scripts/voice-pipe-test.mjs` (CI) |
@@ -76,7 +84,8 @@ Each line maps something learned on the first box to where it now lives.
 | D21 | Non-interactive SSH lacks ~/.local/bin on PATH | cccd resolves claude in ~/.local/bin itself; the unit sets PATH |
 | D22 | Some mirrors hang: apt timeouts (`Acquire::http::Timeout`); the mirror choice itself is box-specific | install APT_OPTS; Tailscale's list is refreshed on its own |
 | D23 | Funnel overwrites X-Forwarded-For/-Proto; X-Real-IP is client-controlled | `server/http.ts` clientIp() (XFF only); `scripts/public-test.mjs` |
-| D24 | Production safety: no apt upgrade, no other services touched, idempotent, `--dry-run`, state file | install/uninstall headers; CI runs install twice |
+| D24 | Production safety: no apt upgrade, no other services touched, idempotent, `--dry-run` with no side effects (no mkdir, no prompts, no Node needed), state file | install/uninstall headers; CI runs the dry run and install twice |
+| D25 | Uninstall turns off only CCC's Funnel entry (`funnel --https=443 off`), never `funnel reset` | uninstall "Funnel" |
 | E | Already done on a box (packages, Tailscale login) is detected, not redone | install checks dpkg / `tailscale status` first |
 
 ## Security model, in short

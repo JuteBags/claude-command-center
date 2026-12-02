@@ -64,7 +64,7 @@ ask_yes() { # ask_yes "question" -> 0 for yes
 case "${ID:-}${ID_LIKE:-}" in *debian*|*ubuntu*) ;; *) echo "Only Ubuntu/Debian are supported (found ${PRETTY_NAME:-unknown})." >&2; exit 1 ;; esac
 CODENAME="${VERSION_CODENAME:-$(lsb_release -cs 2>/dev/null || true)}"
 [ "$DRY" = 1 ] && say "DRY RUN: nothing will be changed"
-mkdir -p "$CCC_HOME" && chmod 700 "$CCC_HOME"
+run mkdir -p "$CCC_HOME" && run chmod 700 "$CCC_HOME"
 
 # ---------------------------------------------------------------- 1. packages
 say "1/8 System packages: ${APT_PKGS[*]}"
@@ -107,13 +107,30 @@ export PATH="$NODE_BIN:$HOME/.local/bin:$PATH"
 
 # ---------------------------------------------------------------- 3. app
 say "3/8 CCC itself ($REPO)"
-run bash -c "cd '$REPO' && npm ci --no-audit --no-fund --loglevel=error && npm run build --silent"
-mkdir -p "$HOME/.local/bin"
+# CCC runs from its own copy in ~/.local/share/ccc/app, not from this clone: the clone can live anywhere
+# (even a scratch disk that gets wiped) and an update is "git pull && scripts/box-install.sh".
+APP="$HOME/.local/share/ccc/app"
+case "$REPO" in /tmp/*|/var/tmp/*|/mnt/temp*|/dev/shm/*) warn "this clone is on a temporary path ($REPO); CCC runs from $APP, so that's fine, but keep the clone in ~ for updates" ;; esac
+if [ "$DRY" = 0 ]; then
+  rm -rf "$APP.new" && mkdir -p "$APP.new"
+  if git -C "$REPO" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+    git -C "$REPO" diff --quiet HEAD 2>/dev/null || warn "the clone has uncommitted changes; installing the committed version ($(git -C "$REPO" rev-parse --short HEAD))"
+    git -C "$REPO" archive HEAD | tar -x -C "$APP.new"
+    git -C "$REPO" rev-parse HEAD > "$APP.new/.ccc-version"
+  else
+    tar -C "$REPO" --exclude=node_modules --exclude=web/dist --exclude=.git -cf - . | tar -x -C "$APP.new"
+  fi
+  (cd "$APP.new" && npm ci --no-audit --no-fund --loglevel=error && npm run build --silent)
+  rm -rf "$APP.old"; [ -d "$APP" ] && mv "$APP" "$APP.old"
+  mv "$APP.new" "$APP" && rm -rf "$APP.old"
+else note "[dry-run] copy $REPO (committed files) to $APP, npm ci, build"; fi
+record "dir:$APP"
+run mkdir -p "$HOME/.local/bin"
 if [ "$DRY" = 0 ]; then
   cat > "$HOME/.local/bin/ccc" <<EOF
 #!/bin/sh
 # Installed by claude-command-center/scripts/box-install.sh
-exec "$NODE" "$REPO/bin/ccc.mjs" "\$@"
+exec "$NODE" "$APP/bin/ccc.mjs" "\$@"
 EOF
   chmod +x "$HOME/.local/bin/ccc"
 fi
@@ -146,13 +163,13 @@ else
   if loginctl show-user "$USER" -p Linger 2>/dev/null | grep -q 'Linger=yes'; then note "linger already on"
   else
     note "Without 'linger', your user services stop when your last SSH session ends."
-    if [ "$LINGER" = yes ] || { [ "$LINGER" = ask ] && ask_yes "Turn on linger for $USER (sudo loginctl enable-linger $USER)?"; }; then
+    if [ "$LINGER" = yes ] || { [ "$LINGER" = ask ] && [ "$DRY" = 0 ] && ask_yes "Turn on linger for $USER (sudo loginctl enable-linger $USER)?"; }; then
       sudo_ loginctl enable-linger "$USER"; record "linger:$USER"
     else warn "linger stays off: CCC stops when you log out of the box. Run it in tmux instead, or re-run with --linger=yes."
     fi
   fi
   UNIT="$HOME/.config/systemd/user/ccc.service"
-  mkdir -p "$(dirname "$UNIT")"
+  run mkdir -p "$(dirname "$UNIT")"
   if [ "$DRY" = 0 ]; then
     cat > "$UNIT" <<EOF
 # Installed by claude-command-center/scripts/box-install.sh
@@ -161,7 +178,7 @@ Description=Claude Command Center
 After=network-online.target
 
 [Service]
-ExecStart=$NODE $REPO/bin/ccc.mjs serve
+ExecStart=$NODE $APP/bin/ccc.mjs serve
 Environment=PATH=$NODE_BIN:$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin
 Environment=CCC_HOME=$CCC_HOME
 # Only the daemon: the agents' tmux server and PulseAudio keep running across restarts and upgrades.
@@ -177,7 +194,7 @@ EOF
   run systemctl --user daemon-reload
   run systemctl --user enable ccc.service
   run systemctl --user restart ccc.service
-  note "ccc.service (re)started"
+  [ "$DRY" = 1 ] || note "ccc.service (re)started"
 fi
 
 # ---------------------------------------------------------------- 6. tailscale
@@ -194,7 +211,8 @@ if [ "$PUBLIC" = 0 ]; then say "6/8 Tailscale: skipped"; else
     sudo_ env DEBIAN_FRONTEND=noninteractive apt-get "${APT_OPTS[@]}" install -y -q --no-install-recommends tailscale
     record "apt:tailscale"
   fi
-  ts_dns() { tailscale status --json 2>/dev/null | "$NODE" -e 'let d="";process.stdin.on("data",c=>d+=c).on("end",()=>{try{process.stdout.write((JSON.parse(d).Self?.DNSName??"").replace(/\.$/,""))}catch{}})'; }
+  # This machine's ts.net name. No Node needed (a dry run may have none yet): --peers=false leaves only Self.
+  ts_dns() { tailscale status --json --peers=false 2>/dev/null | grep -o '"DNSName": *"[^"]*"' | head -1 | cut -d'"' -f4 | sed 's/[.]$//'; }
   DNS="$(ts_dns || true)"
   if [ -z "$DNS" ] && [ "$DRY" = 0 ]; then
     note "Log this box in to YOUR Tailscale account: open the link it prints (one click)."
@@ -220,7 +238,7 @@ elif [ "$PUBLIC" = 0 ]; then say "7/8 sign-in: not needed (private only; use \`c
 elif [ -f "$CCC_HOME/auth.json" ]; then say "7/8 Sign-in codes: already set up"
 else
   say "7/8 Sign-in codes (Google Authenticator) for the public address"
-  if [ -t 0 ] && [ "$DRY" = 0 ]; then "$NODE" "$REPO/bin/ccc.mjs" totp
+  if [ -t 0 ] && [ "$DRY" = 0 ]; then "$NODE" "$APP/bin/ccc.mjs" totp
   else warn "run \`ccc totp\` in a terminal to set up sign-in, then this script again"; fi
 fi
 
@@ -254,7 +272,7 @@ else
 fi
 
 say "Checks"
-[ "$DRY" = 1 ] || "$NODE" "$REPO/bin/ccc.mjs" doctor $([ "$CI" = 1 ] && echo --ci) || true
+[ "$DRY" = 1 ] || "$NODE" "$APP/bin/ccc.mjs" doctor $([ "$CI" = 1 ] && echo --ci) || true
 if [ "$PUBLIC" = 1 ] && [ -n "${DNS:-}" ]; then
   say "Done. Open https://$DNS on your phone, sign in with a code, then tap \"Add fingerprint\"."
 else
