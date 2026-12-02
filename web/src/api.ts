@@ -24,6 +24,9 @@ const call = <T = any>(method: 'GET' | 'POST', path: string, body?: unknown): Pr
   getState().demo ? demoApi(method, path, body) as Promise<T> : realCall<T>(method, path, body);
 
 const enc = encodeURIComponent;
+/** Pass as the agent id to browse the whole work folder instead of one agent's folder. */
+export const WORKSPACE = '@workspace';
+const filesBase = (id: string) => (id === WORKSPACE ? '/api/workspace' : `/api/agents/${enc(id)}`);
 /** Run an action; on failure show the server's reason as a toast and rethrow. */
 async function act<T>(p: Promise<T>): Promise<T> {
   try { return await p; } catch (e: any) { if (e?.status !== 401) toast(e?.message ?? 'Failed', 'error'); throw e; }
@@ -62,6 +65,12 @@ export const api = {
     return { text, hash: r.headers.get('x-ccc-hash') ?? '', type, size: Number(r.headers.get('content-length') ?? text.length) };
   },
   /** Save a text file. 409 when it changed on disk since `hash` was read. */
+  /**
+   * File actions in an agent's folder, or in the whole work folder with id = WORKSPACE.
+   * Nothing is ever overwritten (409); 'trash' moves to the box's CCC trash (recoverable), never a hard delete.
+   */
+  fileOp: (id: string, op: { op: 'mkdir' | 'create'; path: string; content?: string } | { op: 'rename'; path: string; to: string } | { op: 'trash'; path: string }) =>
+    act(call<{ path?: string; hash?: string; trashedTo?: string }>('POST', `${filesBase(id)}/fileop`, op)),
   writeFile: (id: string, path: string, content: string, hash: string) =>
     call<{ hash: string }>('POST', `/api/agents/${enc(id)}/file`, { path, content, hash }),
   rules: (agent?: string) => call<Record<string, { allow: string[]; ask: string[]; deny: string[] } | null>>('GET', `/api/rules${agent ? `?agent=${enc(agent)}` : ''}`),
@@ -131,6 +140,24 @@ export function connect() {
 
 let timer: ReturnType<typeof setTimeout> | null = null;
 let opening = false;
+// Phones drop the socket all the time (screen off, network switch). Reconnect quietly; only say "offline"
+// if we still can't get through after a few seconds.
+let offlineTimer: ReturnType<typeof setTimeout> | null = null;
+let lastMsg = Date.now();
+function markOffline() {
+  if (offlineTimer || getState().conn === 'login') return;
+  offlineTimer = setTimeout(() => {
+    offlineTimer = null;
+    if ((!ws || ws.readyState !== WebSocket.OPEN) && getState().conn !== 'login') setState({ conn: 'offline' });
+  }, 8000);
+}
+function markLive() { if (offlineTimer) { clearTimeout(offlineTimer); offlineTimer = null; } setState({ conn: 'live' }); }
+function reconnectNow() {
+  if (getState().demo || getState().conn === 'login') return;
+  retry = 0; if (timer) clearTimeout(timer); timer = null;
+  if (ws && Date.now() - lastMsg > 45_000) { try { ws.close(); } catch { /* already dead */ } ws = null; } // a half-open socket after sleep
+  if (!ws) void open();
+}
 function later() { if (timer) clearTimeout(timer); timer = setTimeout(() => { timer = null; void open(); }, backoff()); }
 
 async function open() {
@@ -138,7 +165,7 @@ async function open() {
   opening = true;
   try { await loadState(); } catch (e: any) {
     if (e?.status === 401) return; // login screen
-    setState({ conn: 'offline' });
+    markOffline();
     opening = false;
     return later();
   }
@@ -147,15 +174,18 @@ async function open() {
   opening = false;
   ws.onopen = () => {
     retry = 0;
-    setState({ conn: 'live' });
+    lastMsg = Date.now();
+    markLive();
     if (focusId) wsSend({ type: 'focus', agentId: focusId });
     // Anything we missed while away: refresh the chats we hold.
     for (const id of Object.keys(getState().chats)) void loadChat(id);
     termHandler?.({ type: 'reconnected' });
   };
   ws.onmessage = (ev) => {
+    lastMsg = Date.now();
     let m: any; try { m = JSON.parse(ev.data); } catch { return; }
     switch (m.type) {
+      case 'tick': break; // server heartbeat
       case 'agent': upsertAgent(m.agent); break;
       case 'agents': setState({ agents: m.agents }); break;
       case 'approvals': setState((s) => {
@@ -172,7 +202,7 @@ async function open() {
   };
   ws.onclose = () => {
     ws = null;
-    if (getState().conn !== 'login') setState({ conn: 'offline' });
+    markOffline();
     later();
   };
 }
@@ -197,6 +227,10 @@ const backoff = () => Math.min(15000, 500 * 2 ** retry++);
 document.addEventListener('visibilitychange', () => {
   if (getState().demo) return;
   // Phones freeze background tabs: when we come back, reconnect at once instead of waiting out the backoff.
-  if (document.visibilityState === 'visible' && !ws && getState().conn !== 'login') { retry = 0; if (timer) clearTimeout(timer); timer = null; void open(); }
+  if (document.visibilityState === 'visible') reconnectNow();
   wsSend({ type: 'focus', agentId: document.visibilityState === 'visible' ? focusId : null });
 });
+
+// Back online (Wi-Fi ↔ mobile data) or the page restored from the back/forward cache: reconnect at once.
+window.addEventListener('online', () => reconnectNow());
+window.addEventListener('pageshow', (e) => { if ((e as PageTransitionEvent).persisted) reconnectNow(); });

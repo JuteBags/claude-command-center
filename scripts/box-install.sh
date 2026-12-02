@@ -125,6 +125,8 @@ if [ "$DRY" = 0 ]; then
   mv "$APP.new" "$APP" && rm -rf "$APP.old"
 else note "[dry-run] copy $REPO (committed files) to $APP, npm ci, build"; fi
 record "dir:$APP"
+# Where the clone is, for `ccc update` (replaced on every run).
+[ "$DRY" = 1 ] || { touch "$STATE"; grep -v "^repo:" "$STATE" > "$STATE.tmp" || true; echo "repo:$REPO" >> "$STATE.tmp"; mv "$STATE.tmp" "$STATE"; chmod 600 "$STATE"; }
 run mkdir -p "$HOME/.local/bin"
 if [ "$DRY" = 0 ]; then
   cat > "$HOME/.local/bin/ccc" <<EOF

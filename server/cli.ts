@@ -17,6 +17,7 @@ const HELP = `ccc: Claude Command Center
   ccc allow <id> [--always]          answer one
   ccc deny <id> [reason...]
 
+  ccc update                         on the box: git pull + re-run the installer (keeps everything you set up)
   ccc deploy [name] [--run]          the SSH command that installs/updates CCC on a box (from $CCC_HOME/deploy.toml)
   ccc doctor [--ci]                  check everything a CCC box needs, with the fix for each problem
 
@@ -199,6 +200,19 @@ export async function cli(argv: string[]) {
     }
     case 'allow': await call('POST', `/api/approvals/${pos[0]}`, { decision: flags.always ? 'always' : 'allow' }); return console.log('allowed');
     case 'deny': await call('POST', `/api/approvals/${pos[0]}`, { decision: 'deny', message: pos.slice(1).join(' ') || undefined }); return console.log('denied');
+    case 'update': {
+      // On the box: pull the clone and re-run the installer. Keeps config, sign-in, passkeys, agents and data;
+      // the running agents survive the service restart.
+      const fsm = await import('node:fs'); const pathm = await import('node:path'); const { CCC_HOME } = await import('./config.ts');
+      let repo = '';
+      try { repo = fsm.readFileSync(pathm.join(CCC_HOME, 'install-state'), 'utf8').split(/\r?\n/).find((l) => l.startsWith('repo:'))?.slice(5).trim() ?? ''; } catch { /* none */ }
+      if (!repo || !fsm.existsSync(pathm.join(repo, 'scripts', 'box-install.sh'))) throw new Error('no clone recorded; run scripts/box-install.sh from your clone once');
+      const { spawnSync } = await import('node:child_process');
+      const pull = spawnSync('git', ['-C', repo, 'pull', '--ff-only'], { stdio: 'inherit' });
+      if (pull.status !== 0) throw new Error('git pull failed (local changes in the clone?)');
+      process.exitCode = spawnSync(pathm.join(repo, 'scripts', 'box-install.sh'), process.argv.slice(3), { stdio: 'inherit' }).status ?? 1;
+      return;
+    }
     case 'deploy': return deploy(pos[0], !!flags.run);
     case 'doctor': { const { printDoctor } = await import('./doctor.ts'); process.exitCode = (await printDoctor({ ci: !!flags.ci })) ? 1 : 0; return; }
     case 'totp': return totpSetup(typeof flags.label === 'string' ? flags.label : undefined, flags.period ? Number(flags.period) : 30);

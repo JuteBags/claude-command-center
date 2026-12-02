@@ -89,3 +89,51 @@ export function write(root: string, p: string, content: string, hash: string | u
   fs.renameSync(tmp, abs);
   return { hash: sha1(content), path: abs };
 }
+
+/** New, empty folder (parents too). 409 if something is already there. */
+export function mkdir(root: string, p: string) {
+  if (!p) throw new HttpError(400, 'path required');
+  const { abs, inside } = resolveIn(root, p);
+  if (!inside) throw new HttpError(403, 'outside the agent folder');
+  if (fs.existsSync(abs)) throw new HttpError(409, 'something with that name is already there');
+  fs.mkdirSync(abs, { recursive: true });
+  return { path: abs };
+}
+
+/** New file; never overwrites (409 if it exists). */
+export function create(root: string, p: string, content = '') {
+  if (!p) throw new HttpError(400, 'path required');
+  const { abs, inside } = resolveIn(root, p);
+  if (!inside) throw new HttpError(403, 'outside the agent folder');
+  if (fs.existsSync(abs)) throw new HttpError(409, 'a file with that name is already there');
+  fs.mkdirSync(path.dirname(abs), { recursive: true });
+  fs.writeFileSync(abs, content, { flag: 'wx' });
+  return { hash: sha1(content), path: abs };
+}
+
+/** Rename or move inside the folder. Never replaces an existing entry. */
+export function rename(root: string, from: string, to: string) {
+  if (!from || !to) throw new HttpError(400, 'from and to required');
+  const a = resolveIn(root, from), b = resolveIn(root, to);
+  if (!a.inside || !b.inside) throw new HttpError(403, 'outside the agent folder');
+  if (a.abs === a.rootReal) throw new HttpError(400, 'cannot rename the agent folder itself');
+  if (!fs.existsSync(a.abs)) throw new HttpError(404, 'no such file or folder');
+  if (fs.existsSync(b.abs)) throw new HttpError(409, 'something with that name is already there');
+  fs.mkdirSync(path.dirname(b.abs), { recursive: true });
+  fs.renameSync(a.abs, b.abs);
+  return { path: b.abs };
+}
+
+/** "Delete" = move into trashDir (recoverable). Returns where it went. */
+export function trash(root: string, p: string, trashDir: string) {
+  if (!p) throw new HttpError(400, 'path required');
+  const { abs, inside, rootReal } = resolveIn(root, p);
+  if (!inside) throw new HttpError(403, 'outside the agent folder');
+  if (abs === rootReal) throw new HttpError(400, 'cannot delete the agent folder itself');
+  if (!fs.existsSync(abs)) throw new HttpError(404, 'no such file or folder');
+  const dest = path.join(trashDir, `${new Date().toISOString().replace(/[:.]/g, '-')}-${path.basename(abs)}`);
+  fs.mkdirSync(trashDir, { recursive: true, mode: 0o700 });
+  try { fs.renameSync(abs, dest); }
+  catch { fs.cpSync(abs, dest, { recursive: true }); fs.rmSync(abs, { recursive: true, force: true }); } // across disks
+  return { trashedTo: dest };
+}

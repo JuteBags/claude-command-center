@@ -337,7 +337,8 @@ export class AgentManager extends EventEmitter {
     else if (resume) args.push('--resume', row.session_id);
     else args.push('--session-id', row.session_id);
     args.push('--name', row.name, '--permission-mode', row.mode, '--settings', this.hookSettings(row));
-    if (this.cfg.appendSystemPrompt) args.push('--append-system-prompt', this.cfg.appendSystemPrompt);
+    const teamNote = `You are the agent "${row.name}" in Claude Command Center. Other agents run as separate Claude sessions on this machine; reach one by its name with your SendMessage tool (ListAgents shows who is running). When the owner tags you with another agent, coordinate with it that way.`;
+    args.push('--append-system-prompt', [this.cfg.appendSystemPrompt, teamNote].filter(Boolean).join('\n\n'));
     if (row.model) args.push('--model', row.model);
     const { cols, rows } = this.cfg.terminal;
     let handle: SessionHandle;
@@ -481,9 +482,28 @@ export class AgentManager extends EventEmitter {
     const l = this.live.get(row.id)!;
     this.store.audit(actor, 'send', row.id, { text: t.slice(0, 500) });
     this.store.updateAgent(row.id, { last_active: Date.now() });
-    if (l.ready && !l.dialog && !l.closing && !l.voiceBusy) void this.typeText(row.id, t);
-    else l.queue.push(t);
+    // @name tags: bring the tagged agents in too, and tell both sides how to reach each other
+    // (Claude Code's own SendMessage between sessions; agent names are their session names).
+    const tagged = t.startsWith('/') ? [] : this.taggedAgents(t, row.id);
+    const out = tagged.length
+      ? `${t}\n\n(Also tagged: ${tagged.map((a) => a.name).join(', ')}. They got this message too. Talk to them directly with your SendMessage tool, to: ${tagged.map((a) => `"${a.name}"`).join(' / ')}.)`
+      : t;
+    if (l.ready && !l.dialog && !l.closing && !l.voiceBusy) void this.typeText(row.id, out);
+    else l.queue.push(out);
     this.emitAgent(row.id);
+    for (const a of tagged) {
+      this.store.audit(actor, 'tag', a.id, { from: row.name });
+      try {
+        this.send(a.id, `[Tagged by the owner from agent "${row.name}" (folder ${row.cwd})]\n\n${t}\n\n(Work on this together with "${row.name}": message it with your SendMessage tool, to: "${row.name}". It was told about you too.)`, actor);
+      } catch (e: any) { this.emit('toast', { level: 'warn', text: `Could not reach ${a.name}: ${e?.message ?? e}` }); }
+    }
+  }
+
+  /** Agents named with @name in a message (not the sender, not archived). Case-insensitive, whole names. */
+  taggedAgents(text: string, senderId: string): AgentRow[] {
+    const names = new Set([...text.matchAll(/(?:^|[\s(,])@([A-Za-z0-9][A-Za-z0-9._-]{0,39})/g)].map((m) => m[1].replace(/[.]+$/, '').toLowerCase()));
+    if (!names.size) return [];
+    return this.store.agents().filter((a) => a.id !== senderId && !a.archived && names.has(a.name.toLowerCase()));
   }
 
   private async typeText(id: string, text: string) {

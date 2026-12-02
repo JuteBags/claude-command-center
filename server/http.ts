@@ -17,7 +17,7 @@ import { parseWav } from './voice.ts';
 import type { Duplex } from 'node:stream';
 import { passkeyHandler } from './passkeys.ts';
 import { readAuth, writeAuth, matchTotp, useRecoveryCode, Guard, SESSION_COOKIE, sessionHash, newSessionId } from './auth.ts';
-import { claudeConfigDir } from './config.ts';
+import { claudeConfigDir, CCC_HOME } from './config.ts';
 
 export interface RuleSet { allow: string[]; ask: string[]; deny: string[] }
 
@@ -205,22 +205,45 @@ export function startServer(cfg: Config, secrets: Secrets, store: Store, mgr: Ag
       if (!agent) throw new HttpError(404, 'no such agent');
       return json(res, 200, slashCommands(agent.cwd));
     }
-    r = /^\/api\/agents\/([^/]+)\/(files|file)$/.exec(p);
+    // Files: an agent's folder (/api/agents/:id/…) or the whole work folder (/api/workspace/…).
+    r = /^\/api\/(?:agents\/([^/]+)|(workspace))\/(files|file|fileop)$/.exec(p);
     if (r) {
-      const agent = mgr.views().find((v) => v.id === decodeURIComponent(r![1]) || v.name === decodeURIComponent(r![1]));
-      if (!agent) throw new HttpError(404, 'no such agent');
-      if (m === 'GET' && r[2] === 'files') return json(res, 200, files.list(agent.cwd, url.searchParams.get('path'), url.searchParams.get('all') === '1'));
-      if (m === 'GET' && r[2] === 'file') return files.read(agent.cwd, url.searchParams.get('path'), res);
-      if (m === 'POST' && r[2] === 'file') {
+      let root: string, agentId: string | null = null;
+      if (r[2]) root = cfg.workRoot;
+      else {
+        const agent = mgr.views().find((v) => v.id === decodeURIComponent(r![1]) || v.name === decodeURIComponent(r![1]));
+        if (!agent) throw new HttpError(404, 'no such agent');
+        root = agent.cwd; agentId = agent.id;
+      }
+      const kind = r[3];
+      if (m === 'GET' && kind === 'files') return json(res, 200, files.list(root, url.searchParams.get('path'), url.searchParams.get('all') === '1'));
+      if (m === 'GET' && kind === 'file') return files.read(root, url.searchParams.get('path'), res);
+      if (m === 'POST' && kind === 'file') {
         const b = await readBody(req, 3_000_000);
         try {
-          const out = files.write(agent.cwd, String(b.path ?? ''), b.content, typeof b.hash === 'string' ? b.hash : undefined);
-          store.audit('owner', 'file:write', agent.id, { path: out.path, bytes: Buffer.byteLength(b.content) });
+          const out = files.write(root, String(b.path ?? ''), b.content, typeof b.hash === 'string' ? b.hash : undefined);
+          store.audit('owner', 'file:write', agentId, { path: out.path, bytes: Buffer.byteLength(b.content) });
           return json(res, 200, { hash: out.hash });
         } catch (e: any) {
           if (e instanceof HttpError && e.status === 409) return json(res, 409, { error: e.message, hash: (e as HttpError & { hash?: string | null }).hash ?? null });
           throw e;
         }
+      }
+      if (m === 'POST' && kind === 'fileop') {
+        // {op:'mkdir'|'create', path, content?} | {op:'rename', path, to} | {op:'trash', path}. Nothing is ever overwritten;
+        // "delete" moves to $CCC_HOME/trash so it can be got back.
+        const b = await readBody(req, 3_000_000);
+        const target = String(b.path ?? '');
+        let out: unknown;
+        switch (b.op) {
+          case 'mkdir': out = files.mkdir(root, target); break;
+          case 'create': out = files.create(root, target, typeof b.content === 'string' ? b.content : ''); break;
+          case 'rename': out = files.rename(root, target, String(b.to ?? '')); break;
+          case 'trash': out = files.trash(root, target, path.join(CCC_HOME, 'trash')); break;
+          default: throw new HttpError(400, 'op: mkdir | create | rename | trash');
+        }
+        store.audit('owner', `file:${b.op}`, agentId, { path: target, to: b.to });
+        return json(res, 200, out);
       }
     }
     r = /^\/api\/agents\/([^/]+)\/voice$/.exec(p);
@@ -412,6 +435,9 @@ export function startServer(cfg: Config, secrets: Secrets, store: Store, mgr: Ag
   const refreshHost = async () => {
     try { host = await hostInfo(cfg); broadcast({ type: 'host', host }); } catch (e) { console.warn('[host]', e); }
   };
+  // Heartbeat: keeps proxies (Tailscale Funnel) from idling the socket out, and lets a phone that wakes up
+  // tell a live socket from a dead one.
+  setInterval(() => broadcast({ type: 'tick' }), 20_000).unref();
   void refreshHost();
   setInterval(() => { if (clients.size) void refreshHost(); }, 5000).unref();
 
