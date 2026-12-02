@@ -517,6 +517,29 @@ export class AgentManager extends EventEmitter {
   private stats = new Map<string, AgentStats>();
   limits: Limits | null = null;
 
+  /**
+   * An agent published a claude.ai artifact from a local file: remember url → file, so CCC can preview it
+   * itself (claude.ai pages need the claude.ai login and refuse to be framed). Typed artifacts made without
+   * a local page (type_url) have nothing to preview and are skipped.
+   */
+  private recordArtifact(agentId: string, input: any, response: unknown) {
+    const filePath = typeof input?.file_path === 'string' ? input.file_path : null;
+    if (!filePath || !/\.(html?|md)$/i.test(filePath) || input?.asset) return;
+    const text = typeof response === 'string' ? response : JSON.stringify(response ?? '');
+    const url = (typeof input?.url === 'string' && input.url) || /https:\/\/claude\.ai\/(?:code\/)?artifact\/[\w-]+/.exec(text)?.[0];
+    if (!url) return;
+    const files: Record<string, string> = {};
+    if (input?.files && typeof input.files === 'object' && !Array.isArray(input.files)) {
+      for (const [k, v] of Object.entries(input.files)) {
+        const src = typeof v === 'string' ? v : (v as any)?.from;
+        if (typeof src === 'string') files[k] = src;
+      }
+    }
+    const title = (/<title>([^<]{1,120})<\/title>/i.exec(fs.existsSync(filePath) ? fs.readFileSync(filePath, 'utf8').slice(0, 4000) : '')?.[1] ?? path.basename(filePath)).trim();
+    this.store.saveArtifact({ url: url.replace(/[?#].*$/, ''), agent_id: agentId, file_path: filePath, files: JSON.stringify(files), title, updated_at: Date.now() });
+    this.emit('artifacts', agentId);
+  }
+
   private limitsFetchedAt = 0;
   /** Ask Claude's account for the current limits (the app calls this when it opens). At most once a minute. */
   async refreshLimits(): Promise<Limits | null> {
@@ -990,6 +1013,7 @@ export class AgentManager extends EventEmitter {
         break;
       case 'PostToolUse': case 'PostToolUseFailure':
         if (l) l.hookBusy = true;
+        if (ev === 'PostToolUse' && p.tool_name === 'Artifact') this.recordArtifact(id, p.tool_input, p.tool_response);
         break;
       case 'SubagentStart':
         if (l && p.agent_id) l.subagents.set(p.agent_id, { id: p.agent_id, type: p.agent_type ?? 'agent', startedAt: Date.now() });

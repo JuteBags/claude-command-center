@@ -16,6 +16,7 @@ import { slashCommands } from './commands.ts';
 import { parseWav } from './voice.ts';
 import * as update from './update.ts';
 import * as monitor from './monitor.ts';
+import { artifactRoutes } from './artifacts.ts';
 import type { Duplex } from 'node:stream';
 import { passkeyHandler } from './passkeys.ts';
 import { readAuth, writeAuth, matchTotp, useRecoveryCode, Guard, SESSION_COOKIE, sessionHash, newSessionId } from './auth.ts';
@@ -183,6 +184,7 @@ export function startServer(cfg: Config, secrets: Secrets, store: Store, mgr: Ag
   }
 
   let host: HostInfo | null = null;
+  const arts = artifactRoutes(store, secrets.hookToken);
 
   async function api(req: http.IncomingMessage, res: http.ServerResponse, url: URL) {
     const p = url.pathname;
@@ -213,6 +215,18 @@ export function startServer(cfg: Config, secrets: Secrets, store: Store, mgr: Ag
       return json(res, 200, out);
     }
     if (m === 'GET' && p === '/api/audit') return json(res, 200, store.recentAudit(200));
+    if (m === 'GET' && p === '/api/artifacts') {
+      // Artifacts agents published, newest first, each with an in-app preview link (valid for an hour).
+      const agent = url.searchParams.get('agent');
+      const id = agent ? mgr.views().find((v) => v.id === agent || v.name === agent)?.id : undefined;
+      return json(res, 200, store.artifacts(id).map(arts.view));
+    }
+    if (m === 'GET' && p === '/api/artifacts/resolve') {
+      // A claude.ai artifact link from a chat → its in-app preview, if an agent here published it.
+      const a = store.artifact(String(url.searchParams.get('url') ?? ''));
+      if (!a) throw new HttpError(404, 'not published by an agent here');
+      return json(res, 200, arts.view(a));
+    }
     if (m === 'POST' && p === '/api/limits/refresh') return json(res, 200, { limits: await mgr.refreshLimits() });
     if (m === 'GET' && p === '/api/monitor') {
       // Task manager: processes, per-agent trees, GPU processes, containers, rates. Poll every 2–5 s while open.
@@ -424,6 +438,8 @@ export function startServer(cfg: Config, secrets: Secrets, store: Store, mgr: Ag
         res.writeHead(200); return res.end();
       }
       if (!hostOk(req, pub)) return json(res, 421, { error: 'unknown Host header; add it to allowedHosts in config.json' });
+      // Artifact previews: authorised by a signed, expiring path (the sandboxed frame carries no cookies).
+      if (req.method === 'GET' && url.pathname.startsWith('/art/') && arts.serve(req, res, url.pathname)) return;
       if (pub && url.pathname.startsWith('/api/auth/') || pub && url.pathname === '/api/login' || pub && url.pathname === '/api/logout') {
         if (req.method !== 'GET' && (!originOk(req, true) || req.headers['x-ccc'] !== '1')) return json(res, 403, { error: 'bad origin' });
         if (url.pathname === '/api/login' && req.method === 'POST') return await login(req, res);
@@ -520,6 +536,7 @@ export function startServer(cfg: Config, secrets: Secrets, store: Store, mgr: Ag
   mgr.on('chat', (id, added, updated) => broadcast({ type: 'chat', id, added, updated }));
   mgr.on('toast', (t) => broadcast({ type: 'toast', ...t }));
   mgr.on('limits', (limits) => broadcast({ type: 'limits', limits }));
+  mgr.on('artifacts', (agentId) => broadcast({ type: 'artifacts', agentId }));
   mgr.on('notify', (p) => broadcast({ type: 'notify', payload: p }));
   mgr.on('term', (id: string, data: string) => {
     for (const c of clients) if (c.term === id) send(c, { type: 'term', id, data });

@@ -48,6 +48,8 @@ export interface PasskeyRow {
   last_ip: string | null;
 }
 
+export interface ArtifactRow { url: string; agent_id: string; file_path: string; files: string; title: string | null; updated_at: number }
+
 export interface SessionRow {
   id_hash: string;
   created_at: number;
@@ -81,6 +83,10 @@ export class Store {
       );
       CREATE TABLE IF NOT EXISTS push_subs (endpoint TEXT PRIMARY KEY, json TEXT NOT NULL, created_at INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, json TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS artifacts (
+        url TEXT PRIMARY KEY, agent_id TEXT NOT NULL, file_path TEXT NOT NULL, files TEXT NOT NULL DEFAULT '{}',
+        title TEXT, updated_at INTEGER NOT NULL
+      );
       CREATE TABLE IF NOT EXISTS passkeys (
         id TEXT PRIMARY KEY, name TEXT NOT NULL, public_key TEXT NOT NULL, counter INTEGER NOT NULL DEFAULT 0,
         transports TEXT, backed_up INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, last_used INTEGER
@@ -185,6 +191,18 @@ export class Store {
   }
   recentAudit(limit = 100) {
     return this.db.prepare('SELECT * FROM audit ORDER BY id DESC LIMIT ?').all(limit);
+  }
+
+  // ---- claude.ai artifacts agents published, with the local page they came from (for in-app preview) ----
+  saveArtifact(a: ArtifactRow) {
+    this.db.prepare('INSERT INTO artifacts (url, agent_id, file_path, files, title, updated_at) VALUES (?,?,?,?,?,?) ON CONFLICT(url) DO UPDATE SET agent_id=excluded.agent_id, file_path=excluded.file_path, files=excluded.files, title=excluded.title, updated_at=excluded.updated_at')
+      .run(a.url, a.agent_id, a.file_path, a.files, a.title, a.updated_at);
+  }
+  artifacts(agentId?: string): ArtifactRow[] {
+    return (agentId ? this.db.prepare('SELECT * FROM artifacts WHERE agent_id = ? ORDER BY updated_at DESC').all(agentId) : this.db.prepare('SELECT * FROM artifacts ORDER BY updated_at DESC LIMIT 200').all()) as unknown as ArtifactRow[];
+  }
+  artifact(url: string): ArtifactRow | undefined {
+    return this.db.prepare('SELECT * FROM artifacts WHERE url = ?').get(url.replace(/[?#].*$/, '')) as unknown as ArtifactRow | undefined;
   }
 
   /** Small owner settings shared by every device (notification kinds…). */
