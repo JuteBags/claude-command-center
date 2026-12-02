@@ -72,18 +72,49 @@ export function read(root: string, p: string | null, res: http.ServerResponse, v
   return readRaw(root, p, res);
 }
 
-/** Save an uploaded image into `<root>/.ccc/uploads/` (never overwrites). Returns its absolute path. */
-export function saveUpload(root: string, name: string, contentType: string, body: Buffer): { path: string; rel: string } {
-  const ext = Object.entries(IMAGE).find(([, t]) => t === contentType.split(';')[0].trim())?.[0];
-  if (!ext || ext === '.svg') throw new HttpError(415, 'only images (png, jpg, gif, webp, avif, bmp) can be attached');
-  if (!body.length) throw new HttpError(400, 'empty file');
-  const base = path.basename(name || 'image').replace(/\.[^.]*$/, '').replace(/[^\w.-]+/g, '_').slice(0, 60) || 'image';
+/** What Claude can do with an upload: look at it (image), read it (pdf), or work with the file by path (anything else). */
+export type UploadKind = 'image' | 'pdf' | 'video' | 'audio' | 'archive' | 'file';
+export const MAX_UPLOAD = 200 * 1024 * 1024;
+
+function kindOf(ext: string): UploadKind {
+  if (IMAGE[ext] && ext !== '.svg') return 'image';
+  if (ext === '.pdf') return 'pdf';
+  if (/^\.(mp4|webm|mov|mkv|avi|m4v)$/.test(ext)) return 'video';
+  if (/^\.(mp3|wav|m4a|ogg|opus|flac|aac)$/.test(ext)) return 'audio';
+  if (/^\.(zip|tar|gz|tgz|bz2|xz|7z|rar|zst)$|^\.tar\./.test(ext)) return 'archive';
+  return 'file';
+}
+
+/**
+ * Save an upload (any type) into `<root>/.ccc/uploads/`, streamed to disk, never overwriting. The name keeps
+ * its extension (from the file name, or from the content type for pasted images). Returns its absolute path
+ * and what kind it is, so the message can say how to use it.
+ */
+export async function saveUpload(root: string, name: string, contentType: string, body: NodeJS.ReadableStream): Promise<{ path: string; rel: string; kind: UploadKind; bytes: number }> {
+  const type = contentType.split(';')[0].trim().toLowerCase();
+  let ext = (/\.tar\.(gz|bz2|xz|zst)$/i.exec(name || '')?.[0] ?? path.extname(name || '')).toLowerCase().replace(/[^.\w]/g, '').slice(0, 10);
+  if (!ext) ext = Object.entries({ ...IMAGE, ...OTHER }).find(([, t]) => t === type)?.[0] ?? '';
+  const base = path.basename(name || 'upload').replace(/(\.tar)?\.[^.]*$/i, '').replace(/[^\w.-]+/g, '_').slice(0, 60) || 'upload';
   const dir = path.join(real(root), '.ccc', 'uploads');
   fs.mkdirSync(dir, { recursive: true });
   const stamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\..*$/, '');
   const file = path.join(dir, `${stamp}-${base}-${crypto.randomBytes(2).toString('hex')}${ext}`);
-  fs.writeFileSync(file, body, { flag: 'wx' });
-  return { path: file, rel: path.relative(real(root), file).split(path.sep).join('/') };
+  const out = fs.createWriteStream(file, { flags: 'wx' });
+  let bytes = 0;
+  try {
+    for await (const chunk of body as AsyncIterable<Buffer>) {
+      bytes += chunk.length;
+      if (bytes > MAX_UPLOAD) throw new HttpError(413, `uploads are limited to ${MAX_UPLOAD / 1024 / 1024} MB`);
+      if (!out.write(chunk)) await new Promise((r) => out.once('drain', r));
+    }
+    await new Promise<void>((resolve, reject) => out.end((e?: Error | null) => (e ? reject(e) : resolve())));
+  } catch (e) {
+    out.destroy();
+    try { fs.rmSync(file, { force: true }); } catch { /* gone */ }
+    throw e;
+  }
+  if (!bytes) { fs.rmSync(file, { force: true }); throw new HttpError(400, 'empty file'); }
+  return { path: file, rel: path.relative(real(root), file).split(path.sep).join('/'), kind: kindOf(ext), bytes };
 }
 
 function readRaw(root: string, p: string | null, res: http.ServerResponse) {

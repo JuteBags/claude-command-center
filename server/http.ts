@@ -262,13 +262,14 @@ export function startServer(cfg: Config, secrets: Secrets, store: Store, mgr: Ag
     }
     r = /^\/api\/agents\/([^/]+)\/upload$/.exec(p);
     if (m === 'POST' && r) {
-      // An image to attach to a message: raw body, content-type image/*, x-filename. Saved in the agent's
-      // folder under .ccc/uploads so Claude can read it by path.
+      // A file to attach to a message (any type, ≤200 MB): raw body, x-filename. Streamed into the agent's
+      // folder under .ccc/uploads; the reply says its path and kind (image / pdf: Claude reads them itself).
       const agent = mgr.views().find((v) => v.id === decodeURIComponent(r![1]) || v.name === decodeURIComponent(r![1]));
       if (!agent) throw new HttpError(404, 'no such agent');
-      const body = await readRaw(req, 10 * 1024 * 1024);
-      const out = files.saveUpload(agent.cwd, decodeURIComponent(String(req.headers['x-filename'] ?? 'image')), String(req.headers['content-type'] ?? ''), body);
-      store.audit('owner', 'upload', agent.id, { path: out.rel, bytes: body.length });
+      const len = Number(req.headers['content-length'] ?? 0);
+      if (len > files.MAX_UPLOAD) throw new HttpError(413, 'uploads are limited to 200 MB');
+      const out = await files.saveUpload(agent.cwd, decodeURIComponent(String(req.headers['x-filename'] ?? 'upload')), String(req.headers['content-type'] ?? ''), req);
+      store.audit('owner', 'upload', agent.id, { path: out.rel, bytes: out.bytes, kind: out.kind });
       return json(res, 200, out);
     }
     r = /^\/api\/agents\/([^/]+)\/voice$/.exec(p);

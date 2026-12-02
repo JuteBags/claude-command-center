@@ -6,6 +6,21 @@ import { demoApi, demoFileUrl, startDemo } from './demo.ts';
 export interface FileEntry { name: string; dir: boolean; size: number; mtime: number }
 export interface FileList { root: string; path: string; parent: string | null; entries: FileEntry[] }
 
+/** An uploaded file. image / pdf: Claude opens them itself (sees the image, reads the PDF). Others: by path. */
+export interface Upload { path: string; rel: string; kind: 'image' | 'pdf' | 'video' | 'audio' | 'archive' | 'file'; bytes: number }
+
+/** The line to put in the message for an upload. */
+export function attachmentText(u: Upload, name?: string): string {
+  const n = name ? ` (${name})` : '';
+  switch (u.kind) {
+    case 'image': return `[image: ${u.path}]`;
+    case 'pdf': return `[PDF${n}: ${u.path}] (read it with your Read tool)`;
+    case 'archive': return `[archive${n}: ${u.path}] (unpack it into a folder if you need its files)`;
+    case 'video': case 'audio': return `[${u.kind}${n}: ${u.path}] (you can't play it; use tools such as ffmpeg/ffprobe if needed)`;
+    default: return `[file${n}: ${u.path}]`;
+  }
+}
+
 export class ApiError extends Error { status: number; constructor(s: number, m: string) { super(m); this.status = s; } }
 
 async function realCall<T = any>(method: 'GET' | 'POST', path: string, body?: unknown): Promise<T> {
@@ -67,9 +82,12 @@ export const api = {
   /** Save a text file. 409 when it changed on disk since `hash` was read. */
   /** URL that RENDERS an .html file (Artifacts preview). Sandboxed: scripts run, but in an opaque origin. */
   fileViewUrl: (id: string, path: string) => `${filesBase(id)}/file?path=${enc(path)}&view=1`,
-  /** Attach an image (camera, gallery, paste): saved in the agent's folder; put the returned path in the message. */
-  async upload(id: string, file: Blob, name = 'image'): Promise<{ path: string; rel: string }> {
-    if (getState().demo) return { path: `/demo/.ccc/uploads/${name}`, rel: `.ccc/uploads/${name}` };
+  /**
+   * Attach a file of any type (≤200 MB): images, PDFs, video, audio, zips, documents. It is saved in the agent's
+   * folder under .ccc/uploads; put attachmentText(result) in the message so Claude knows what to do with it.
+   */
+  async upload(id: string, file: Blob, name = 'upload'): Promise<Upload> {
+    if (getState().demo) return { path: `/demo/.ccc/uploads/${name}`, rel: `.ccc/uploads/${name}`, kind: 'file', bytes: file.size };
     const r = await fetch(`/api/agents/${enc(id)}/upload`, {
       method: 'POST', credentials: 'same-origin', body: file,
       headers: { 'content-type': file.type || 'application/octet-stream', 'x-filename': encodeURIComponent(name), 'x-ccc': '1' },
