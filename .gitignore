@@ -29,3 +29,6 @@ logs/
 Thumbs.db
 .vscode/
 .idea/
+
+# design tooling output
+.taste-skill/

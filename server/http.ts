@@ -13,13 +13,15 @@ import { AgentManager, HttpError } from './agents.ts';
 import { hostInfo, type HostInfo } from './host.ts';
 import { claudeConfigDir } from './config.ts';
 
-/** The user's own "ask" permission rules from ~/.claude/settings.json (read-only). */
-function askRules(): string[] {
+export interface RuleSet { allow: string[]; ask: string[]; deny: string[] }
+
+/** Only the permission rule lists from a Claude settings file. Never the rest: it can hold env secrets. */
+function rulesFrom(file: string): RuleSet | null {
   try {
-    const j = JSON.parse(fs.readFileSync(path.join(claudeConfigDir(), 'settings.json'), 'utf8'));
-    const ask = j?.permissions?.ask;
-    return Array.isArray(ask) ? ask.filter((r: unknown) => typeof r === 'string').slice(0, 50) : [];
-  } catch { return []; }
+    const p = JSON.parse(fs.readFileSync(file, 'utf8'))?.permissions ?? {};
+    const list = (v: unknown) => (Array.isArray(v) ? v.filter((r): r is string => typeof r === 'string').slice(0, 500) : []);
+    return { allow: list(p.allow), ask: list(p.ask), deny: list(p.deny) };
+  } catch { return null; }
 }
 
 const WEB_DIST = path.resolve(import.meta.dirname, '..', 'web', 'dist');
@@ -88,9 +90,21 @@ export function startServer(cfg: Config, secrets: Secrets, store: Store, mgr: Ag
         agents: mgr.views(), approvals: mgr.approvalViews(), host,
         config: { hostLabel: cfg.hostLabel, workRoot: cfg.workRoot, defaultMode: cfg.defaultMode, modes: cfg.allowedModes, backend: cfg.backend, approvalTimeoutSec: cfg.approvalTimeoutSec },
         // Shown when Bypass is picked: these "ask first" rules are skipped in bypass (deny rules still apply).
-        bypassSkips: askRules(),
+        bypassSkips: rulesFrom(path.join(claudeConfigDir(), 'settings.json'))?.ask ?? [],
         vapidPublicKey: secrets.vapidPublicKey, pushSubscriptions: pusher.count(),
       });
+    }
+    if (m === 'GET' && p === '/api/rules') {
+      // User-level rules, plus the project's own when an agent is given (its folder's .claude/).
+      const agentId = url.searchParams.get('agent');
+      const out: Record<string, RuleSet | null> = { user: rulesFrom(path.join(claudeConfigDir(), 'settings.json')) };
+      if (agentId) {
+        const a = mgr.views().find((v) => v.id === agentId || v.name === agentId);
+        if (!a) throw new HttpError(404, 'no such agent');
+        out.project = rulesFrom(path.join(a.cwd, '.claude', 'settings.json'));
+        out.local = rulesFrom(path.join(a.cwd, '.claude', 'settings.local.json'));
+      }
+      return json(res, 200, out);
     }
     if (m === 'GET' && p === '/api/audit') return json(res, 200, store.recentAudit(200));
     if (m === 'GET' && p === '/api/fs') {
