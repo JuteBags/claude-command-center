@@ -5,6 +5,10 @@ import { execFileSync } from 'node:child_process';
 import pty from '@lydell/node-pty';
 import type { Backend, SessionHandle, SpawnOptions } from './types.ts';
 import { wrapPty } from './pty.ts';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { CCC_HOME } from '../config.ts';
 
 const SOCKET = ['-L', 'ccc'];
 const sessionName = (id: string) => `ccc-${id}`;
@@ -40,12 +44,22 @@ export class TmuxBackend implements Backend {
     const name = sessionName(o.id);
     // Already running (CCC lost track of it, e.g. an older version marked it closed on a restart): use it as it is.
     if (this.exists(o.id)) return this.attach(o.id, o.cols, o.rows);
-    const envArgs = Object.entries(o.env)
-      .filter(([k]) => k.startsWith('CCC_') || k.startsWith('PULSE_') || k === 'TERM' || k === 'COLORTERM')
-      .flatMap(([k, v]) => ['-e', `${k}=${v}`]);
+    // The agent's own variables (CCC_HOOK_TOKEN among them) must never be on a command line: `ps` shows argv to
+    // every user. They go into a 0600 file that a tiny sh launcher reads, deletes, and then execs claude.
+    const own = Object.entries(o.env).filter(([k]) => k.startsWith('CCC_') || k.startsWith('PULSE_') || k === 'TERM' || k === 'COLORTERM');
+    const runDir = path.join(CCC_HOME, 'run');
+    fs.mkdirSync(runDir, { recursive: true, mode: 0o700 });
+    const envFile = path.join(runDir, `${o.id}-${crypto.randomBytes(4).toString('hex')}.env`);
+    const q = (v: string) => `'${v.replace(/'/g, `'\\''`)}'`;
+    fs.writeFileSync(envFile, own.map(([k, v]) => `${k}=${q(v)}`).join('\n') + '\n', { mode: 0o600 });
+    const launch = ['sh', '-c', 'set -a; . "$1"; set +a; rm -f "$1"; shift; exec "$@"', 'ccc-agent', envFile, o.file, ...o.args];
+    // The tmux server (if this starts it) gets the clean environment without the agent's secrets.
+    const ownKeys = new Set(own.map(([k]) => k));
+    const serverEnv = Object.fromEntries(Object.entries(o.env).filter(([k]) => !ownKeys.has(k) || k === 'TERM' || k === 'COLORTERM'));
     try {
-      tmuxMaybeStartingServer(['new-session', '-d', '-s', name, '-x', String(o.cols), '-y', String(o.rows), '-c', o.cwd, ...envArgs, '--', o.file, ...o.args], o.env);
+      tmuxMaybeStartingServer(['new-session', '-d', '-s', name, '-x', String(o.cols), '-y', String(o.rows), '-c', o.cwd, '--', ...launch], serverEnv);
     } catch (e: any) {
+      try { fs.rmSync(envFile, { force: true }); } catch { /* gone */ }
       // execFileSync's message repeats the whole command line; the first line of tmux's own error is what matters.
       const why = String(e?.stderr ?? '').trim().split('\n')[0] || 'tmux could not start it';
       if (this.exists(o.id)) return this.attach(o.id, o.cols, o.rows); // lost a race with another start: fine

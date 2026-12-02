@@ -38,6 +38,32 @@ try {
   try { h = new TmuxBackend().spawn({ id: ID, cwd: os.homedir(), file: 'sh', args: ['-c', 'sleep 5'], env: { ...process.env }, cols: 80, rows: 24 }); } catch (e) { why = e.message; }
   check('starting an agent that is already running attaches to it', !!h && !why, why ?? '');
   try { h?.detach(); } catch { /* fine */ }
+
+  // Secrets never on a command line (ps shows argv to every user), but the agent still gets them.
+  const ID2 = 'f00dfeed02', SECRET = 'tok-' + Math.random().toString(36).slice(2);
+  const fsm = await import('node:fs'), pathm = await import('node:path');
+  const outFile = pathm.join(os.tmpdir(), `ccc-env-${ID2}`);
+  try { fsm.rmSync(outFile, { force: true }); } catch { /* none */ }
+  let h2 = null;
+  try {
+    h2 = new TmuxBackend().spawn({ id: ID2, cwd: os.tmpdir(), file: 'sh', args: ['-c', `printf %s "$CCC_HOOK_TOKEN" > ${outFile}; sleep 20`], env: { ...process.env, CCC_HOOK_TOKEN: SECRET, CCC_AGENT: 'x' }, cols: 80, rows: 24 });
+    await wait(800);
+    const startCmd = execFileSync('tmux', ['-L', 'ccc', 'list-panes', '-t', `ccc-${ID2}`, '-F', '#{pane_start_command}'], { encoding: 'utf8' });
+    check('the tmux command line has no secret', !startCmd.includes(SECRET), startCmd.slice(0, 200));
+    const psAll = execFileSync('ps', ['-eo', 'args'], { encoding: 'utf8' });
+    check('no process argv has the secret', !psAll.includes(SECRET));
+    let globalEnv = '';
+    try { globalEnv = execFileSync('tmux', ['-L', 'ccc', 'show-environment', '-g'], { encoding: 'utf8' }); } catch { /* none */ }
+    check("the tmux server's environment has no secret", !globalEnv.includes(SECRET));
+    check('the agent still receives it', fsm.existsSync(outFile) && fsm.readFileSync(outFile, 'utf8') === SECRET);
+    const ccchome = process.env.CCC_HOME ?? pathm.join(os.homedir(), '.config', 'ccc');
+    const left = fsm.existsSync(pathm.join(ccchome, 'run')) ? fsm.readdirSync(pathm.join(ccchome, 'run')).filter((f) => f.startsWith(ID2)) : [];
+    check('the env file is deleted after start', left.length === 0, left.join(','));
+  } finally {
+    try { h2?.kill(); } catch { /* fine */ }
+    try { execFileSync('tmux', ['-L', 'ccc', 'kill-session', '-t', `ccc-${ID2}`], { stdio: 'ignore' }); } catch { /* gone */ }
+    try { fsm.rmSync(outFile, { force: true }); } catch { /* none */ }
+  }
 } finally {
   try { execFileSync('tmux', ['-L', 'ccc', 'kill-session', '-t', `ccc-${ID}`], { stdio: 'ignore' }); } catch { /* gone */ }
 }
