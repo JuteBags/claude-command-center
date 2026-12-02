@@ -7,7 +7,7 @@ import { api } from '../api.ts';
 import { go } from '../util.ts';
 import { getState } from '../store.ts';
 
-const INLINE = /(!\[([^\]\n]*)\]\(<?([^)>\n]+?)>?\))|(`[^`\n]+`)|(\*\*[^*\n]+\*\*)|(\[([^\]\n]+)\]\(<?([^)>\s]+)>?\))|(https?:\/\/[^\s<>()]+[^\s<>().,;:!?'"])|((?:^|(?<=[\s(]))\*[^*\s][^*\n]*?\*(?=[\s).,;:!?]|$))|((?:^|(?<=[\s(]))@[A-Za-z0-9][\w.-]*)|\[image: ([^\]\n]+)\]/g;
+const INLINE = /(!\[([^\]\n]*)\]\(<?([^)>\n]+?)>?\))|(`[^`\n]+`)|(\*\*[^*\n]+\*\*)|(\[([^\]\n]+)\]\(<?([^)>\s]+)>?\))|(https?:\/\/[^\s<>()]+[^\s<>().,;:!?'"])|((?:^|(?<=[\s(]))\*[^*\s][^*\n]*?\*(?=[\s).,;:!?]|$))|((?:^|(?<=[\s(]))@[A-Za-z0-9][\w.-]*)|\[image: ([^\]\n]+)\]|\[(PDF|archive|video|audio|file)(?: \(([^)\n]+)\))?: ([^\]\n]+)\](?: \([^)\n]*\))?/g;
 
 function inline(s: string, base?: string): ReactNode[] {
   const out: ReactNode[] = [];
@@ -15,7 +15,8 @@ function inline(s: string, base?: string): ReactNode[] {
   INLINE.lastIndex = 0;
   while ((m = INLINE.exec(s))) {
     if (m.index > last) out.push(s.slice(last, m.index));
-    if (m[12]) out.push(<Img key={k++} alt={base_(m[12])} src={m[12].trim()} base={base} />);
+    if (m[13]) out.push(<FileChip key={k++} kind={m[13]} name={m[14] || base_(m[15])} path={m[15].trim()} base={base} />);
+    else if (m[12]) out.push(<Img key={k++} alt={base_(m[12])} src={m[12].trim()} base={base} />);
     else if (m[1]) out.push(<Img key={k++} alt={m[2]} src={m[3].trim()} base={base} />);
     else if (m[4]) out.push(<code key={k++}>{m[4].slice(1, -1)}</code>);
     else if (m[5]) out.push(<strong key={k++}>{m[5].slice(2, -2)}</strong>);
@@ -58,6 +59,16 @@ function ArtLink({ text, href, base }: { text: string; href: string; base: strin
       go(`agent/${base}/artifacts`);
     }}>{text}</a>
   );
+}
+
+function FileChip({ kind, name, path, base }: { kind: string; name: string; path: string; base?: string }) {
+  const open = (e: React.MouseEvent) => {
+    if (!base) return;
+    e.preventDefault();
+    try { sessionStorage.setItem(`ccc.files.${base}.file`, path); } catch { /* ignore */ }
+    go(`agent/${base}/files`);
+  };
+  return <a className="file-chip" href={base ? `#/agent/${base}/files` : undefined} onClick={open} title={path}><span className="fc-kind">{kind}</span>{name}</a>;
 }
 
 const LIST = /^(\s*)([-*+]|\d+\.)\s+/;

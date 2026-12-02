@@ -1,7 +1,7 @@
 // Depth 1: one agent. Header (who, what it's doing), panes Chat · Changes · Terminal, then what waits on
 // you docked above the composer so your thumb finds it in the same place every time.
 import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { api, loadChat, setFocus } from '../api.ts';
+import { api, attachmentText, loadChat, setFocus, type Upload } from '../api.ts';
 import { getState, pendingApprovals, toast, useStore } from '../store.ts';
 import { MODE_LABEL, MODE_HINT, type AgentView as A, type ChatItem, type PermissionMode } from '../types.ts';
 import { ago, base, byAttention, changes, clock, diffCount, go, kTokens, pendingLabel, waitLabel, prettyActivity, shortPath, statusLine, toolDiff, useMedia, useTick, useVerbosity } from '../util.ts';
@@ -461,20 +461,26 @@ function Composer({ agent, desktop }: { agent: A; desktop: boolean }) {
   const [live, setLive] = useState<LiveVoice | null>(null);
   const [vs, setVs] = useState<LiveVoiceState | null>(null);
   const [liveDone, setLiveDone] = useState(false);
-  // Images attached to the next message: uploaded at once (into the agent's folder), sent as paths.
-  const [files, setFiles] = useState<{ key: string; name: string; url: string; path?: string; failed?: boolean }[]>([]);
-  const fileInput = useRef<HTMLInputElement>(null);
+  // Files attached to the next message: uploaded at once (into the agent's folder) with progress, sent as
+  // lines Claude knows how to use (attachmentText: images inline, PDFs via Read, video/audio via ffmpeg…).
+  const [files, setFiles] = useState<Att[]>([]);
+  const [attachMenu, setAttachMenu] = useState(false);
+  const imageInput = useRef<HTMLInputElement>(null);
+  const pdfInput = useRef<HTMLInputElement>(null);
+  const anyInput = useRef<HTMLInputElement>(null);
   const attach = async (list: FileList | File[]) => {
     for (const f of Array.from(list)) {
-      if (!f.type.startsWith('image/')) { toast(`${f.name}: only images for now`, 'warn'); continue; }
       const key = `${Date.now()}-${Math.random()}`;
+      const isImage = f.type.startsWith('image/');
       const name = f.name && f.name !== 'image.png' ? f.name : `pasted-${new Date().toISOString().slice(11, 19).replace(/:/g, '')}.png`;
-      setFiles((x) => [...x, { key, name, url: URL.createObjectURL(f) }]);
-      try { const r = await api.upload(agent.id, f, name); setFiles((x) => x.map((y) => (y.key === key ? { ...y, path: r.path } : y))); }
-      catch { setFiles((x) => x.map((y) => (y.key === key ? { ...y, failed: true } : y))); }
+      setFiles((x) => [...x, { key, name, size: f.size, url: isImage ? URL.createObjectURL(f) : undefined, progress: 0 }]);
+      try {
+        const up = await uploadWithProgress(agent.id, f, name, (p) => setFiles((x) => x.map((y) => (y.key === key ? { ...y, progress: p } : y))));
+        setFiles((x) => x.map((y) => (y.key === key ? { ...y, up, progress: 1 } : y)));
+      } catch { setFiles((x) => x.map((y) => (y.key === key ? { ...y, failed: true } : y))); }
     }
   };
-  const uploading = files.some((f) => !f.path && !f.failed);
+  const uploading = files.some((f) => !f.up && !f.failed);
   const [sending, setSending] = useState(false);
   useEffect(() => { try { sessionStorage.setItem(key, text); } catch { /* ignore */ } }, [key, text]);
   useEffect(() => { setText(() => { try { return sessionStorage.getItem(key) ?? ''; } catch { return ''; } }); }, [key]);
@@ -506,10 +512,10 @@ function Composer({ agent, desktop }: { agent: A; desktop: boolean }) {
 
   const pick = (o: Opt) => { setText(o.apply()); setDismissed(true); ta.current?.focus(); };
   const send = async () => {
-    const ready = files.filter((f) => f.path);
+    const ready = files.filter((f) => f.up);
     const body = text.trim();
     if ((!body && !ready.length) || uploading) return;
-    const t = [body || 'Look at this image.', ...ready.map((f) => `[image: ${f.path}]`)].join('\n');
+    const t = [body || (ready.every((f) => f.up!.kind === 'image') ? 'Look at this image.' : 'Have a look at the attached file.'), ...ready.map((f) => attachmentText(f.up!, f.name))].join('\n');
     setText(''); setFiles([]);
     navigator.vibrate?.(8);
     try { await api.send(agent.id, t); if (busy) toast(`Queued for ${agent.name}`); } catch { setText(t); }
@@ -568,19 +574,30 @@ function Composer({ agent, desktop }: { agent: A; desktop: boolean }) {
       {files.length ? (
         <div className="attachments">
           {files.map((f) => (
-            <span key={f.key} className={`att ${f.failed ? 'failed' : ''}`}>
-              <img src={f.url} alt={f.name} />
-              {!f.path && !f.failed ? <span className="att-busy"><span className="spin" /></span> : null}
+            <span key={f.key} className={`att ${f.url ? '' : 'doc'} ${f.failed ? 'failed' : ''}`} title={f.name}>
+              {f.url ? <img src={f.url} alt={f.name} /> : (
+                <span className="att-doc"><Icon name={fileIcon(f.name)} size={18} /><span className="att-name trunc">{f.name}</span><span className="faint small num">{f.failed ? 'failed' : fmtSize(f.size)}</span></span>
+              )}
+              {!f.up && !f.failed ? <span className="att-progress" style={{ ['--p' as string]: f.progress ?? 0 }}><span /></span> : null}
               <button className="att-x" onClick={() => setFiles((x) => x.filter((y) => y.key !== f.key))} aria-label={`Remove ${f.name}`}><Icon name="x" size={12} /></button>
             </span>
           ))}
         </div>
       ) : null}
+      {attachMenu ? (
+        <div className="attach-menu" role="menu">
+          <button role="menuitem" onClick={() => { setAttachMenu(false); imageInput.current?.click(); }}><Icon name="image" size={18} /><span>Photo or image</span></button>
+          <button role="menuitem" onClick={() => { setAttachMenu(false); pdfInput.current?.click(); }}><Icon name="files" size={18} /><span>PDF</span></button>
+          <button role="menuitem" onClick={() => { setAttachMenu(false); anyInput.current?.click(); }}><Icon name="folder" size={18} /><span>Any file</span><span className="faint small push">video, audio, zip…</span></button>
+        </div>
+      ) : null}
       <form className="composer" onSubmit={(e) => { e.preventDefault(); void send(); }}>
-        <button type="button" className="icon-btn attach" onClick={() => fileInput.current?.click()} aria-label="Attach an image" title="Attach an image"><Icon name="image" size={20} /></button>
-        <input ref={fileInput} type="file" accept="image/*" multiple hidden onChange={(e) => { if (e.target.files) void attach(e.target.files); e.target.value = ''; }} />
+        <button type="button" className={`icon-btn attach ${attachMenu ? 'on' : ''}`} onClick={() => setAttachMenu(!attachMenu)} aria-label="Attach" aria-expanded={attachMenu} title="Attach"><Icon name="plus" size={20} /></button>
+        <input ref={imageInput} type="file" accept="image/*" multiple hidden onChange={(e) => { if (e.target.files) void attach(e.target.files); e.target.value = ''; }} />
+        <input ref={pdfInput} type="file" accept="application/pdf" multiple hidden onChange={(e) => { if (e.target.files) void attach(e.target.files); e.target.value = ''; }} />
+        <input ref={anyInput} type="file" multiple hidden onChange={(e) => { if (e.target.files) void attach(e.target.files); e.target.value = ''; }} />
         <textarea ref={ta} rows={1} value={text} onChange={(e) => setText(e.target.value)}
-          onPaste={(e) => { const imgs = Array.from(e.clipboardData.files).filter((f) => f.type.startsWith('image/')); if (imgs.length) { e.preventDefault(); void attach(imgs); } }}
+          onPaste={(e) => { const fl = Array.from(e.clipboardData.files); if (fl.length) { e.preventDefault(); void attach(fl); } }}
           placeholder={asleep ? `Message wakes ${agent.name}` : busy ? `Queue a message for ${agent.name}` : `Message ${agent.name}`}
           aria-label={`Message ${agent.name}`} enterKeyHint={coarse ? 'enter' : 'send'}
           aria-autocomplete="list" aria-expanded={open}
@@ -602,11 +619,44 @@ function Composer({ agent, desktop }: { agent: A; desktop: boolean }) {
           </div>
           {sending ? <span className="send sending" aria-label="Sending voice note"><span className="spin" /></span>
             : voiceOn && !text.trim() && !files.length ? <button type="button" className="send mic" onClick={() => void startVoice()} aria-label="Record a voice note" title="Voice note"><Icon name="mic" size={19} /></button>
-            : <button className="send" disabled={(!text.trim() && !files.some((f) => f.path)) || uploading} aria-label="Send"><Icon name="send" size={18} /></button>}
+            : <button className="send" disabled={(!text.trim() && !files.some((f) => f.up)) || uploading} aria-label="Send"><Icon name="send" size={18} /></button>}
         </div>
       </form>
     </div>
   );
+}
+
+// ---------- attachments ----------
+
+interface Att { key: string; name: string; size: number; url?: string; progress?: number; up?: Upload; failed?: boolean }
+const fmtSize = (n: number) => (n >= 1e9 ? `${(n / 1e9).toFixed(1)} GB` : n >= 1e6 ? `${(n / 1e6).toFixed(1)} MB` : n >= 1e3 ? `${Math.round(n / 1e3)} KB` : `${n} B`);
+function fileIcon(name: string) {
+  if (/\.pdf$/i.test(name)) return 'files';
+  if (/\.(mp4|mov|webm|mkv|avi|mp3|wav|m4a|ogg|flac)$/i.test(name)) return 'mic';
+  if (/\.(zip|tar|gz|tgz|7z|rar)$/i.test(name)) return 'archive';
+  return 'files';
+}
+/** Same endpoint as api.upload, through XHR so big files show progress. */
+function uploadWithProgress(agentId: string, file: Blob, name: string, onProgress: (p: number) => void): Promise<Upload> {
+  if (getState().demo) {
+    return new Promise((res) => { let p = 0; const t = setInterval(() => { p += 0.25; onProgress(Math.min(p, 1)); if (p >= 1) { clearInterval(t); res({ path: `/demo/.ccc/uploads/${name}`, rel: `.ccc/uploads/${name}`, kind: file.type.startsWith('image/') ? 'image' : /pdf/.test(file.type) ? 'pdf' : 'file', bytes: file.size }); } }, 150); });
+  }
+  return new Promise((resolve, reject) => {
+    const x = new XMLHttpRequest();
+    x.open('POST', `/api/agents/${encodeURIComponent(agentId)}/upload`);
+    x.withCredentials = true;
+    x.setRequestHeader('content-type', file.type || 'application/octet-stream');
+    x.setRequestHeader('x-filename', encodeURIComponent(name));
+    x.setRequestHeader('x-ccc', '1');
+    x.upload.onprogress = (e) => { if (e.lengthComputable) onProgress(e.loaded / e.total); };
+    x.onload = () => {
+      let data: any = {}; try { data = JSON.parse(x.responseText); } catch { /* ignore */ }
+      if (x.status >= 200 && x.status < 300) resolve(data as Upload);
+      else { toast(data?.error ?? (x.status === 413 ? `${name} is over 200 MB` : `Upload failed (${x.status})`), 'error'); reject(new Error(String(x.status))); }
+    };
+    x.onerror = () => { toast(`Upload of ${name} failed`, 'error'); reject(new Error('network')); };
+    x.send(file);
+  });
 }
 
 // ---------- voice note: one thumb — tap the mic, talk, tap send ----------
