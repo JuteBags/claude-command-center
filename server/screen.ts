@@ -65,8 +65,15 @@ export class Screen {
   /** The prompt box is drawn and no menu is open: Claude is ready for input. */
   ready(lines = this.lines()): boolean {
     if (this.dialog(lines)) return false;
-    const rules = lines.filter((l) => isRuleish(l)).length;
-    return rules >= 2 && lines.some((l) => /^\s*❯/.test(l));
+    // The input box is the LAST pair of rules on screen with a ❯ line between them, and only the
+    // status footer below it. Old prompts in a resumed conversation also start with ❯, so they don't count.
+    const rules: number[] = [];
+    lines.forEach((l, i) => { if (isRuleish(l)) rules.push(i); });
+    if (rules.length < 2) return false;
+    const bottom = rules[rules.length - 1], top = rules[rules.length - 2];
+    if (bottom - top > 8) return false;
+    const below = lines.slice(bottom + 1).filter((l) => l.trim()).length;
+    return below <= 4 && /^\s*❯/.test(lines[top + 1] ?? '');
   }
 
   /** The status lines under the prompt box (mode, background tasks, cost…). */

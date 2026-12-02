@@ -62,3 +62,8 @@ test('exit with background tasks: title, body, three choices', async () => {
   assert.match(d.body.join('\n'), /Sleep for 300 seconds/);
   assert.deepEqual(d.options.map((o) => o.label), ['Exit and stop tasks', 'Move to background and exit', 'Stay']);
 });
+
+test('resumed conversation: old prompts between rules are not the input box', async () => {
+  const s = await load('resumed-loading.txt');
+  assert.equal(s.ready(), false);
+});

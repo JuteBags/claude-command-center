@@ -293,6 +293,6 @@ main()
     console.log('\n' + results.map(([n, s, ms, err]) => `${s === 'PASS' ? '✔' : '✖'} ${n} (${Math.round(ms / 1000)}s)${err ? `\n    ${err}` : ''}`).join('\n'));
     const failed = results.filter((r) => r[1] !== 'PASS').length;
     console.log(`\n${results.length - failed} passed, ${failed} failed. Daemon log: ${path.join(TMP, 'daemon.log')}`);
-    if (!process.argv.includes('--keep') && !failed) fs.rmSync(TMP, { recursive: true, force: true });
+    if (!process.argv.includes('--keep') && !failed) try { fs.rmSync(TMP, { recursive: true, force: true }); } catch { /* Windows may still hold a file */ }
     process.exit(failed ? 1 : 0);
   });

@@ -1,0 +1,9 @@
+❯ Run this exact command: mkdir e2e-made
+  Then reply with exactly one word: pong
+────────────────────────────────────────────────────────────────────────────────────────────────────
+  Ran 1 shell command
+● pong
+❯ What is the first folder you created?
+  Ran 1 shell command
+────────────────────────────────────────────────────────────────────────────────────────────────────
+● e2e-made

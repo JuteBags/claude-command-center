@@ -117,6 +117,8 @@ interface Live {
   /** First time the current on-screen menu was seen (to let a PermissionRequest hook claim it first). */
   dialogKey: string | null;
   dialogAt: number;
+  /** Last time the terminal produced output (send queued text only once the screen is quiet). */
+  lastOutputAt: number;
   /** Key of the menu we are sending keys to; a second answer to it is refused. */
   answering: string | null;
 }
@@ -311,11 +313,12 @@ export class AgentManager extends EventEmitter {
     const l: Live = {
       handle, screen: new Screen(cols, rows), reader, everReady: false, ready: false, hookBusy: false, screenBusy: false,
       idleChecks: 0, dialog: null, footer: [], activity: null, queue: [], closing: false, killed: false, autoTrust,
-      subagents: new Map(), analyzeTimer: null, closeTimer: null, needsSince: null, turnStart: null, dialogKey: null, dialogAt: 0, answering: null,
+      subagents: new Map(), analyzeTimer: null, closeTimer: null, needsSince: null, turnStart: null, dialogKey: null, dialogAt: 0, lastOutputAt: Date.now(), answering: null,
     };
     this.live.set(row.id, l);
     reader.start();
     handle.onData((d) => {
+      l.lastOutputAt = Date.now();
       this.emit('term', row.id, d);
       void l.screen.write(d).then(() => this.scheduleAnalyze(row.id));
     });
@@ -588,7 +591,9 @@ export class AgentManager extends EventEmitter {
       const yes = dialog.options.findIndex((o) => /^yes,? i trust/i.test(o.label));
       if (yes >= 0) { l.autoTrust = false; void this.choose(id, dialog.key, yes, 'select', 'system').catch((e) => console.warn('[ccc] auto-trust failed:', e.message)); }
     }
-    if (l.ready && !l.dialog && !l.closing && l.queue.length) {
+    const quiet = Date.now() - l.lastOutputAt > 600;
+    if (l.queue.length && !quiet) setTimeout(() => this.scheduleAnalyze(id), 700);
+    if (l.ready && quiet && !l.dialog && !l.closing && l.queue.length) {
       const next = l.queue.shift()!;
       void this.typeText(id, next);
     }
