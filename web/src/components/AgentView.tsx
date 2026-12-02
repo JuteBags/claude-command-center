@@ -67,14 +67,19 @@ export function AgentView({ id, pane, desktop }: { id: string; pane: Pane; deskt
   // Waking: from Wake, or from a message sent while asleep. "Starting…" until it's really up (10–30 s on a
   // long conversation). Messages sent meanwhile show as pending until they land in the conversation.
   const [waking, setWaking] = useState(false);
-  const [pending, setPending] = useState<{ text: string; at: number }[]>([]);
+  const [pending, setPending] = useState<Pending[]>([]);
   const up = agent?.status === 'idle' || agent?.status === 'working' || agent?.status === 'needs-you';
   useEffect(() => { if (up) setWaking(false); }, [up]);
   useEffect(() => {
     if (!pending.length || !chat) return;
     const sent = new Set(chat.filter((c) => c.kind === 'user' || c.kind === 'command').map((c) => (c as { text: string }).text.trim()));
-    setPending((p) => p.filter((x) => !sent.has(x.text.trim())));
+    setPending((p) => p.filter((x) => x.voice || !sent.has(x.text.trim())));
   }, [chat]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Queued text that Claude put back into its input box (after Stop) is shown by the draft card instead.
+  useEffect(() => {
+    const d = agent?.draft?.replace(/\s+/g, ' ');
+    if (d) setPending((p) => p.filter((x) => x.voice || !d.includes(x.text.trim().replace(/\s+/g, ' ').slice(0, 200))));
+  }, [agent?.draft]); // eslint-disable-line react-hooks/exhaustive-deps
 
   if (!agent && syncing) return <div className="agent-missing"><span className="spin" /><p className="muted">Loading…</p></div>;
   if (!agent) {
@@ -91,7 +96,13 @@ export function AgentView({ id, pane, desktop }: { id: string; pane: Pane; deskt
   const termTabOn = showSplit || pane === 'terminal';
   const starting = !up && (waking || agent.status === 'starting');
   const wake = () => { setWaking(true); navigator.vibrate?.(10); void api.open(agent.id, undefined, agent.name).catch(() => setWaking(false)); };
-  const onQueued = (text: string) => { setPending((p) => [...p, { text, at: Date.now() }]); setWaking(true); };
+  const onQueued = (text: string, voice = false) => {
+    const at = Date.now() + Math.random();
+    setPending((p) => [...p, { text, at, voice }]);
+    if (!voice && agent.status !== 'working') setWaking(true);
+    return at;
+  };
+  const dropPending = (at: number) => setPending((p) => p.filter((x) => x.at !== at));
 
   return (
     <div className={`agent ${showSplit ? 'split' : ''}`}>
@@ -151,7 +162,8 @@ export function AgentView({ id, pane, desktop }: { id: string; pane: Pane; deskt
               {mine.map((a, i) => <ApprovalCard key={a.id} a={a} agent={agent} compact={v !== 'detailed' && i > 0} hotkeys={desktop && i === 0} timeoutSec={timeout} />)}
               {agent.dialog && !mine.length ? <DialogCard key={agent.dialog.key} agent={agent} dialog={agent.dialog} /> : null}
               {!mine.length && !agent.dialog ? <NextUp current={agent.id} /> : null}
-              <Composer agent={agent} desktop={desktop} onQueued={onQueued} />
+              {agent.draft ? <DraftCard agent={agent} /> : null}
+              <Composer agent={agent} desktop={desktop} onQueued={onQueued} dropPending={dropPending} />
             </div>
           ) : null}
         </div>
@@ -217,7 +229,34 @@ function dur(ms: number) {
   return m < 60 ? `${m}m ${s % 60 ? `${s % 60}s` : ''}`.trim() : `${Math.floor(m / 60)}h ${m % 60}m`;
 }
 
-function Chat({ items, agent, pending = [], starting, onWake }: { items: ChatItem[] | undefined; agent: A; pending?: { text: string; at: number }[]; starting?: boolean; onWake?: () => void }) {
+/** A message sent while the agent can't take it yet; `voice` is a voice note still being written down. */
+interface Pending { text: string; at: number; voice?: boolean }
+
+/** After an interrupt, Claude puts the prompts it had queued back into its input box: never drop them silently. */
+function DraftCard({ agent }: { agent: A }) {
+  const [busy, setBusy] = useState(false);
+  const act = async (action: 'send' | 'discard', edit = false) => {
+    const text = agent.draft ?? '';
+    setBusy(true);
+    try {
+      await api.draft(agent.id, action);
+      if (edit) window.dispatchEvent(new CustomEvent('ccc:compose', { detail: { agentId: agent.id, text } }));
+    } catch { /* toasted by the data layer */ } finally { setBusy(false); }
+  };
+  return (
+    <div className="draft-card" role="status">
+      <p className="faint small">Returned to Claude's input box after Stop</p>
+      <p className="draft-text">{agent.draft}</p>
+      <div className="actions tight">
+        <button className="btn small primary" disabled={busy} onClick={() => void act('send')}>Send</button>
+        <button className="btn small" disabled={busy} onClick={() => void act('discard', true)}>Edit</button>
+        <button className="btn small ghost" disabled={busy} onClick={() => void act('discard')}>Discard</button>
+      </div>
+    </div>
+  );
+}
+
+function Chat({ items, agent, pending = [], starting, onWake }: { items: ChatItem[] | undefined; agent: A; pending?: Pending[]; starting?: boolean; onWake?: () => void }) {
   const scroller = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
   const [below, setBelow] = useState(false);
@@ -256,8 +295,9 @@ function Chat({ items, agent, pending = [], starting, onWake }: { items: ChatIte
         ) : null}
         {ts.map((t, i) => <TurnView key={t.id} t={t} agent={agent} running={live && i === ts.length - 1 && !t.done} />)}
         {pending.map((p) => (
-          <div key={p.at} className="msg user pending"><div className="bubble"><Md text={p.text} fileBase={agent.id} /></div>
-            <span className="faint small pending-note"><span className="spin" />{starting || agent.status === 'closed' ? 'Will send when it’s awake' : 'Sending…'}</span></div>
+          <div key={p.at} className="msg user pending"><div className="bubble">{p.voice ? <span className="voice-pending"><Icon name="mic" size={15} />{p.text}</span> : <Md text={p.text} fileBase={agent.id} />}</div>
+            <span className="faint small pending-note"><span className="spin" />{starting || agent.status === 'closed' ? 'Will send when it’s awake'
+              : agent.status === 'working' || agent.status === 'needs-you' ? (p.voice ? 'Writing it down · sends after this turn' : 'Queued · sends after this turn') : p.voice ? 'Writing it down…' : 'Sending…'}</span></div>
         ))}
         {agent.status === 'closed' && ts.length && !starting && !pending.length && onWake ? (
           <div className="asleep-bar"><Icon name="moon" size={16} /><span>Asleep. Its conversation is kept.</span><button className="btn small primary" onClick={onWake}>Wake</button></div>
@@ -495,7 +535,7 @@ function matchCommands(cmds: Cmd[], q: string): Cmd[] {
   return [...starts, ...inName, ...inDesc].slice(0, 40);
 }
 
-function Composer({ agent, desktop, onQueued }: { agent: A; desktop: boolean; onQueued?: (text: string) => void }) {
+function Composer({ agent, desktop, onQueued, dropPending }: { agent: A; desktop: boolean; onQueued?: (text: string, voice?: boolean) => number; dropPending?: (at: number) => void }) {
   const key = `ccc.draft.${agent.id}`;
   const [text, setText] = useState(() => { try { return sessionStorage.getItem(key) ?? ''; } catch { return ''; } });
   const [sel, setSel] = useState(0);
@@ -568,13 +608,26 @@ function Composer({ agent, desktop, onQueued }: { agent: A; desktop: boolean; on
     setText(''); setFiles([]);
     navigator.vibrate?.(8);
     const asleepNow = agent.status === 'closed' || agent.status === 'starting';
-    if (asleepNow) onQueued?.(t);
+    if (asleepNow || busy) onQueued?.(t);
     try { await api.send(agent.id, t); if (busy) toast(`Queued for ${agent.name}`); } catch { setText(t); }
     ta.current?.focus();
   };
 
+  // A voice note finished while the agent works (or sleeps) shows in the chat at once, like typed text.
+  const voiceWait = useRef<number | null>(null);
+  const voiceQueued = () => { if (agent.status !== 'idle' && onQueued) voiceWait.current = onQueued('Voice note', true); };
+  const voiceDone = (heard?: string, submitted?: boolean) => {
+    if (voiceWait.current !== null) { dropPending?.(voiceWait.current); voiceWait.current = null; if (heard && submitted) onQueued?.(heard); }
+  };
+  useEffect(() => {
+    const f = (e: Event) => { const d = (e as CustomEvent<{ agentId: string; text: string }>).detail; if (d.agentId === agent.id) { setText(d.text); ta.current?.focus(); } };
+    window.addEventListener('ccc:compose', f);
+    return () => window.removeEventListener('ccc:compose', f);
+  }, [agent.id]);
   const onLive = (st: LiveVoiceState) => {
     setVs(st);
+    if (st.state === 'done') voiceDone(st.heard, st.submitted);
+    if (st.state === 'error') voiceDone();
     if (st.state === 'done') {
       setLive(null); setLiveDone(false);
       toast(!st.heard ? "Didn't catch that" : st.submitted ? `Sent: “${st.heard.slice(0, 80)}”` : `Heard: “${st.heard.slice(0, 80)}” · it's in the input box`);
@@ -597,21 +650,23 @@ function Composer({ agent, desktop, onQueued }: { agent: A; desktop: boolean; on
   const sendVoice = async () => {
     if (!rec) return;
     const r = rec; setRec(null); setSending(true);
+    voiceQueued();
+    let res: { heard: string; submitted: boolean } | null = null;
     try {
       const wav = await r.stop();
-      const res = await api.voice(agent.id, wav);
+      res = await api.voice(agent.id, wav);
       if (!res.heard) toast("Didn't catch that");
       else if (!res.submitted) toast(`Heard: “${res.heard.slice(0, 80)}” · it's in the input box; finish it in Terminal`);
       else toast(`Heard: “${res.heard.slice(0, 80)}”`);
-    } catch { /* errors are toasted by the data layer */ } finally { setSending(false); }
+    } catch { /* errors are toasted by the data layer */ } finally { setSending(false); voiceDone(res?.heard, res?.submitted); }
   };
 
-  const stopLive = () => { if (live && !liveDone) { live.stop(); setLiveDone(true); navigator.vibrate?.(10); } };
+  const stopLive = () => { if (live && !liveDone) { live.stop(); setLiveDone(true); voiceQueued(); navigator.vibrate?.(10); } };
   autoStop.current = live ? stopLive : rec ? () => void sendVoice() : null;
 
   if (live) {
     return <VoiceBar rec={live} state={vs} sent={liveDone} busy={busy}
-      onCancel={() => { live.cancel(); setLive(null); setLiveDone(false); setVs(null); }}
+      onCancel={() => { live.cancel(); setLive(null); setLiveDone(false); setVs(null); voiceDone(); }}
       onSend={stopLive} />;
   }
   if (rec) return <VoiceBar rec={rec} onCancel={() => { rec.cancel(); setRec(null); }} onSend={() => void sendVoice()} busy={busy} />;

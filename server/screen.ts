@@ -23,6 +23,8 @@ export interface Dialog {
 const FOOTER_RE = /(Enter to (confirm|select|continue)|Esc to (cancel|reject|go back|exit)|Space to select|to navigate|Tab to amend|Esc to close)/i;
 const CURSOR_RE = /^(\s*)([❯›>])\s+(.*)$/;
 const CHECK_RE = /^\[([ ✔✓x×])\]\s+(.*)$/;
+/** Tallest input box we still recognise (a long prompt Claude put back after an interrupt can be many lines). */
+const INPUT_MAX_LINES = 30;
 const RULE_RE = /^[\s─━═╌—-]{20,}$/;
 /** A horizontal rule, possibly with a label in it ("──── boxy ─"). */
 function isRuleish(l: string): boolean {
@@ -72,7 +74,7 @@ export class Screen {
     lines.forEach((l, i) => { if (isRuleish(l) && !/^\s*❯/.test(l)) rules.push(i); });
     if (rules.length < 2) return false;
     const bottom = rules[rules.length - 1], top = rules[rules.length - 2];
-    if (bottom - top > 8) return false;
+    if (bottom - top > INPUT_MAX_LINES + 1) return false;
     const below = lines.slice(bottom + 1).filter((l) => l.trim()).length;
     return below <= 4 && /^\s*❯/.test(lines[top + 1] ?? '');
   }
@@ -83,7 +85,7 @@ export class Screen {
     lines.forEach((l, i) => { if (isRuleish(l) && !/^\s*❯/.test(l)) rules.push(i); });
     if (rules.length < 2) return null;
     const bottom = rules[rules.length - 1], top = rules[rules.length - 2];
-    if (bottom - top > 12 || !/^\s*❯/.test(lines[top + 1] ?? '')) return null;
+    if (bottom - top > INPUT_MAX_LINES + 1 || !/^\s*❯/.test(lines[top + 1] ?? '')) return null;
     return lines.slice(top + 1, bottom).map((l, i) => (i === 0 ? l.replace(/^\s*❯\s?/, '') : l.trim())).join('\n').trim();
   }
 

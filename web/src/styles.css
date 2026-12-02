@@ -1032,3 +1032,8 @@ textarea:focus, input:not([type="checkbox"]):focus { border-color: var(--border-
 .art-viewer .art-frame { min-height: 0; height: 100%; }
 .art-icon.k-published { background: var(--accent-soft); color: var(--accent); }
 .fx-actions .link-btn.small { font-size: 12.5px; }
+
+/* Text Claude put back into its input box after Stop: shown so it is never lost silently. */
+.draft-card { border: 1px solid var(--border); border-radius: var(--r-ctl); padding: 10px 12px; margin: 0 0 8px; background: var(--side); display: flex; flex-direction: column; gap: 6px; }
+.draft-text { white-space: pre-wrap; max-height: 30vh; overflow-y: auto; overflow-wrap: anywhere; }
+.voice-pending { display: inline-flex; align-items: center; gap: 6px; }

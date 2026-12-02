@@ -73,6 +73,7 @@ export const api = {
     act(call<AgentView>('POST', '/api/agents', b)),
   send: (id: string, text: string) => act(call('POST', `/api/agents/${enc(id)}/send`, { text })),
   key: (id: string, key: string) => act(call('POST', `/api/agents/${enc(id)}/key`, { key })),
+  draft: (id: string, action: 'send' | 'discard') => act(call('POST', `/api/agents/${enc(id)}/draft`, { action })),
   /** Wake (or reopen) an agent. Errors read "Couldn't wake <name>: <reason>", one line. */
   async open(id: string, mode?: PermissionMode, name?: string) {
     try { return await call<AgentView>('POST', `/api/agents/${enc(id)}/open`, { mode }); }

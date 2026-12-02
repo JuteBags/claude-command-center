@@ -14,6 +14,8 @@ export interface AgentView {
   activity: string | null; dialog: Dialog | null; footer: string[]; usage: Usage; subagents: Subagent[];
   needsSince: number | null; queued: number; background: string | null; pinned: boolean; notify: boolean;
   label: string | null; unread: boolean; seenAt: number;
+  /** Text Claude put back into its input box after an interrupt, waiting for send or discard. */
+  draft?: string | null;
   /** Fixed at creation: icon index (0-23) and hue index (0-11). */
   look?: { icon: number; hue: number };
   /** From Claude's own status line; null until its first update. */

@@ -95,3 +95,12 @@ test('auto-compact notice is a menu with three choices', async () => {
   assert.deepEqual(d.options.map((o) => o.label), ['Apply (all models)', 'Apply (Opus 5.5 only)', 'Keep 1M']);
   assert.match(d.body.join(' ') + d.title, /compact near 400k/);
 });
+
+test('a tall input box (long prompt put back after Stop) is still the ready input box', async () => {
+  const s = await load('restored-input.txt');
+  assert.equal(s.ready(), true);
+  assert.equal(s.busy(), false);
+  const t = s.inputText() ?? '';
+  assert.match(t, /^Please also check the voice bar/);
+  assert.match(t, /line 12 of the long prompt/);
+});

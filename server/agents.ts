@@ -145,6 +145,8 @@ export interface AgentView {
   label: string | null;
   /** New activity since the owner last looked. */
   unread: boolean;
+  /** Text Claude put back into its input box after an interrupt, waiting for send or discard. */
+  draft: string | null;
   seenAt: number;
   look: { icon: number; hue: number };
 }
@@ -182,6 +184,10 @@ interface Live {
   /** UserPromptSubmit count and the last prompt text (to see what dictation produced). */
   submits: number;
   lastPrompt: string;
+  /** When the owner last interrupted a turn (Esc / Ctrl-C from CCC); 0 if not recently. */
+  interruptAt: number;
+  /** Text Claude put back into its input box after an interrupt (its queued prompts), until it is sent or cleared. */
+  draft: string | null;
 }
 
 /** Distinct agent icons the UI has (look.icon is 0..ICONS-1). */
@@ -255,6 +261,7 @@ export class AgentManager extends EventEmitter {
       background: l ? backgroundFrom(l.footer) : null, pinned: !!row.pinned, notify: !!row.notify, label: row.label, seenAt: row.seen_at,
       look: this.ensureLook(row),
       unread: !!row.last_text && (row.last_reply_at ?? 0) > row.seen_at,
+      draft: l?.draft ?? null,
     };
   }
   views(): AgentView[] { return this.store.agents().map((r) => this.view(r)); }
@@ -431,7 +438,7 @@ export class AgentManager extends EventEmitter {
       handle, screen: new Screen(cols, rows), reader, everReady: false, ready: false, hookBusy: false, screenBusy: false,
       idleChecks: 0, dialog: null, footer: [], activity: null, queue: [], closing: false, killed: false, autoTrust,
       subagents: new Map(), analyzeTimer: null, closeTimer: null, needsSince: null, turnStart: null, dialogKey: null, dialogAt: 0, lastOutputAt: Date.now(), answering: null,
-      voiceBusy: false, submits: 0, lastPrompt: '',
+      voiceBusy: false, submits: 0, lastPrompt: '', interruptAt: 0, draft: null,
     };
     this.live.set(row.id, l);
     reader.start();
@@ -706,8 +713,41 @@ export class AgentManager extends EventEmitter {
     if (!l) throw new HttpError(409, 'agent is not running');
     const seq = KEYS[key];
     if (!seq) throw new HttpError(400, `unknown key ${key}`);
-    if (key === 'esc' || key === 'ctrl-c') this.store.audit(actor, `key:${key}`, row.id);
+    if (key === 'esc' || key === 'ctrl-c') {
+      this.store.audit(actor, `key:${key}`, row.id);
+      // An interrupt: the Stop hook won't fire, so watch the screen closely for the turn to end.
+      if (l.hookBusy || l.screenBusy) { l.interruptAt = Date.now(); l.idleChecks = 0; }
+    }
     l.handle.write(seq);
+    this.scheduleAnalyze(row.id);
+  }
+
+  /**
+   * What to do with the text Claude put back into its input box after an interrupt:
+   * send it as it stands, or clear it (the owner may have copied it into CCC's composer to edit).
+   */
+  async resolveDraft(idOrName: string, action: 'send' | 'discard', actor = 'owner') {
+    const row = this.row(idOrName);
+    const l = this.live.get(row.id);
+    if (!l) throw new HttpError(409, 'agent is not running');
+    if (l.voiceBusy) throw new HttpError(409, 'a voice note is being taken');
+    const text = l.screen.inputText() ?? '';
+    this.store.audit(actor, `draft:${action}`, row.id, { text: text.slice(0, 500) });
+    l.draft = null;
+    l.interruptAt = 0;
+    if (action === 'send') {
+      if (!text) { this.emitAgent(row.id); return; }
+      l.hookBusy = true; l.idleChecks = 0; l.turnStart = Date.now(); l.activity = 'Sending…';
+      l.handle.write('\r');
+    } else {
+      // Ctrl-U clears back to the start of a line; Backspace joins the line above. Repeat until the box is empty.
+      for (let i = 0; i < 80 && (l.screen.inputText() ?? ''); i++) {
+        l.handle.write('\x15\x7f');
+        await wait(40);
+      }
+    }
+    this.emitAgent(row.id);
+    this.scheduleAnalyze(row.id);
   }
 
   /**
@@ -946,7 +986,7 @@ export class AgentManager extends EventEmitter {
     const row = this.store.agent(id);
     if (!l || !row) return;
     const lines = l.screen.lines();
-    const before = `${this.status(id)}|${l.dialog?.key}|${l.footer.join('/')}`;
+    const before = `${this.status(id)}|${l.dialog?.key}|${l.footer.join('/')}|${l.draft}`;
     const seen = l.screen.dialog(lines);
     if (seen && seen.key !== l.dialogKey) { l.dialogKey = seen.key; l.dialogAt = Date.now(); }
     if (!seen) l.dialogKey = null;
@@ -961,7 +1001,18 @@ export class AgentManager extends EventEmitter {
     l.footer = l.screen.footer(lines);
     if (l.ready) l.everReady = true;
     // Interrupts (Esc) don't fire Stop: if the screen is calm for a while, the turn is over.
-    if (l.hookBusy && l.ready && !l.screenBusy) { if (++l.idleChecks >= 8) { l.hookBusy = false; l.idleChecks = 0; } } else l.idleChecks = 0;
+    // Right after an interrupt from CCC we know why it went calm, so a short look is enough.
+    const interrupted = l.interruptAt > 0 && Date.now() - l.interruptAt < 60_000;
+    if (l.hookBusy && l.ready && !l.screenBusy) {
+      if (++l.idleChecks >= (interrupted ? 2 : 8)) { l.hookBusy = false; l.idleChecks = 0; l.activity = null; }
+    } else l.idleChecks = 0;
+    // After an interrupt Claude puts its queued prompts back into the input box. Never let them vanish
+    // silently: show them as a draft (send / edit / discard), and don't type queued text on top of them.
+    if (!l.hookBusy && !l.screenBusy && l.ready && !l.voiceBusy && (interrupted || l.draft !== null)) {
+      const t = l.screen.recording(lines) || l.screen.transcribing(lines) ? '' : (l.screen.inputText(lines) ?? '');
+      l.draft = t ? t.slice(0, 4000) : null;
+      if (!t) l.interruptAt = 0;
+    }
 
     if (dialog && l.autoTrust && isTrustPrompt(dialog)) {
       const yes = dialog.options.findIndex((o) => /^yes,? i trust/i.test(o.label));
@@ -969,7 +1020,7 @@ export class AgentManager extends EventEmitter {
     }
     const quiet = Date.now() - l.lastOutputAt > 600;
     if (l.queue.length && !quiet) setTimeout(() => this.scheduleAnalyze(id), 700);
-    if (l.ready && quiet && !l.dialog && !l.closing && !l.voiceBusy && l.queue.length && !l.screen.recording(lines) && !l.screen.transcribing(lines)) {
+    if (l.ready && quiet && !l.dialog && !l.closing && !l.voiceBusy && l.draft === null && l.queue.length && !l.screen.recording(lines) && !l.screen.transcribing(lines)) {
       const next = l.queue.shift()!;
       void this.typeText(id, next);
     }
@@ -989,10 +1040,10 @@ export class AgentManager extends EventEmitter {
         }, 2500);
       }
     } else if (st !== 'needs-you') l.needsSince = null;
-    const after = `${st}|${l.dialog?.key}|${l.footer.join('/')}`;
+    const after = `${st}|${l.dialog?.key}|${l.footer.join('/')}|${l.draft}`;
     if (after !== before) this.emitAgent(id);
     // Keep checking while something is pending, even with no output.
-    if (l.hookBusy || l.queue.length || l.closing) setTimeout(() => this.scheduleAnalyze(id), 400);
+    if (l.hookBusy || l.queue.length || l.closing || (l.interruptAt && !l.draft)) setTimeout(() => this.scheduleAnalyze(id), 400);
   }
 
   // ---------- hooks ----------
