@@ -32,6 +32,12 @@ try {
   const after = await mon.processes();
   check('…and it is gone', !after.some((p) => p.pid === victim.pid));
   check('ran as', true, os.userInfo().username);
+  // Waking an agent whose tmux session is still running (CCC had lost track of it) attaches, never "duplicate session".
+  const { TmuxBackend } = await import('../server/backend/tmux.ts');
+  let h = null, why = null;
+  try { h = new TmuxBackend().spawn({ id: ID, cwd: os.homedir(), file: 'sh', args: ['-c', 'sleep 5'], env: { ...process.env }, cols: 80, rows: 24 }); } catch (e) { why = e.message; }
+  check('starting an agent that is already running attaches to it', !!h && !why, why ?? '');
+  try { h?.detach(); } catch { /* fine */ }
 } finally {
   try { execFileSync('tmux', ['-L', 'ccc', 'kill-session', '-t', `ccc-${ID}`], { stdio: 'ignore' }); } catch { /* gone */ }
 }

@@ -38,10 +38,19 @@ export class TmuxBackend implements Backend {
 
   spawn(o: SpawnOptions): SessionHandle {
     const name = sessionName(o.id);
+    // Already running (CCC lost track of it, e.g. an older version marked it closed on a restart): use it as it is.
+    if (this.exists(o.id)) return this.attach(o.id, o.cols, o.rows);
     const envArgs = Object.entries(o.env)
       .filter(([k]) => k.startsWith('CCC_') || k.startsWith('PULSE_') || k === 'TERM' || k === 'COLORTERM')
       .flatMap(([k, v]) => ['-e', `${k}=${v}`]);
-    tmuxMaybeStartingServer(['new-session', '-d', '-s', name, '-x', String(o.cols), '-y', String(o.rows), '-c', o.cwd, ...envArgs, '--', o.file, ...o.args], o.env);
+    try {
+      tmuxMaybeStartingServer(['new-session', '-d', '-s', name, '-x', String(o.cols), '-y', String(o.rows), '-c', o.cwd, ...envArgs, '--', o.file, ...o.args], o.env);
+    } catch (e: any) {
+      // execFileSync's message repeats the whole command line; the first line of tmux's own error is what matters.
+      const why = String(e?.stderr ?? '').trim().split('\n')[0] || 'tmux could not start it';
+      if (this.exists(o.id)) return this.attach(o.id, o.cols, o.rows); // lost a race with another start: fine
+      throw new Error(why);
+    }
     // A claude that dies at once (not found, bad flag) takes its session with it: say so instead of "created".
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 400);
     if (!this.exists(o.id)) throw new Error(`claude exited immediately (${o.file}); run it by hand in ${o.cwd} to see why`);

@@ -401,7 +401,7 @@ export class AgentManager extends EventEmitter {
     catch (e: any) {
       this.store.updateAgent(row.id, { want_open: 0 });
       this.store.audit('system', 'spawn-failed', row.id, { error: String(e?.message ?? e).slice(0, 300) });
-      throw new HttpError(502, `could not start claude: ${e?.message ?? e}`);
+      throw new HttpError(502, `couldn't start ${row.name}: ${e?.message ?? e}`);
     }
     this.attachLive(row, handle, autoTrust);
   }
