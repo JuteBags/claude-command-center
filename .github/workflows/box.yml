@@ -46,6 +46,10 @@ jobs:
         working-directory: /home/runner/.local/share/ccc/app
         run: PATH="$HOME/.local/share/ccc/node/bin:$PATH" node scripts/voice-pipe-test.mjs
 
+      - name: Monitor (process trees, stop rules)
+        working-directory: /home/runner/.local/share/ccc/app
+        run: PATH="$HOME/.local/share/ccc/node/bin:$PATH" node scripts/monitor-test.mjs
+
       - name: Doctor (with the daemon running)
         run: |
           export PATH="$HOME/.local/bin:$HOME/.local/share/ccc/node/bin:$PATH"

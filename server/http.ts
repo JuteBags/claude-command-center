@@ -15,6 +15,7 @@ import * as files from './files.ts';
 import { slashCommands } from './commands.ts';
 import { parseWav } from './voice.ts';
 import * as update from './update.ts';
+import * as monitor from './monitor.ts';
 import type { Duplex } from 'node:stream';
 import { passkeyHandler } from './passkeys.ts';
 import { readAuth, writeAuth, matchTotp, useRecoveryCode, Guard, SESSION_COOKIE, sessionHash, newSessionId } from './auth.ts';
@@ -212,6 +213,23 @@ export function startServer(cfg: Config, secrets: Secrets, store: Store, mgr: Ag
       return json(res, 200, out);
     }
     if (m === 'GET' && p === '/api/audit') return json(res, 200, store.recentAudit(200));
+    if (m === 'GET' && p === '/api/monitor') {
+      // Task manager: processes, per-agent trees, GPU processes, containers, rates. Poll every 2–5 s while open.
+      return json(res, 200, await monitor.snapshot(mgr.views().map((a) => ({ id: a.id, name: a.name }))));
+    }
+    if (m === 'POST' && p === '/api/monitor/stop') {
+      const b = await readBody(req, 1024);
+      const pid = Number(b.pid);
+      if (!Number.isInteger(pid) || pid <= 1) throw new HttpError(400, 'pid required');
+      try {
+        const out = await monitor.stopProcess(pid, !!b.force);
+        store.audit('owner', 'process:stop', out.agentId, { pid, force: !!b.force, command: out.name });
+        return json(res, 200, { ok: true });
+      } catch (e: any) {
+        store.audit('owner', 'process:stop-refused', null, { pid, reason: e.message });
+        throw new HttpError(403, e.message);
+      }
+    }
     if (p === '/api/update') {
       if (m === 'GET') return json(res, 200, await update.checkUpdate().catch((e) => ({ canUpdate: false, reason: e.message, current: update.currentVersion(), latest: null, changes: [], running: false })));
       if (m === 'POST') {
