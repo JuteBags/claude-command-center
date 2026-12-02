@@ -64,6 +64,7 @@ export class Store {
         action TEXT NOT NULL, agent_id TEXT, detail TEXT
       );
       CREATE TABLE IF NOT EXISTS push_subs (endpoint TEXT PRIMARY KEY, json TEXT NOT NULL, created_at INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, json TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS passkeys (
         id TEXT PRIMARY KEY, name TEXT NOT NULL, public_key TEXT NOT NULL, counter INTEGER NOT NULL DEFAULT 0,
         transports TEXT, backed_up INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, last_used INTEGER
@@ -147,6 +148,16 @@ export class Store {
   }
   recentAudit(limit = 100) {
     return this.db.prepare('SELECT * FROM audit ORDER BY id DESC LIMIT ?').all(limit);
+  }
+
+  /** Small owner settings shared by every device (notification kinds…). */
+  setting<T>(key: string, fallback: T): T {
+    const r = this.db.prepare('SELECT json FROM settings WHERE key = ?').get(key) as { json: string } | undefined;
+    if (!r) return fallback;
+    try { return { ...fallback, ...JSON.parse(r.json) }; } catch { return fallback; }
+  }
+  setSetting(key: string, value: unknown) {
+    this.db.prepare('INSERT INTO settings (key, json) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET json = excluded.json').run(key, JSON.stringify(value));
   }
 
   pushSubs(): { endpoint: string; json: string }[] {

@@ -33,7 +33,9 @@ const ICONS: Record<string, string> = {
   tree: 'M12 3l6 8h-3l4 6H5l4-6H6zM12 17v4',
   moon: 'M19 14.5A8 8 0 019.5 5 7 7 0 1019 14.5z',
 };
-const NAMES = Object.keys(ICONS);
+// The 14 most distinct silhouettes, in the order the server assigns them (look.icon 0–13). With 12 hues,
+// two agents never look alike at a glance.
+const NAMES = ['rocket', 'leaf', 'bolt', 'cube', 'flask', 'planet', 'anchor', 'flame', 'gem', 'bird', 'key', 'crown', 'fish', 'sun'];
 // Hues picked to stay apart from each other and from the state colours' meaning (tile is muted, ring is bright).
 const HUES = [12, 32, 48, 95, 145, 172, 195, 215, 262, 290, 320, 345];
 

@@ -2,7 +2,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { api } from './api.ts';
 import { pendingApprovals, useStore } from './store.ts';
-import { ago, base, byAttention, go, pendingLabel, statusLine, useMedia, useRoute, useVerbosity } from './util.ts';
+import { ago, base, byAttention, go, pendingLabel, waitLabel, statusLine, useMedia, useRoute, useVerbosity } from './util.ts';
 import { DANGER, type AgentView as AgentT } from './types.ts';
 import { Avatar, agentLook } from './components/Avatar.tsx';
 import { AgentView } from './components/AgentView.tsx';
@@ -15,6 +15,9 @@ import { NewAgent } from './components/NewAgent.tsx';
 import { Palette } from './components/Palette.tsx';
 import { plain } from './components/Md.tsx';
 import { PasskeyNudge, SignInGate } from './components/SignIn.tsx';
+import { Logo, setBadge } from './components/Logo.tsx';
+import { Files } from './components/Files.tsx';
+import { WORKSPACE } from './api.ts';
 
 export function App() {
   const route = useRoute();
@@ -26,6 +29,8 @@ export function App() {
   const dialogs = useStore((s) => s.agents.filter((a) => a.dialog && !s.approvals.some((p) => p.agentId === a.id && !s.answered[p.id])).length);
   const agentsCount = useStore((s) => s.agents.filter((a) => a.status !== 'closed').length);
   const needs = approvals.length + dialogs;
+  const working = useStore((s) => s.agents.some((a) => a.status === 'working'));
+  const workRoot = useStore((s) => s.config?.workRoot ?? '');
   const [sheet, setSheet] = useState<null | 'new' | 'palette'>(null);
   // Desktop: the list column switches on its own, so the open agent stays open beside it.
   const [deskTab, setDeskTab] = useState(route.tab);
@@ -42,7 +47,7 @@ export function App() {
     const f = () => { if (location.hash === '#/new') { setSheet('new'); history.replaceState(null, '', '#/inbox'); window.dispatchEvent(new HashChangeEvent('hashchange')); } };
     f(); window.addEventListener('hashchange', f); return () => window.removeEventListener('hashchange', f);
   }, []);
-  useEffect(() => { document.title = needs ? `(${needs}) Command Center` : 'Command Center'; }, [needs]);
+  useEffect(() => { setBadge(needs); }, [needs]);
 
   // Global keys. Ignored while typing.
   useEffect(() => {
@@ -77,23 +82,30 @@ export function App() {
       <a href="#/agents" onClick={pickTab('agents')} aria-current={tab === 'agents' ? 'page' : undefined}>
         <span className="tb-icon"><Icon name="agents" size={22} /></span><span>Agents{agentsCount ? <span className="faint num"> {agentsCount}</span> : null}</span>
       </a>
-      <a href="#/box" onClick={pickTab('box')} aria-current={tab === 'box' ? 'page' : undefined}>
-        <span className="tb-icon"><Icon name="box" size={22} /></span><span>Box</span>
+      <a href="#/files" onClick={pickTab('files')} aria-current={tab === 'files' ? 'page' : undefined}>
+        <span className="tb-icon"><Icon name="folder" size={22} /></span><span>Files</span>
+      </a>
+      <a href="#/settings" onClick={pickTab('settings')} aria-current={tab === 'settings' ? 'page' : undefined}>
+        <span className="tb-icon"><Icon name="gear" size={22} /></span><span>Settings</span>
       </a>
     </nav>
   );
 
-  const listPane = tab === 'agents' ? <Agents selected={route.agent} /> : tab === 'box' ? <Box /> : <Inbox desktop={desktop} onNew={openNew} current={route.agent} />;
-  const titles = { inbox: 'Inbox', agents: 'Agents', box: 'Box' } as const;
+  const listPane = tab === 'agents' ? <Agents selected={route.agent} />
+    : tab === 'settings' ? <Box />
+    : tab === 'files' ? <Files agentId={WORKSPACE} cwd={workRoot} desktop={false} />
+    : <Inbox desktop={desktop} onNew={openNew} current={route.agent} />;
+  const titles = { inbox: 'Inbox', agents: 'Agents', files: 'Files', settings: 'Settings' } as const;
 
   const topbar = (
     <header className="topbar">
-      <a className="brand" href="#/inbox" aria-label="Command Center, Inbox">
-        <img src="/icon.svg" alt="" width={26} height={26} />
-        {desktop ? <span className="brand-name">Command Center</span> : <h1 className="brand-name">{titles[route.tab]}</h1>}
+      <a className="brand" href="#/inbox" aria-label="CCC, Inbox">
+        <Logo size={28} working={working} waiting={needs > 0} />
+        <span className="brand-name">CCC</span>
       </a>
-      <span className={`conn c-${conn}`} title={conn === 'live' ? 'Connected' : 'Reconnecting'}>
-        <span className="st-dot" />{demo ? 'demo' : conn === 'live' ? host : conn === 'offline' ? 'reconnecting' : 'connecting'}
+      {/* Reconnects are quiet: only a real outage (8 s+) says anything, and only as a word, never a banner. */}
+      <span className={`conn c-${conn}`} title={conn === 'live' ? `Connected to ${host}` : conn === 'offline' ? 'Offline: reconnecting' : 'Connecting'}>
+        {conn === 'offline' ? <><span className="st-dot" />offline</> : demo ? 'demo' : desktop && conn === 'live' ? host : null}
       </span>
       <div className="topbar-actions">
         {desktop ? <button className="icon-btn" onClick={() => setSheet('palette')} aria-label="Go to (Ctrl K)" title="Go to  ⌘K"><Icon name="search" size={19} /></button> : null}
@@ -104,7 +116,6 @@ export function App() {
 
   return (
     <div className={`app ${desktop ? 'desk' : 'phone'} ${route.agent ? 'has-agent' : ''}`}>
-      {conn === 'offline' ? <div className="offline" role="status">Lost the box. Reconnecting…</div> : null}
       {desktop ? (
         <>
           <aside className="side">
@@ -121,7 +132,7 @@ export function App() {
       ) : (
         <>
           {topbar}
-          <main className="main scroll"><h1 className="sr-only">{titles[route.tab]}</h1>{listPane}</main>
+          <main className={`main scroll t-${route.tab}`}><h1 className="page-title">{titles[route.tab]}</h1>{listPane}</main>
           {tabs}
         </>
       )}
@@ -179,7 +190,7 @@ function Tile({ a, waiting, line, detail }: { a: AgentT; waiting: boolean; line:
       <button className={`tile mini ${waiting ? 'wait' : ''} st-${a.status}`} onClick={() => go(`agent/${a.id}`)} style={{ ['--h' as string]: agentLook(a.id).hue }}>
         <Avatar agent={a} size={48} waiting={waiting} />
         <span className="row-name">{a.name}</span>
-        {waiting ? <span className="pill p-need">{pendingLabel(n, !!a.dialog && !n) || 'needs you'}</span>
+        {waiting ? <span className="pill p-need">{waitLabel(a) || 'needs you'}</span>
           : a.status === 'working' ? <span className="pill p-work">working</span>
           : a.unread ? <span className="pill p-done">new</span>
           : <span className="faint small">{a.status === 'closed' ? 'asleep' : 'idle'}</span>}
@@ -204,8 +215,8 @@ function Tile({ a, waiting, line, detail }: { a: AgentT; waiting: boolean; line:
 function Login() {
   return (
     <div className="login">
-      <img src="/icon.svg" alt="" width={56} height={56} />
-      <h1>Command Center</h1>
+      <Logo size={64} />
+      <h1>CCC</h1>
       <p className="muted">Open the login link the daemon printed, or run:</p>
       <pre className="cmd"><code>node bin/ccc.mjs url</code></pre>
       <p className="faint small">Or try it with sample data: <a href="/?demo">demo mode</a>.</p>

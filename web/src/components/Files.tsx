@@ -19,26 +19,54 @@ export function Files({ agentId, cwd, desktop }: { agentId: string; cwd: string;
   const [list, setList] = useState<FileList | null>(null);
   const [err, setErr] = useState('');
   const [file, setFile] = useState<string | null>(() => sessionStorage.getItem(`${key}.file`));
+  const [creating, setCreating] = useState<null | 'file' | 'folder'>(null);
+  const [menu, setMenu] = useState(false);
+  const [rowMenu, setRowMenu] = useState<string | null>(null);
+  const [renaming, setRenaming] = useState<string | null>(null);
 
-  const load = async (p: string) => {
+  const load = async (p: string, retried = false) => {
     setErr('');
     try { const l = await api.files(agentId, p); setList(l); setDir(l.path); sessionStorage.setItem(key, l.path); }
-    catch (e: any) { setErr(e?.status === 404 ? 'File browsing needs the latest daemon.' : e?.message ?? 'Cannot read this folder'); }
+    catch (e: any) {
+      // A folder remembered from an earlier visit may be gone: fall back to the top once.
+      if (!retried && p !== '.') { sessionStorage.removeItem(key); return load('.', true); }
+      setErr(e?.status === 404 ? 'This daemon can’t browse files yet. Update CCC on the machine.' : e?.message ?? 'Cannot read this folder');
+    }
   };
   useEffect(() => { void load(dir); }, [agentId]); // eslint-disable-line react-hooks/exhaustive-deps
   const open = (p: string | null) => { setFile(p); if (p) sessionStorage.setItem(`${key}.file`, p); else sessionStorage.removeItem(`${key}.file`); };
+  const here = list?.path ?? dir;
+
+  const create = async (name: string) => {
+    const n = name.trim(); if (!n || !creating) return;
+    const p = join(here, n);
+    try {
+      await api.fileOp(agentId, creating === 'folder' ? { op: 'mkdir', path: p } : { op: 'create', path: p, content: '' });
+      setCreating(null); await load(here);
+      if (creating === 'file') open(p); else toast(`Folder ${n} created`);
+    } catch { /* toasted */ }
+  };
+  const rename = async (from: string, to: string) => {
+    const t = to.trim(); if (!t || t === base(from)) { setRenaming(null); return; }
+    try { await api.fileOp(agentId, { op: 'rename', path: from, to: join(here, t) }); setRenaming(null); if (file === from) open(join(here, t)); await load(here); }
+    catch { /* toasted */ }
+  };
+  const trash = async (p: string) => {
+    try { await api.fileOp(agentId, { op: 'trash', path: p }); toast(`${base(p)} moved to trash`); if (file === p) open(null); setRowMenu(null); await load(here); }
+    catch { /* toasted */ }
+  };
 
   const crumbs = (() => {
-    const out: { name: string; path: string }[] = [{ name: base(list?.root ?? cwd), path: '.' }];
+    const out: { name: string; path: string }[] = [{ name: base(list?.root ?? cwd) || 'Files', path: '.' }];
     let acc = '.';
-    for (const r of (list?.path ?? dir).split('/').filter((x) => x && x !== '.')) { acc = join(acc, r); out.push({ name: r, path: acc }); }
+    for (const r of here.split('/').filter((x) => x && x !== '.')) { acc = join(acc, r); out.push({ name: r, path: acc }); }
     return out;
   })();
 
   const browser = (
     <div className="fx-list">
       <div className="fx-crumbs" role="navigation" aria-label="Folder">
-        {list?.parent ? <button className="icon-btn" onClick={() => void load(list.parent!)} aria-label="Up one folder"><Icon name="back" size={16} /></button> : null}
+        {list?.parent ? <button className="icon-btn" onClick={() => void load(list.parent!)} aria-label="Up one folder"><Icon name="back" size={18} /></button> : null}
         <div className="fx-crumb-row">
           {crumbs.map((c, i) => (
             <span key={c.path} className="fx-crumb">
@@ -47,23 +75,54 @@ export function Files({ agentId, cwd, desktop }: { agentId: string; cwd: string;
             </span>
           ))}
         </div>
-        <button className="icon-btn" onClick={() => void load(dir)} aria-label="Refresh" title="Refresh"><Icon name="refresh" size={16} /></button>
+        <span className="fx-new">
+          <button className="icon-btn" onClick={() => setMenu(!menu)} aria-label="New file or folder" aria-expanded={menu} title="New"><Icon name="plus" size={18} /></button>
+          {menu ? (
+            <span className="fx-menu" role="menu">
+              <button role="menuitem" onClick={() => { setCreating('file'); setMenu(false); }}><Icon name="files" size={16} />New file</button>
+              <button role="menuitem" onClick={() => { setCreating('folder'); setMenu(false); }}><Icon name="folder" size={16} />New folder</button>
+              <button role="menuitem" onClick={() => { setMenu(false); void load(here); }}><Icon name="refresh" size={16} />Refresh</button>
+            </span>
+          ) : null}
+        </span>
       </div>
+      {creating ? (
+        <NameRow icon={creating === 'folder' ? 'folder' : 'files'} placeholder={creating === 'folder' ? 'Folder name' : 'File name, e.g. notes.md'}
+          onDone={(v) => void create(v)} onCancel={() => setCreating(null)} />
+      ) : null}
       {err ? <p className="empty muted">{err}</p> : !list ? <p className="faint center pad">Loading…</p> : (
         <div className="fx-entries" role="list">
           {list.entries.map((e) => {
             const p = join(list.path, e.name);
+            if (renaming === p) return <NameRow key={e.name} icon={e.dir ? 'folder' : 'files'} initial={e.name} onDone={(v) => void rename(p, v)} onCancel={() => setRenaming(null)} />;
             return (
-              <button key={e.name} role="listitem" className={`fx-entry ${file === p ? 'sel' : ''} ${e.dir ? 'dir' : ''}`}
-                onClick={() => (e.dir ? void load(p) : open(p))}>
-                <Icon name={e.dir ? 'folder' : IMG.test(e.name) ? 'image' : 'files'} size={17} />
-                <span className="fx-name">{e.name}</span>
-                {!e.dir ? <span className="faint small num">{size(e.size)}</span> : null}
-                <span className="faint small num fx-when">{ago(e.mtime)}</span>
-              </button>
+              <div key={e.name} role="listitem" className={`fx-row ${rowMenu === p ? 'menu-open' : ''}`}>
+                <button className={`fx-entry ${file === p ? 'sel' : ''} ${e.dir ? 'dir' : ''}`} onClick={() => (e.dir ? void load(p) : open(p))}>
+                  <Icon name={e.dir ? 'folder' : IMG.test(e.name) ? 'image' : 'files'} size={18} />
+                  <span className="fx-name">{e.name}</span>
+                  {!e.dir ? <span className="faint small num">{size(e.size)}</span> : null}
+                  <span className="faint small num fx-when">{ago(e.mtime)}</span>
+                </button>
+                <button className="icon-btn fx-more" onClick={() => setRowMenu(rowMenu === p ? null : p)} aria-label={`Actions for ${e.name}`} aria-expanded={rowMenu === p}><Icon name="more" size={18} /></button>
+                {rowMenu === p ? (
+                  <div className="fx-actions-row">
+                    {!e.dir ? <button className="chip" onClick={() => { open(p); setRowMenu(null); }}><Icon name="edit" size={14} />Open</button> : null}
+                    <button className="chip" onClick={() => { setRenaming(p); setRowMenu(null); }}>Rename</button>
+                    <button className="chip danger" onClick={() => void trash(p)}><Icon name="archive" size={14} />Move to trash</button>
+                  </div>
+                ) : null}
+              </div>
             );
           })}
-          {!list.entries.length ? <p className="faint small pad">Empty folder.</p> : null}
+          {!list.entries.length && !creating ? (
+            <div className="fx-empty">
+              <p className="muted">This folder is empty.</p>
+              <div className="actions center">
+                <button className="btn small" onClick={() => setCreating('file')}><Icon name="files" size={15} />New file</button>
+                <button className="btn small" onClick={() => setCreating('folder')}><Icon name="folder" size={15} />New folder</button>
+              </div>
+            </div>
+          ) : null}
         </div>
       )}
     </div>
@@ -78,6 +137,22 @@ export function Files({ agentId, cwd, desktop }: { agentId: string; cwd: string;
       <div className="fx-view">
         {file ? <Viewer agentId={agentId} path={file} /> : <div className="fx-none"><Icon name="files" size={28} /><p className="muted">Pick a file to read or edit it.</p></div>}
       </div>
+    </div>
+  );
+}
+
+/** An inline name field for new files, new folders and renames. Enter saves, Esc cancels. */
+function NameRow({ icon, placeholder, initial = '', onDone, onCancel }: { icon: string; placeholder?: string; initial?: string; onDone: (v: string) => void; onCancel: () => void }) {
+  const [v, setV] = useState(initial);
+  const ref = useRef<HTMLInputElement>(null);
+  useEffect(() => { const el = ref.current; if (!el) return; el.focus(); const dot = initial.lastIndexOf('.'); el.setSelectionRange(0, dot > 0 ? dot : initial.length); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  return (
+    <div className="fx-namerow">
+      <Icon name={icon} size={18} />
+      <input ref={ref} value={v} onChange={(e) => setV(e.target.value)} placeholder={placeholder} spellCheck={false} autoCapitalize="off" aria-label={placeholder ?? 'Name'}
+        onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); onDone(v); } if (e.key === 'Escape') { e.preventDefault(); onCancel(); } }} />
+      <button className="btn small primary" disabled={!v.trim()} onClick={() => onDone(v)}>{initial ? 'Rename' : 'Create'}</button>
+      <button className="icon-btn" onClick={onCancel} aria-label="Cancel"><Icon name="x" size={16} /></button>
     </div>
   );
 }

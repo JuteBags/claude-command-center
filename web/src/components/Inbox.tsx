@@ -3,7 +3,7 @@ import { useState } from 'react';
 import { api } from '../api.ts';
 import { pendingApprovals, useStore } from '../store.ts';
 import type { AgentView } from '../types.ts';
-import { ago, byAttention, go, pendingLabel, prettyActivity, useTick, useVerbosity } from '../util.ts';
+import { ago, byAttention, go, pendingLabel, waitLabel, prettyActivity, useTick, useVerbosity } from '../util.ts';
 import { Avatar } from './Avatar.tsx';
 import { ApprovalCard, DialogCard } from './Cards.tsx';
 import { Icon } from './Icon.tsx';
@@ -37,7 +37,7 @@ export function Inbox({ desktop, onNew, current }: { desktop: boolean; onNew: ()
           <h2 id="h-needs" className="sec-h">Needs you <span className="count num">{needCount}</span></h2>
           {v === 'minimal' ? (
             <div className="list">{waitingAgents.map((a) => (
-              <CountRow key={a.id} a={a} badge={pendingLabel(approvals.filter((p) => p.agentId === a.id).length, !!a.dialog && !approvals.some((p) => p.agentId === a.id))} tone="need" />
+              <CountRow key={a.id} a={a} badge={waitLabel(a)} tone="need" />
             ))}</div>
           ) : (
           <div className="stack">

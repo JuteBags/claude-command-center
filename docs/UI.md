@@ -145,3 +145,75 @@ Enter adds a new line and the send button sends. Drafts are kept per agent.
 Open the app with `?demo` to run it on sample data with no daemon: every button works against a local
 simulation. Use it for design review and screenshots. Deep links: `#/inbox`, `#/agents`, `#/box`, `#/new`,
 `#/agent/<id>[/changes|/files|/terminal]`.
+
+## Name, mark and identity
+
+- **CCC** everywhere: top bar, sign-in, tab title, installed app name. The long form, "Claude Command Center",
+  appears once, under the sign-in title.
+- **The mark:** three nested C's opening right, in clay, amber and off-white (`web/public/logo.svg`). It
+  reuses the agents' status rings, so the brand and the interface speak one language.
+  - The mark in the top bar is live: its rings turn while agents work, and the inner ring glows amber while
+    something waits on you.
+  - The favicon gains an amber dot, the tab title reads "(n) CCC", and an installed app shows an OS badge
+    (`setAppBadge`).
+- **Icons:** `icon.svg` / `icon-192.png` / `icon-512.png` (any), `icon-maskable-512.png` (safe zone),
+  `badge-96.png` (monochrome, for notifications), `favicon.svg` / `favicon-dot.svg` / `favicon-32.png`.
+- **Agent faces:** 14 distinct silhouettes × 12 hues. The server assigns them least-used first and stores
+  them at creation (`agent.look`).
+
+## Phone
+
+- **Layout:**
+  - The phone layout is a centred column of at most 560 px, so a narrowed laptop window never stretches it.
+  - The bottom bar is opaque: Inbox · Agents · Files · Settings.
+  - Each page has a big title; the top bar always says CCC.
+  - Toasts appear at the top of the screen, away from the thumb.
+- **Composer:**
+  - One row: attach, text, then mic or send.
+  - While you type, a docked request shrinks to its title, so the conversation stays visible.
+- **Reconnects** are silent. Only a real outage (8 s or more) shows the word "offline" in the top bar; there
+  are no banners.
+- **Preview:** `/phone.html` shows the app in a phone frame on the laptop (add `?demo` for sample data).
+
+## New agent: one question per page
+
+1. **What should it do?** A large text box; it may be left empty.
+2. **Where should it work?** Recent folders as large rows, then Browse folders, then Type a path. Picking a
+   row moves straight to the next page. A missing folder can be created.
+3. **How should it work?** Mode cards with a one-line consequence each. Bypass needs a confirmation. Name and
+   model sit behind one "Edit" line.
+
+Progress dots show the step, Back goes one step, and the sheet is full-screen on phones.
+
+## Talking to agents
+
+- **Approvals:** Deny | Allow form one row; "Always allow …" and "Deny with a reason" are quiet links
+  underneath.
+- **Claude's questions (AskUserQuestion):**
+  - They appear as a native form: radio or checkbox options with descriptions, plus "Or write your own
+    answer".
+  - One "Send answers" button answers the form directly; nothing is typed into the terminal.
+  - Counts read "1 permission · 1 question".
+- **Key pad:** every mirrored menu has "Not matching the terminal? Use keys" (arrows, Space, Tab, Enter, Esc,
+  Terminal), so an unreadable prompt never strands you.
+- **Voice:**
+  - Tap the mic and talk at once; audio streams over the WebSocket.
+  - The bar shows "Getting ready…", then Claude's words as it writes them down, then "Sent: …".
+  - Without a live connection it falls back to record-then-upload.
+- **Images:** attach from the camera or gallery, or paste. Uploads start at once and show as thumbnails; the
+  message carries `[image: path]`, which renders as a picture in the chat.
+- **@mentions:** `@` suggests other agents (face and status). `@name` in messages is a chip linking to that
+  agent.
+
+## Files and Artifacts
+
+- **Files tab** (bottom bar): the whole work folder.
+  - The agent's own Files tab shows its folder.
+  - Each row's ⋯ offers Open, Rename and Move to trash (recoverable, so there's no scary confirmation); the
+    header's + offers New file, New folder and Refresh.
+  - An empty folder offers New file and New folder.
+  - A folder remembered from an earlier visit that is now gone falls back to the top.
+- **Artifacts tab** (per agent): everything worth looking at, gathered from the conversation.
+  - Local `.html` renders in a sandboxed frame; Markdown, SVG and images render inline.
+  - claude.ai artifacts open in a new tab, since claude.ai can't be embedded.
+  - Clicking such a link in a reply opens it here.

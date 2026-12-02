@@ -51,7 +51,8 @@ say()  { printf '\n\033[1m==> %s\033[0m\n' "$*"; }
 note() { printf '    %s\n' "$*"; }
 warn() { printf '\033[33m    ! %s\033[0m\n' "$*"; }
 run()  { if [ "$DRY" = 1 ]; then printf '    [dry-run] %s\n' "$*"; else "$@"; fi; }
-sudo_() { if [ "$(id -u)" = 0 ]; then run "$@"; else run sudo "$@"; fi; }
+# Without a terminal (an update started from the app) sudo must never sit waiting for a password: -n fails fast.
+sudo_() { if [ "$(id -u)" = 0 ]; then run "$@"; elif [ -t 0 ]; then run sudo "$@"; else run sudo -n "$@"; fi; }
 record() { [ "$DRY" = 1 ] && return 0; mkdir -p "$CCC_HOME"; touch "$STATE"; chmod 600 "$STATE"; grep -qxF "$1" "$STATE" || echo "$1" >> "$STATE"; }
 recorded() { [ -f "$STATE" ] && grep -qxF "$1" "$STATE"; }
 ask_yes() { # ask_yes "question" -> 0 for yes
@@ -251,9 +252,13 @@ elif [ -z "${DNS:-}" ]; then say "8/8 Funnel: waiting for the Tailscale login"
 else
   say "8/8 Funnel: https://$DNS → 127.0.0.1:$PUBLIC_PORT"
   run systemctl --user restart ccc.service   # picks up publicHosts + sign-in → starts the public listener
+  # Already on (an update re-run, possibly from the app with no terminal): nothing to do, no sudo needed.
+  if recorded "funnel:$PUBLIC_PORT" && tailscale funnel status 2>/dev/null | grep -q "127.0.0.1:$PUBLIC_PORT"; then FUNNEL_ON=1; note "already on"; else FUNNEL_ON=0; fi
+  SUDO_N=""; [ -t 0 ] || SUDO_N="-n"   # no terminal: never wait on a sudo password prompt
   for i in 1 2 3 4 5 6 7 8 9 10; do
+    [ "$FUNNEL_ON" = 1 ] && break
     [ "$DRY" = 1 ] && { note "[dry-run] sudo tailscale funnel --bg $PUBLIC_PORT"; break; }
-    out="$(sudo tailscale funnel --bg "$PUBLIC_PORT" 2>&1 || true)"
+    out="$(sudo $SUDO_N tailscale funnel --bg "$PUBLIC_PORT" 2>&1 || true)"
     if echo "$out" | grep -q 'https://login.tailscale.com'; then
       warn "Funnel/HTTPS is off for this tailnet. Open this link and enable it, then press Enter:"
       echo "$out" | grep -o 'https://login.tailscale.com[^ ]*' | head -1 | sed 's/^/      /'

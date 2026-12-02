@@ -2,6 +2,7 @@
 // Both are answerable where they appear: in the Inbox, and docked above an agent's composer.
 import { useEffect, useRef, useState } from 'react';
 import { api } from '../api.ts';
+import { setState } from '../store.ts';
 import { DANGER, RISK_LABEL, type AgentView, type ApprovalView, type Dialog } from '../types.ts';
 import { ago, diffCount, shortPath, toolDiff, type DiffLine } from '../util.ts';
 import { Icon } from './Icon.tsx';
@@ -57,6 +58,13 @@ function InputView({ input }: { input: any }) {
 }
 
 export function ApprovalCard({ a, agent, inInbox, hotkeys, timeoutSec, compact }: {
+  a: ApprovalView; agent?: AgentView; inInbox?: boolean; hotkeys?: boolean; timeoutSec?: number; compact?: boolean;
+}) {
+  if (a.tool === 'AskUserQuestion') return <QuestionsCard a={a} agent={agent} inInbox={inInbox} />;
+  return <ApprovalBody a={a} agent={agent} inInbox={inInbox} hotkeys={hotkeys} timeoutSec={timeoutSec} compact={compact} />;
+}
+
+function ApprovalBody({ a, agent, inInbox, hotkeys, timeoutSec, compact }: {
   a: ApprovalView; agent?: AgentView; inInbox?: boolean; hotkeys?: boolean; timeoutSec?: number; compact?: boolean;
 }) {
   const [denying, setDenying] = useState(false);
@@ -115,18 +123,20 @@ export function ApprovalCard({ a, agent, inInbox, hotkeys, timeoutSec, compact }
           </div>
         </form>
       ) : (
-        <div className="actions">
-          <button className="btn primary" onClick={() => void api.decide(a.id, 'allow')}>Allow{keys && !danger.length ? <kbd>1</kbd> : null}</button>
-          {a.canAlways ? (
-            <button className="btn" title={`Always allow: ${a.alwaysLabel}`} onClick={() => void api.decide(a.id, 'always')}>
-              <span className="trunc">Always{a.alwaysLabel ? `: ${a.alwaysLabel}` : ''}</span>{keys && !danger.length ? <kbd>2</kbd> : null}
-            </button>
-          ) : null}
-          <span className="split-btn">
+        <>
+          <div className="actions decide">
             <button className="btn" onClick={() => void api.decide(a.id, 'deny')}>Deny{keys ? <kbd>3</kbd> : null}</button>
-            <button className="btn" onClick={() => setDenying(true)} title="Deny and tell Claude why">Reason</button>
-          </span>
-        </div>
+            <button className="btn primary" onClick={() => void api.decide(a.id, 'allow')}>Allow{keys && !danger.length ? <kbd>1</kbd> : null}</button>
+          </div>
+          <div className="ap-more">
+            {a.canAlways ? (
+              <button className="link-btn" title={`Always allow: ${a.alwaysLabel}`} onClick={() => void api.decide(a.id, 'always')}>
+                <span className="trunc">Always allow{a.alwaysLabel ? ` ${a.alwaysLabel}` : ''}</span>{keys && !danger.length ? <kbd>2</kbd> : null}
+              </button>
+            ) : null}
+            <button className="link-btn" onClick={() => setDenying(true)}>Deny with a reason</button>
+          </div>
+        </>
       )}
       {left !== null && left <= 5 ? <p className="faint small">Falls back to the terminal in {left < 1 ? 'under a minute' : `${left}m`}</p> : null}
     </article>
@@ -185,8 +195,82 @@ export function DialogCard({ agent, dialog, inInbox }: { agent: AgentView; dialo
       <div className="actions">
         {dialog.multi && !ownAction ? <button className="btn primary" onClick={() => void choose(-1, 'submit')}>Submit</button> : null}
         <button className="btn ghost" onClick={() => void choose(-1, 'cancel')}>{escLabel(dialog.footer)}</button>
-        <a className="btn ghost" href={`#/agent/${agent.id}/terminal`} title="Answer in the live terminal (e.g. to type your own text)"><Icon name="terminal" size={15} />Terminal</a>
+        </div>
+      <KeyPad agentId={agent.id} />
+    </article>
+  );
+}
+
+// ---------- Claude's question form (AskUserQuestion), answered natively ----------
+
+interface Q { question: string; header?: string; options?: { label: string; description?: string }[]; multiSelect?: boolean }
+
+export function QuestionsCard({ a, agent, inInbox }: { a: ApprovalView; agent?: AgentView; inInbox?: boolean }) {
+  const qs: Q[] = Array.isArray(a.input?.questions) ? a.input.questions : [];
+  const [picked, setPicked] = useState<Record<number, string[]>>({});
+  const [other, setOther] = useState<Record<number, string>>({});
+  const [busy, setBusy] = useState(false);
+  const answerOf = (i: number) => (other[i]?.trim() ? other[i].trim() : (picked[i] ?? []).join(', '));
+  const ready = qs.length > 0 && qs.every((_, i) => answerOf(i));
+  const toggle = (i: number, label: string, multi?: boolean) => {
+    setOther((o) => ({ ...o, [i]: '' }));
+    setPicked((p) => {
+      const cur = p[i] ?? [];
+      return { ...p, [i]: multi ? (cur.includes(label) ? cur.filter((x) => x !== label) : [...cur, label]) : [label] };
+    });
+  };
+  const send = async () => {
+    if (!ready || busy) return;
+    setBusy(true);
+    const answers = Object.fromEntries(qs.map((q, i) => [q.question, answerOf(i)]));
+    setState((s) => ({ answered: { ...s.answered, [a.id]: true } }));
+    try { await api.answerQuestions(a.id, answers); navigator.vibrate?.(12); }
+    catch { setState((s) => { const x = { ...s.answered }; delete x[a.id]; return { answered: x }; }); }
+    finally { setBusy(false); }
+  };
+  return (
+    <article className="card dialog questions" aria-label={`${a.agentName} asks you`}>
+      {inInbox ? (
+        <a className="card-who" href={`#/agent/${a.agentId}`}>
+          <Avatar agent={agent ?? { id: a.agentId, status: 'needs-you', unread: false }} size={30} waiting />
+          <span className="who-name">{a.agentName}</span><span className="faint">{ago(a.createdAt)}</span>
+        </a>
+      ) : null}
+      {qs.map((q, i) => (
+        <fieldset key={i} className="q">
+          {q.header ? <legend className="q-head">{q.header}</legend> : null}
+          <p className="dlg-title">{q.question}</p>
+          <div className="options">
+            {(q.options ?? []).map((o) => {
+              const on = (picked[i] ?? []).includes(o.label) && !other[i]?.trim();
+              return (
+                <button key={o.label} type="button" className={`option ${q.multiSelect ? 'check' : ''} ${on ? 'on' : ''}`} aria-pressed={on} onClick={() => toggle(i, o.label, q.multiSelect)}>
+                  {q.multiSelect ? <span className="box">{on ? <Icon name="check" size={14} /> : null}</span> : <span className={`radio ${on ? 'on' : ''}`} />}
+                  <span className="opt-text"><span>{o.label}</span>{o.description ? <span className="faint small">{o.description}</span> : null}</span>
+                </button>
+              );
+            })}
+            <input className="q-other" value={other[i] ?? ''} onChange={(e) => setOther((o) => ({ ...o, [i]: e.target.value }))} placeholder="Or write your own answer" aria-label={`Your own answer to: ${q.question}`} />
+          </div>
+        </fieldset>
+      ))}
+      <div className="actions decide">
+        <button className="btn" onClick={() => void api.decide(a.id, 'deny')}>Skip</button>
+        <button className="btn primary" disabled={!ready || busy} onClick={() => void send()}>{busy ? <span className="spin" /> : null}{qs.length > 1 ? 'Send answers' : 'Send answer'}</button>
       </div>
     </article>
+  );
+}
+
+/** Direct keys for any menu: the safety net when the app can't fully read what Claude drew. */
+export function KeyPad({ agentId }: { agentId: string }) {
+  const [open, setOpen] = useState(false);
+  const keys: [string, string][] = [['↑', 'up'], ['↓', 'down'], ['←', 'left'], ['→', 'right'], ['Space', 'space'], ['Tab', 'tab'], ['Enter', 'enter'], ['Esc', 'esc']];
+  if (!open) return <button className="link-btn keypad-toggle" onClick={() => setOpen(true)}>Not matching the terminal? Use keys</button>;
+  return (
+    <div className="keypad" role="toolbar" aria-label="Send keys to Claude">
+      {keys.map(([l, k]) => <button key={k} className="chip" onClick={() => { navigator.vibrate?.(6); void api.key(agentId, k); }}>{l}</button>)}
+      <a className="chip" href={`#/agent/${agentId}/terminal`}><Icon name="terminal" size={14} />Terminal</a>
+    </div>
   );
 }

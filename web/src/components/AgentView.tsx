@@ -4,18 +4,19 @@ import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState }
 import { api, loadChat, setFocus } from '../api.ts';
 import { getState, pendingApprovals, toast, useStore } from '../store.ts';
 import { MODE_LABEL, MODE_HINT, type AgentView as A, type ChatItem, type PermissionMode } from '../types.ts';
-import { ago, base, byAttention, changes, clock, diffCount, go, kTokens, pendingLabel, prettyActivity, shortPath, statusLine, toolDiff, useMedia, useTick, useVerbosity } from '../util.ts';
+import { ago, base, byAttention, changes, clock, diffCount, go, kTokens, pendingLabel, waitLabel, prettyActivity, shortPath, statusLine, toolDiff, useMedia, useTick, useVerbosity } from '../util.ts';
 import { Avatar } from './Avatar.tsx';
 import { ApprovalCard, DialogCard, Diff } from './Cards.tsx';
 import { Icon } from './Icon.tsx';
 import { Md } from './Md.tsx';
 import { Sheet } from './Sheet.tsx';
 import { Files } from './Files.tsx';
-import { startRecording, voiceSupported, type Recorder } from '../voice.ts';
+import { Artifacts, collectArtifacts } from './Artifacts.tsx';
+import { startLiveVoice, startRecording, voiceSupported, type LiveVoice, type LiveVoiceState, type Recorder } from '../voice.ts';
 const TerminalLazy = lazy(() => import('./Terminal.tsx').then((m) => ({ default: m.Terminal })));
 const Terminal = (p: { id: string; running: boolean; onWake: () => void }) => <Suspense fallback={<div className="term-wrap" />}><TerminalLazy {...p} /></Suspense>;
 
-type Pane = 'chat' | 'changes' | 'files' | 'terminal';
+type Pane = 'chat' | 'changes' | 'files' | 'artifacts' | 'terminal';
 
 export function AgentView({ id, pane, desktop }: { id: string; pane: Pane; desktop: boolean }) {
   useTick();
@@ -63,6 +64,7 @@ export function AgentView({ id, pane, desktop }: { id: string; pane: Pane; deskt
 
   const mine = approvals.filter((p) => p.agentId === agent.id).sort((a, b) => a.createdAt - b.createdAt);
   const files = changes(chat ?? []);
+  const arts = useMemo(() => collectArtifacts(chat ?? []).length, [chat]);
   const setPaneTo = (p: Pane) => {
     if (p === 'terminal' && wide && desktop) { const v = !split; setSplit(v); localStorage.setItem('ccc.split', v ? '1' : '0'); if (pane === 'terminal') go(`agent/${agent.id}`, true); return; }
     go(`agent/${agent.id}${p === 'chat' ? '' : `/${p}`}`, true);
@@ -79,7 +81,7 @@ export function AgentView({ id, pane, desktop }: { id: string; pane: Pane; deskt
         <div className="ah-text">
           <h1 className="ah-name">{agent.name}{agent.label ? <span className="row-label">{agent.label}</span> : null}</h1>
           <p className={`ah-status st-${mine.length || agent.dialog ? 'needs-you' : agent.status}`}>
-            <span className="st-dot" />{v === 'minimal' && (mine.length || agent.dialog) ? `Waiting on you · ${pendingLabel(mine.length, !!agent.dialog && !mine.length)}` : statusLine(agent, approvals)}
+            <span className="st-dot" />{v === 'minimal' && (mine.length || agent.dialog) ? `Waiting on you · ${waitLabel(agent)}` : statusLine(agent, approvals)}
           </p>
         </div>
         <div className="ah-actions">
@@ -109,6 +111,7 @@ export function AgentView({ id, pane, desktop }: { id: string; pane: Pane; deskt
           <Icon name="files" size={16} />Changes{files.length ? <span className="tab-count num">{files.length}</span> : null}
         </button>
         <button aria-current={pane === 'files' ? 'page' : undefined} onClick={() => setPaneTo('files')}><Icon name="folder" size={16} />Files</button>
+        <button aria-current={pane === 'artifacts' ? 'page' : undefined} onClick={() => setPaneTo('artifacts')}><Icon name="image" size={16} />Artifacts{arts ? <span className="tab-count num">{arts}</span> : null}</button>
         <button aria-current={termTabOn ? 'page' : undefined} onClick={() => setPaneTo('terminal')} title="Terminal  T"><Icon name="terminal" size={16} />Terminal</button>
       </nav>
 
@@ -118,8 +121,9 @@ export function AgentView({ id, pane, desktop }: { id: string; pane: Pane; deskt
             ? <Terminal id={agent.id} running={agent.running} onWake={wake} />
             : pane === 'changes' ? <Changes files={files} cwd={agent.cwd} loading={!chat} />
             : pane === 'files' ? <Files agentId={agent.id} cwd={agent.cwd} desktop={desktop} />
+            : pane === 'artifacts' ? <Artifacts agentId={agent.id} cwd={agent.cwd} items={chat} desktop={desktop} />
             : <Chat items={chat} agent={agent} />}
-          {(pane !== 'terminal' || showSplit) && pane !== 'files' ? (
+          {(pane !== 'terminal' || showSplit) && pane !== 'files' && pane !== 'artifacts' ? (
             <div className="dock">
               {mine.map((a, i) => <ApprovalCard key={a.id} a={a} agent={agent} compact={v !== 'detailed' && i > 0} hotkeys={desktop && i === 0} timeoutSec={timeout} />)}
               {agent.dialog && !mine.length ? <DialogCard key={agent.dialog.key} agent={agent} dialog={agent.dialog} /> : null}
@@ -244,7 +248,7 @@ function NextUp({ current }: { current: string }) {
   return (
     <button className="next-up" onClick={() => go(`agent/${next.id}`, true)}>
       <Avatar agent={next} size={26} waiting /><span>Next: {next.name}</span>
-      <span className="pill p-need">{pendingLabel(n, !!next.dialog && !n)}</span><Icon name="next" size={15} />
+      <span className="pill p-need">{waitLabel(next)}</span><Icon name="next" size={15} />
     </button>
   );
 }
@@ -453,6 +457,24 @@ function Composer({ agent, desktop }: { agent: A; desktop: boolean }) {
   const cmds = useCommands(agent.id);
   const voiceOn = useStore((st) => !!st.config?.voice) && voiceSupported();
   const [rec, setRec] = useState<Recorder | null>(null);
+  // Live voice: audio streams while you talk; the bar shows Claude's progress and its words as they come.
+  const [live, setLive] = useState<LiveVoice | null>(null);
+  const [vs, setVs] = useState<LiveVoiceState | null>(null);
+  const [liveDone, setLiveDone] = useState(false);
+  // Images attached to the next message: uploaded at once (into the agent's folder), sent as paths.
+  const [files, setFiles] = useState<{ key: string; name: string; url: string; path?: string; failed?: boolean }[]>([]);
+  const fileInput = useRef<HTMLInputElement>(null);
+  const attach = async (list: FileList | File[]) => {
+    for (const f of Array.from(list)) {
+      if (!f.type.startsWith('image/')) { toast(`${f.name}: only images for now`, 'warn'); continue; }
+      const key = `${Date.now()}-${Math.random()}`;
+      const name = f.name && f.name !== 'image.png' ? f.name : `pasted-${new Date().toISOString().slice(11, 19).replace(/:/g, '')}.png`;
+      setFiles((x) => [...x, { key, name, url: URL.createObjectURL(f) }]);
+      try { const r = await api.upload(agent.id, f, name); setFiles((x) => x.map((y) => (y.key === key ? { ...y, path: r.path } : y))); }
+      catch { setFiles((x) => x.map((y) => (y.key === key ? { ...y, failed: true } : y))); }
+    }
+  };
+  const uploading = files.some((f) => !f.path && !f.failed);
   const [sending, setSending] = useState(false);
   useEffect(() => { try { sessionStorage.setItem(key, text); } catch { /* ignore */ } }, [key, text]);
   useEffect(() => { setText(() => { try { return sessionStorage.getItem(key) ?? ''; } catch { return ''; } }); }, [key]);
@@ -465,25 +487,48 @@ function Composer({ agent, desktop }: { agent: A; desktop: boolean }) {
   const asleep = agent.status === 'closed';
   const busy = agent.status === 'working';
   const typingCmd = /^\/\S*$/.test(text);
-  const matches = typingCmd && !dismissed ? matchCommands(cmds, text.slice(1)) : [];
-  const exact = matches.length === 1 && `/${matches[0].name}` === text;
+  // "@na" at the end: suggest other agents to tag (the server sends the message to both and lets them talk).
+  const atMatch = /(^|\s)@([\w.-]*)$/.exec(text);
+  const others = useStore((st) => st.agents.filter((x) => x.id !== agent.id));
+  type Opt = { key: string; name: string; desc: string; src?: string; apply: () => string; avatar?: A };
+  const options: Opt[] = dismissed ? []
+    : typingCmd ? matchCommands(cmds, text.slice(1)).map((c) => ({ key: `${c.source}:${c.name}`, name: `/${c.name}`, desc: c.description, src: c.source !== 'built-in' ? c.source : undefined, apply: () => `/${c.name} ` }))
+    : atMatch ? others.filter((x) => x.name.toLowerCase().startsWith(atMatch[2].toLowerCase())).slice(0, 8)
+        .map((x) => ({ key: x.id, name: `@${x.name}`, desc: statusLine(x, []), avatar: x, apply: () => `${text.slice(0, text.length - atMatch[2].length - 1)}@${x.name} ` }))
+    : [];
+  const matches = options;
+  const exact = matches.length === 1 && matches[0].name === text.trim();
   const open = matches.length > 0 && !exact;
   const s = Math.min(sel, Math.max(0, matches.length - 1));
   useEffect(() => { setSel(0); }, [text]);
-  useEffect(() => { if (!typingCmd) setDismissed(false); }, [typingCmd]);
+  useEffect(() => { if (!typingCmd && !atMatch) setDismissed(false); }, [typingCmd, !!atMatch]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { listRef.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest' }); }, [s, open]);
 
-  const pick = (c: Cmd) => { setText(`/${c.name} `); setDismissed(true); ta.current?.focus(); };
+  const pick = (o: Opt) => { setText(o.apply()); setDismissed(true); ta.current?.focus(); };
   const send = async () => {
-    const t = text.trim(); if (!t) return;
-    setText('');
+    const ready = files.filter((f) => f.path);
+    const body = text.trim();
+    if ((!body && !ready.length) || uploading) return;
+    const t = [body || 'Look at this image.', ...ready.map((f) => `[image: ${f.path}]`)].join('\n');
+    setText(''); setFiles([]);
     navigator.vibrate?.(8);
     try { await api.send(agent.id, t); if (busy) toast(`Queued for ${agent.name}`); } catch { setText(t); }
     ta.current?.focus();
   };
 
+  const onLive = (st: LiveVoiceState) => {
+    setVs(st);
+    if (st.state === 'done') {
+      setLive(null); setLiveDone(false);
+      toast(!st.heard ? "Didn't catch that" : st.submitted ? `Sent: “${st.heard.slice(0, 80)}”` : `Heard: “${st.heard.slice(0, 80)}” · it's in the input box`);
+    }
+    if (st.state === 'error') { setLive(null); setLiveDone(false); toast(st.error || 'Voice note failed', 'error'); }
+  };
   const startVoice = async () => {
-    try { setRec(await startRecording()); navigator.vibrate?.(15); }
+    navigator.vibrate?.(15);
+    try { setVs({ state: 'preparing' }); setLive(await startLiveVoice(agent.id, onLive)); return; }
+    catch { setVs(null); /* no live connection: record, then upload */ }
+    try { setRec(await startRecording()); }
     catch (e: any) { toast(e?.name === 'NotAllowedError' ? 'Microphone blocked. Allow it in the browser to send voice notes.' : 'Could not start the microphone', 'warn'); }
   };
   const sendVoice = async () => {
@@ -498,24 +543,44 @@ function Composer({ agent, desktop }: { agent: A; desktop: boolean }) {
     } catch { /* errors are toasted by the data layer */ } finally { setSending(false); }
   };
 
+  if (live) {
+    return <VoiceBar rec={live} state={vs} sent={liveDone} busy={busy}
+      onCancel={() => { live.cancel(); setLive(null); setLiveDone(false); setVs(null); }}
+      onSend={() => { if (!liveDone) { live.stop(); setLiveDone(true); navigator.vibrate?.(10); } }} />;
+  }
   if (rec) return <VoiceBar rec={rec} onCancel={() => { rec.cancel(); setRec(null); }} onSend={() => void sendVoice()} busy={busy} />;
 
   return (
     <div className="composer-wrap">
       {open ? (
-        <div className="slash" role="listbox" aria-label="Commands" ref={listRef}>
+        <div className="slash" role="listbox" aria-label={typingCmd ? 'Commands' : 'Agents'} ref={listRef}>
           {matches.map((c, i) => (
-            <button key={`${c.source}:${c.name}`} role="option" aria-selected={i === s} className={i === s ? 'sel' : ''}
+            <button key={c.key} role="option" aria-selected={i === s} className={`${i === s ? 'sel' : ''} ${c.avatar ? 'person' : ''}`}
               onMouseDown={(e) => e.preventDefault()} onMouseEnter={() => setSel(i)} onClick={() => pick(c)}>
-              <span className="slash-name">/{c.name}</span>
-              <span className="slash-desc">{c.description}</span>
-              {c.source !== 'built-in' ? <span className="slash-src">{c.source}</span> : null}
+              {c.avatar ? <Avatar agent={c.avatar} size={24} /> : null}
+              <span className="slash-name">{c.name}</span>
+              <span className="slash-desc">{c.desc}</span>
+              {c.src ? <span className="slash-src">{c.src}</span> : null}
             </button>
           ))}
         </div>
       ) : null}
+      {files.length ? (
+        <div className="attachments">
+          {files.map((f) => (
+            <span key={f.key} className={`att ${f.failed ? 'failed' : ''}`}>
+              <img src={f.url} alt={f.name} />
+              {!f.path && !f.failed ? <span className="att-busy"><span className="spin" /></span> : null}
+              <button className="att-x" onClick={() => setFiles((x) => x.filter((y) => y.key !== f.key))} aria-label={`Remove ${f.name}`}><Icon name="x" size={12} /></button>
+            </span>
+          ))}
+        </div>
+      ) : null}
       <form className="composer" onSubmit={(e) => { e.preventDefault(); void send(); }}>
+        <button type="button" className="icon-btn attach" onClick={() => fileInput.current?.click()} aria-label="Attach an image" title="Attach an image"><Icon name="image" size={20} /></button>
+        <input ref={fileInput} type="file" accept="image/*" multiple hidden onChange={(e) => { if (e.target.files) void attach(e.target.files); e.target.value = ''; }} />
         <textarea ref={ta} rows={1} value={text} onChange={(e) => setText(e.target.value)}
+          onPaste={(e) => { const imgs = Array.from(e.clipboardData.files).filter((f) => f.type.startsWith('image/')); if (imgs.length) { e.preventDefault(); void attach(imgs); } }}
           placeholder={asleep ? `Message wakes ${agent.name}` : busy ? `Queue a message for ${agent.name}` : `Message ${agent.name}`}
           aria-label={`Message ${agent.name}`} enterKeyHint={coarse ? 'enter' : 'send'}
           aria-autocomplete="list" aria-expanded={open}
@@ -533,11 +598,11 @@ function Composer({ agent, desktop }: { agent: A; desktop: boolean }) {
           <div className="composer-tools">
             {busy ? <button type="button" className="chip" onClick={() => void api.key(agent.id, 'esc')} title="Interrupt (Esc)"><Icon name="stop" size={14} />Stop</button> : null}
             {agent.queued ? <span className="faint small">{agent.queued} queued</span> : null}
-            {desktop && !text ? <span className="faint small hint">Enter sends · Shift+Enter new line · / for commands</span> : null}
+            {desktop && !text ? <span className="faint small hint">Enter sends · / commands · @ another agent</span> : null}
           </div>
           {sending ? <span className="send sending" aria-label="Sending voice note"><span className="spin" /></span>
-            : voiceOn && !text.trim() ? <button type="button" className="send mic" onClick={() => void startVoice()} aria-label="Record a voice note" title="Voice note"><Icon name="mic" size={19} /></button>
-            : <button className="send" disabled={!text.trim()} aria-label="Send"><Icon name="send" size={18} /></button>}
+            : voiceOn && !text.trim() && !files.length ? <button type="button" className="send mic" onClick={() => void startVoice()} aria-label="Record a voice note" title="Voice note"><Icon name="mic" size={19} /></button>
+            : <button className="send" disabled={(!text.trim() && !files.some((f) => f.path)) || uploading} aria-label="Send"><Icon name="send" size={18} /></button>}
         </div>
       </form>
     </div>
@@ -547,13 +612,15 @@ function Composer({ agent, desktop }: { agent: A; desktop: boolean }) {
 // ---------- voice note: one thumb — tap the mic, talk, tap send ----------
 
 const MAX_VOICE_MS = 3 * 60_000;
-function VoiceBar({ rec, onCancel, onSend, busy }: { rec: Recorder; onCancel: () => void; onSend: () => void; busy: boolean }) {
+function VoiceBar({ rec, onCancel, onSend, busy, state, sent }: { rec: { level(): number; startedAt: number }; onCancel: () => void; onSend: () => void; busy: boolean; state?: LiveVoiceState | null; sent?: boolean }) {
   const [lv, setLv] = useState<number[]>(() => new Array(24).fill(0));
+  const sentRef = useRef(false);
+  sentRef.current = !!sent;
   const [ms, setMs] = useState(0);
   useEffect(() => {
     let raf = 0, last = 0;
     const tick = (t: number) => {
-      if (t - last > 70) {
+      if (t - last > 70 && !sentRef.current) {
         last = t;
         setLv((l) => [...l.slice(1), rec.level()]);
         const el = Date.now() - rec.startedAt;
@@ -568,13 +635,28 @@ function VoiceBar({ rec, onCancel, onSend, busy }: { rec: Recorder; onCancel: ()
     return () => { cancelAnimationFrame(raf); window.removeEventListener('keydown', k); };
   }, [rec]); // eslint-disable-line react-hooks/exhaustive-deps
   const s = Math.floor(ms / 1000);
+  const partial = state && state.state === 'transcribing' ? state.partial : undefined;
+  const label = sent ? (partial ? null : 'Writing it down…')
+    : state?.state === 'preparing' ? 'Getting ready… keep talking'
+    : state?.state === 'transcribing' ? null
+    : null;
+  if (sent || partial) {
+    return (
+      <div className="voicebar heard" role="status" aria-live="polite">
+        <span className="spin" />
+        <span className="vb-text">{partial ? <>“{partial}”</> : label}</span>
+        {!sent ? <button className="send" onClick={onSend} aria-label="Send voice note"><Icon name="send" size={18} /></button>
+          : <button className="icon-btn" onClick={onCancel} aria-label="Cancel"><Icon name="x" size={18} /></button>}
+      </div>
+    );
+  }
   return (
     <div className="voicebar" role="group" aria-label="Recording a voice note">
       <button className="icon-btn" onClick={onCancel} aria-label="Cancel voice note"><Icon name="x" size={20} /></button>
       <span className="rec-dot" aria-hidden="true" />
       <span className="rec-time num">{Math.floor(s / 60)}:{String(s % 60).padStart(2, '0')}</span>
       <span className="meter-wave" aria-hidden="true">{lv.map((v, i) => <span key={i} style={{ transform: `scaleY(${0.12 + v * 0.88})` }} />)}</span>
-      {busy ? <span className="faint small rec-note">sends when it's idle</span> : null}
+      {label ? <span className="faint small rec-note show">{label}</span> : busy ? <span className="faint small rec-note">sends when it's idle</span> : null}
       <button className="send" onClick={onSend} aria-label="Send voice note"><Icon name="send" size={18} /></button>
     </div>
   );

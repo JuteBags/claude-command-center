@@ -22,6 +22,25 @@ function Meter({ label, value, max, text, sub }: { label: string; value: number;
 
 const fmtUptime = (s: number) => (s > 86400 ? `${Math.floor(s / 86400)}d ${Math.floor((s % 86400) / 3600)}h` : `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m`);
 
+/** "Add to home screen": the app is a web app; installed, it opens full screen like a native one. */
+function InstallSection() {
+  const [prompt, setPrompt] = useState<any>(() => (window as any).__cccInstall ?? null);
+  useEffect(() => { const f = () => setPrompt((window as any).__cccInstall ?? null); window.addEventListener('ccc:installable', f); return () => window.removeEventListener('ccc:installable', f); }, []);
+  const standalone = matchMedia('(display-mode: standalone)').matches || (navigator as any).standalone;
+  const ios = /iPhone|iPad/i.test(navigator.userAgent);
+  if (standalone || (!prompt && !ios)) return null;
+  return (
+    <section aria-labelledby="h-install">
+      <h2 id="h-install" className="sec-h">Install</h2>
+      <div className="card setting">
+        <img src="/icon-192.png" alt="" width={40} height={40} className="install-icon" />
+        <div className="grow"><p>Add CCC to your home screen</p><p className="faint small">{ios ? 'Tap Share, then “Add to Home Screen”. Needed for notifications on iPhone.' : 'Opens full screen, like an app.'}</p></div>
+        {prompt ? <button className="btn small primary" onClick={async () => { prompt.prompt(); await prompt.userChoice.catch(() => null); (window as any).__cccInstall = null; setPrompt(null); }}>Install</button> : null}
+      </div>
+    </section>
+  );
+}
+
 export function Box() {
   const host = useStore((s) => s.host);
   const cfg = useStore((s) => s.config);
@@ -42,7 +61,7 @@ export function Box() {
   return (
     <div className="box">
       <section aria-labelledby="h-host">
-        <h2 id="h-host" className="sec-h">{host?.label ?? cfg?.hostLabel ?? 'This box'}{host ? <span className="faint small"> · up {fmtUptime(host.uptime)} · {host.platform}</span> : null}</h2>
+        <h2 id="h-host" className="sec-h">{host?.label ?? cfg?.hostLabel ?? 'This machine'}{host ? <span className="faint small"> · up {fmtUptime(host.uptime)} · {host.platform}</span> : null}</h2>
         {host ? (
           <div className="card meters">
             <Meter label="CPU" value={host.cpuPct} max={100} text={`${host.cpuPct}%`} sub={`${host.cpus} cores`} />
@@ -98,6 +117,8 @@ export function Box() {
           ) : push === 'off' ? <button className="btn small primary" onClick={() => void enablePush().then(() => pushStatus().then(setPush))}>Turn on</button> : null}
         </div>
       </section>
+
+      <InstallSection />
 
       <SecuritySection />
 

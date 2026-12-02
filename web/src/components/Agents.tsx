@@ -2,7 +2,7 @@
 import { useState } from 'react';
 import { pendingApprovals, useStore } from '../store.ts';
 import type { AgentView, ApprovalView } from '../types.ts';
-import { ago, base, byAttention, go, pendingLabel, statusLine, useTick, useVerbosity } from '../util.ts';
+import { ago, base, byAttention, go, pendingLabel, waitLabel, statusLine, useTick, useVerbosity } from '../util.ts';
 import { Avatar } from './Avatar.tsx';
 import { Icon } from './Icon.tsx';
 
@@ -19,7 +19,7 @@ export function AgentRow({ a, approvals, selected }: { a: AgentView; approvals: 
           <span className="row-name">{a.name}</span>
           {a.label ? <span className="row-label">{a.label}</span> : null}
           {a.pinned ? <Icon name="pin" size={13} className="faint" /> : null}
-          {v === 'minimal' && waiting ? <span className="pill p-need">{pendingLabel(n, !!a.dialog && !n) || 'needs you'}</span>
+          {v === 'minimal' && waiting ? <span className="pill p-need">{waitLabel(a) || 'needs you'}</span>
             : v === 'minimal' && a.unread ? <span className="pill p-done">New</span>
             : null}
           <span className="faint num row-time">{ago(a.lastActive)}</span>

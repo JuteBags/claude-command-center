@@ -5,8 +5,9 @@ import { Fragment, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { api } from '../api.ts';
 import { go } from '../util.ts';
+import { getState } from '../store.ts';
 
-const INLINE = /(!\[([^\]\n]*)\]\(<?([^)>\n]+?)>?\))|(`[^`\n]+`)|(\*\*[^*\n]+\*\*)|(\[([^\]\n]+)\]\(<?([^)>\s]+)>?\))|(https?:\/\/[^\s<>()]+[^\s<>().,;:!?'"])|((?:^|(?<=[\s(]))\*[^*\s][^*\n]*?\*(?=[\s).,;:!?]|$))/g;
+const INLINE = /(!\[([^\]\n]*)\]\(<?([^)>\n]+?)>?\))|(`[^`\n]+`)|(\*\*[^*\n]+\*\*)|(\[([^\]\n]+)\]\(<?([^)>\s]+)>?\))|(https?:\/\/[^\s<>()]+[^\s<>().,;:!?'"])|((?:^|(?<=[\s(]))\*[^*\s][^*\n]*?\*(?=[\s).,;:!?]|$))|((?:^|(?<=[\s(]))@[A-Za-z0-9][\w.-]*)|\[image: ([^\]\n]+)\]/g;
 
 function inline(s: string, base?: string): ReactNode[] {
   const out: ReactNode[] = [];
@@ -14,12 +15,18 @@ function inline(s: string, base?: string): ReactNode[] {
   INLINE.lastIndex = 0;
   while ((m = INLINE.exec(s))) {
     if (m.index > last) out.push(s.slice(last, m.index));
-    if (m[1]) out.push(<Img key={k++} alt={m[2]} src={m[3].trim()} base={base} />);
+    if (m[12]) out.push(<Img key={k++} alt={base_(m[12])} src={m[12].trim()} base={base} />);
+    else if (m[1]) out.push(<Img key={k++} alt={m[2]} src={m[3].trim()} base={base} />);
     else if (m[4]) out.push(<code key={k++}>{m[4].slice(1, -1)}</code>);
     else if (m[5]) out.push(<strong key={k++}>{m[5].slice(2, -2)}</strong>);
     else if (m[6]) out.push(<Link key={k++} text={m[7]} href={m[8]} base={base} />);
     else if (m[9]) out.push(<a key={k++} href={m[9]} target="_blank" rel="noopener noreferrer nofollow">{m[9]}</a>);
     else if (m[10]) out.push(<em key={k++}>{m[10].slice(1, -1)}</em>);
+    else if (m[11]) {
+      const name = m[11].slice(1).replace(/[.]+$/, '');
+      const a = getState().agents.find((x) => x.name === name);
+      out.push(a ? <a key={k++} className="mention" href={`#/agent/${a.id}`}>@{name}</a> : m[11]);
+    }
     last = m.index + m[0].length;
   }
   if (last < s.length) out.push(s.slice(last));
@@ -27,6 +34,8 @@ function inline(s: string, base?: string): ReactNode[] {
 }
 
 function Link({ text, href, base }: { text: string; href: string; base?: string }) {
+  if (base && /^https?:\/\/claude\.ai\/(code\/)?artifact\//i.test(href)) return <ArtLink text={text} href={href} base={base} />;
+  if (base && /\.html?$/i.test(href) && !/^https?:/i.test(href)) return <ArtLink text={text} href={href.replace(/^file:\/\//, '')} base={base} />;
   if (/^https?:\/\//i.test(href)) return <a href={href} target="_blank" rel="noopener noreferrer nofollow" title={href}>{text}</a>;
   if (/^(mailto:|#)/i.test(href) || !base) return <span>{text}</span>;
   // A file path: open it in the agent's Files tab.
@@ -36,6 +45,17 @@ function Link({ text, href, base }: { text: string; href: string; base?: string 
       e.preventDefault();
       try { sessionStorage.setItem(`ccc.files.${base}.file`, path); } catch { /* ignore */ }
       go(`agent/${base}/files`);
+    }}>{text}</a>
+  );
+}
+
+const base_ = (p: string) => p.split(/[\\/]/).pop() ?? p;
+function ArtLink({ text, href, base }: { text: string; href: string; base: string }) {
+  return (
+    <a href={href} title="Preview in Artifacts" onClick={(e) => {
+      e.preventDefault();
+      try { sessionStorage.setItem(`ccc.art.${base}`, href); } catch { /* ignore */ }
+      go(`agent/${base}/artifacts`);
     }}>{text}</a>
   );
 }

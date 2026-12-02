@@ -10,6 +10,7 @@ import {
 import { getState, toast, useStore } from '../store.ts';
 import { ago } from '../util.ts';
 import { Icon } from './Icon.tsx';
+import { Logo } from './Logo.tsx';
 
 const isDemo = () => getState().demo;
 const demoStatus = (): AuthStatus => ({ signedIn: false, how: null, passkeys: new URLSearchParams(location.search).has('nokeys') ? 0 : 1, code: true, canAddPasskey: false });
@@ -67,20 +68,21 @@ function SignIn({ status }: { status: AuthStatus }) {
   const codeField = (
     <form className="code-form" onSubmit={(e) => { e.preventDefault(); void submit(); }}>
       <input ref={field} value={code} onChange={(e) => onCode(e.target.value)} inputMode="numeric" autoComplete="one-time-code"
-        maxLength={14} placeholder={status.code ? '6-digit code' : 'Recovery code'} aria-label="6-digit code or recovery code"
+        maxLength={14} placeholder={status.code ? 'Enter 6-digit code' : 'Recovery code'} aria-label="6-digit code or recovery code"
         aria-invalid={!!err} aria-describedby={err ? 'signin-err' : undefined} spellCheck={false} autoCapitalize="off" disabled={busy === 'code'} />
-      <button className="btn" disabled={!code.trim() || !!busy}>{busy === 'code' ? <span className="spin" /> : 'Sign in'}</button>
+      {busy === 'code' ? <span className="code-busy"><span className="spin" /></span>
+        : code.trim() && !/^\d{1,6}$/.test(code.trim()) ? <button className="btn primary">Sign in</button> : null}
     </form>
   );
 
   return (
     <div className="signin">
       <div className="signin-card">
-        <img src="/icon.svg" alt="" width={56} height={56} />
-        <h1>Command Center</h1>
+        <Logo size={72} />
+        <div className="signin-name"><h1>CCC</h1><p className="muted">Claude Command Center</p></div>
         {canPasskey ? (
           <>
-            <button className="btn primary big" onClick={() => void passkey()} disabled={!!busy} autoFocus>
+            <button className="btn primary big" onClick={() => void passkey()} disabled={!!busy}>
               {busy === 'passkey' ? <span className="spin" /> : <Icon name="fingerprint" size={22} />}Sign in with passkey
             </button>
             <p className="or"><span>or</span></p>
@@ -93,7 +95,7 @@ function SignIn({ status }: { status: AuthStatus }) {
           </>
         )}
         {err ? <p id="signin-err" className="field-err signin-err" role="alert">{err}</p> : null}
-        <p className="faint small signin-foot">A recovery code works in the same box.</p>
+        <p className="faint small signin-foot">Lost your authenticator? Type a recovery code instead.</p>
       </div>
     </div>
   );
@@ -128,7 +130,7 @@ export function PasskeyNudge() {
   );
 }
 
-/** Box → Security: only on the public address. Passkeys on this box, add this device, sign out. */
+/** Settings → Security: only on the public address. Passkeys on this machine, add this device, sign out. */
 export function SecuritySection() {
   const [st, setSt] = useState<AuthStatus | null>(null);
   const [keys, setKeys] = useState<Passkey[] | null>(null);

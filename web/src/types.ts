@@ -62,7 +62,7 @@ export const MODE_HINT: Record<PermissionMode, string> = {
   bypassPermissions: 'Skips your ask rules; may still ask for some tools. Deny rules still apply.',
 };
 export const RISK_LABEL: Record<RiskTag, string> = {
-  'cant-undo': "can't undo", 'leaves-box': 'leaves this box', installs: 'installs software',
+  'cant-undo': "can't undo", 'leaves-box': 'leaves this machine', installs: 'installs software',
   privileged: 'needs root', secrets: 'touches secrets', 'changes-files': 'changes files',
 };
 export const DANGER: RiskTag[] = ['cant-undo', 'leaves-box', 'installs', 'privileged', 'secrets'];

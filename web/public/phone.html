@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>CCC · phone preview</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+  <style>
+    :root { color-scheme: dark; }
+    body { margin: 0; min-height: 100vh; background: #1f1e1c; color: #f1f1ef; font: 14px/1.4 system-ui, "Segoe UI", sans-serif;
+      display: flex; flex-direction: column; align-items: center; gap: 18px; padding: 24px 16px; box-sizing: border-box; }
+    .bar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; justify-content: center; }
+    .bar b { letter-spacing: .05em; margin-right: 8px; }
+    button, a { height: 32px; padding: 0 14px; border-radius: 999px; border: 0; background: #3a3834; color: #f1f1ef; font: inherit; font-weight: 600; cursor: pointer; text-decoration: none; display: inline-flex; align-items: center; }
+    button[aria-pressed="true"] { background: #d97757; color: #1c120d; }
+    .phone { border-radius: 44px; padding: 12px; background: #0f0e0d; box-shadow: 0 30px 80px rgba(0,0,0,.5), inset 0 0 0 2px #3a3834; }
+    iframe { display: block; border: 0; border-radius: 34px; background: #262523; }
+    .hint { color: #8f8e8a; font-size: 12.5px; }
+  </style>
+</head>
+<body>
+  <div class="bar">
+    <b>CCC</b>
+    <button data-w="360" data-h="780">360</button>
+    <button data-w="390" data-h="844" aria-pressed="true">390</button>
+    <button data-w="430" data-h="932">430</button>
+    <a href="/" target="_blank">Open full</a>
+  </div>
+  <div class="phone"><iframe id="f" width="390" height="844" title="CCC on a phone"></iframe></div>
+  <p class="hint">The real app, at phone size. Add ?demo to this page's address for sample data.</p>
+  <script>
+    const f = document.getElementById('f');
+    // Pass ?demo (and any hash) through to the framed app.
+    f.src = '/' + location.search + location.hash;
+    for (const b of document.querySelectorAll('button[data-w]')) b.onclick = () => {
+      for (const x of document.querySelectorAll('button[data-w]')) x.setAttribute('aria-pressed', x === b);
+      const h = Math.min(+b.dataset.h, innerHeight - 140);
+      f.width = b.dataset.w; f.height = h;
+    };
+    document.querySelector('[aria-pressed="true"]').click();
+  </script>
+</body>
+</html>

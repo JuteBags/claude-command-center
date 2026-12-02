@@ -1,17 +1,19 @@
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import type { AgentView, ApprovalView, ChatItem } from './types.ts';
+import { getState as getStateForLabels } from './store.ts';
 
 // ---------- routing (hash, so the phone's back button and push links just work) ----------
-export type Route = { tab: 'inbox' | 'agents' | 'box'; agent: string | null; pane: 'chat' | 'changes' | 'files' | 'terminal' };
+export type Route = { tab: 'inbox' | 'agents' | 'files' | 'settings'; agent: string | null; pane: 'chat' | 'changes' | 'files' | 'artifacts' | 'terminal' };
 
 export function parseHash(h = location.hash): Route {
   const parts = h.replace(/^#\/?/, '').split('/').filter(Boolean);
   if (parts[0] === 'agent' && parts[1]) {
-    const pane = parts[2] === 'terminal' || parts[2] === 'changes' || parts[2] === 'files' ? parts[2] : 'chat';
+    const pane = parts[2] === 'terminal' || parts[2] === 'changes' || parts[2] === 'files' || parts[2] === 'artifacts' ? parts[2] : 'chat';
     const tab = (sessionStorage.getItem('ccc.tab') as Route['tab']) || 'inbox';
     return { tab, agent: decodeURIComponent(parts[1]), pane };
   }
-  const tab = parts[0] === 'agents' || parts[0] === 'box' ? parts[0] : 'inbox';
+  // #/box is the old name of Settings; keep it working.
+  const tab = parts[0] === 'agents' || parts[0] === 'files' ? parts[0] : parts[0] === 'settings' || parts[0] === 'box' ? 'settings' : 'inbox';
   return { tab, agent: null, pane: 'chat' };
 }
 export function go(to: string, replace = false) {
@@ -183,4 +185,16 @@ export function pendingLabel(approvals: number, question: boolean) {
   if (approvals) parts.push(`${approvals} permission${approvals > 1 ? 's' : ''}`);
   if (question) parts.push('1 question');
   return parts.join(' · ');
+}
+
+/** What an agent waits on, in bare counts: "1 permission · 2 questions". Claude's question forms count as questions. */
+export function waitLabel(a: { id: string; dialog?: unknown }): string {
+  const s = getStateForLabels();
+  const mine = s.approvals.filter((p) => p.agentId === a.id && !s.answered[p.id]);
+  const q = mine.filter((p) => p.tool === 'AskUserQuestion').length + (a.dialog && !mine.length ? 1 : 0);
+  const perms = mine.length - mine.filter((p) => p.tool === 'AskUserQuestion').length;
+  const parts: string[] = [];
+  if (perms) parts.push(`${perms} permission${perms > 1 ? 's' : ''}`);
+  if (q) parts.push(`${q} question${q > 1 ? 's' : ''}`);
+  return parts.join(' · ') || 'needs you';
 }

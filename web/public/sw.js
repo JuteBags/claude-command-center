@@ -4,13 +4,15 @@ self.addEventListener('activate', (e) => e.waitUntil(self.clients.claim()));
 
 self.addEventListener('push', (e) => {
   let p = {};
-  try { p = e.data ? e.data.json() : {}; } catch { p = { title: 'Command Center', body: e.data?.text() ?? '' }; }
+  try { p = e.data ? e.data.json() : {}; } catch { p = { title: 'CCC', body: e.data?.text() ?? '' }; }
   const actions = [];
-  if (p.approvalId) actions.push({ action: 'allow', title: 'Allow' }, { action: 'deny', title: 'Deny' });
+  // Claude's one-question form: the options are the buttons. Otherwise a permission: Allow / Deny.
+  if (p.approvalId && p.answers) p.answers.slice(0, 2).forEach((a, i) => actions.push({ action: 'answer:' + i, title: String(a.label).slice(0, 30) }));
+  else if (p.approvalId) actions.push({ action: 'allow', title: 'Allow' }, { action: 'deny', title: 'Deny' });
   else if (p.choices) for (const c of p.choices.slice(0, 2)) actions.push({ action: 'choice:' + c.index, title: c.label.slice(0, 30) });
-  e.waitUntil(self.registration.showNotification(p.title || 'Command Center', {
+  e.waitUntil(self.registration.showNotification(p.title || 'CCC', {
     body: p.body || '', tag: p.tag, renotify: !!p.urgent, requireInteraction: !!p.urgent,
-    icon: '/icon-192.png', badge: '/icon-192.png', data: p, actions,
+    icon: '/icon-192.png', badge: '/badge-96.png', data: p, actions,
   }));
 });
 
@@ -27,6 +29,12 @@ self.addEventListener('notificationclick', (e) => {
     if (act === 'allow' || act === 'deny') {
       const r = await post('/api/approvals/' + encodeURIComponent(p.approvalId), { decision: act });
       if (r.ok) return;
+    } else if (act.startsWith('answer:')) {
+      const a = (p.answers || [])[Number(act.slice(7))];
+      if (a) {
+        const r = await post('/api/approvals/' + encodeURIComponent(p.approvalId), { decision: 'allow', answers: { [a.question]: a.label } });
+        if (r.ok) return;
+      }
     } else if (act.startsWith('choice:')) {
       const r = await post('/api/agents/' + encodeURIComponent(p.agentId) + '/choose', { dialogKey: p.dialogKey, index: Number(act.slice(7)) });
       if (r.ok) return;

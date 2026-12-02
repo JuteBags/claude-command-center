@@ -3,7 +3,7 @@
 import { useEffect, useRef, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 
-export function Sheet({ title, onClose, children, wide }: { title: string; onClose: () => void; children: ReactNode; wide?: boolean }) {
+export function Sheet({ title, onClose, children, wide, full }: { title: string; onClose: () => void; children: ReactNode; wide?: boolean; full?: boolean }) {
   const panel = useRef<HTMLDivElement>(null);
   const drag = useRef<{ y: number; dy: number } | null>(null);
   // Keep the latest onClose without re-running the focus effect: callers often pass an inline function,
@@ -34,7 +34,7 @@ export function Sheet({ title, onClose, children, wide }: { title: string; onClo
 
   return createPortal(
     <div className="scrim" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
-      <div ref={panel} className={`sheet ${wide ? 'wide' : ''}`} role="dialog" aria-modal="true" aria-label={title} tabIndex={-1}>
+      <div ref={panel} className={`sheet ${wide ? 'wide' : ''} ${full ? 'full' : ''}`} role="dialog" aria-modal="true" aria-label={title} tabIndex={-1}>
         <div className="sheet-grab" onTouchStart={start} onTouchMove={move} onTouchEnd={end}><span /></div>
         <div className="sheet-head" onTouchStart={start} onTouchMove={move} onTouchEnd={end}>
           <h2>{title}</h2>

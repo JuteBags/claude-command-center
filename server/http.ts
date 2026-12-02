@@ -14,6 +14,7 @@ import { hostInfo, type HostInfo } from './host.ts';
 import * as files from './files.ts';
 import { slashCommands } from './commands.ts';
 import { parseWav } from './voice.ts';
+import * as update from './update.ts';
 import type { Duplex } from 'node:stream';
 import { passkeyHandler } from './passkeys.ts';
 import { readAuth, writeAuth, matchTotp, useRecoveryCode, Guard, SESSION_COOKIE, sessionHash, newSessionId } from './auth.ts';
@@ -188,6 +189,19 @@ export function startServer(cfg: Config, secrets: Secrets, store: Store, mgr: Ag
       return json(res, 200, out);
     }
     if (m === 'GET' && p === '/api/audit') return json(res, 200, store.recentAudit(200));
+    if (p === '/api/update') {
+      if (m === 'GET') return json(res, 200, await update.checkUpdate().catch((e) => ({ canUpdate: false, reason: e.message, current: update.currentVersion(), latest: null, changes: [], running: false })));
+      if (m === 'POST') {
+        try { update.startUpdate(); } catch (e: any) { throw new HttpError(409, e.message); }
+        store.audit('owner', 'update', null);
+        return json(res, 202, { ok: true, note: 'updating; the app reconnects when the service restarts' });
+      }
+    }
+    if (m === 'GET' && p === '/api/update/log') return json(res, 200, { log: update.updateLog() });
+    if (p === '/api/notify-prefs') {
+      if (m === 'GET') return json(res, 200, mgr.notifyPrefs());
+      if (m === 'POST') return json(res, 200, mgr.setNotifyPrefs(await readBody(req, 4096)));
+    }
     if (m === 'GET' && p === '/api/fs') {
       const dir = path.resolve(url.searchParams.get('path') || cfg.workRoot);
       let entries: fs.Dirent[] = [];

@@ -15,8 +15,22 @@ export interface PushPayload {
   agentId?: string;
   dialogKey?: string;
   choices?: { index: number; label: string }[];
+  /** For Claude's question form with one short question: answer from the notification. */
+  answers?: { question: string; label: string }[];
   urgent?: boolean;
+  /** Which switch in the notification settings covers this one. */
+  kind?: NotifyKind;
 }
+
+/**
+ * Notification kinds the owner can switch off (Settings → Notifications), plus per-agent mute.
+ * - needs:    an agent needs you (permission, question, menu): the important one
+ * - done:     an agent finished and is idle
+ * - problems: errors, blocked or denied actions, an agent exiting
+ */
+export type NotifyKind = 'needs' | 'done' | 'problems';
+export interface NotifyPrefs { needs: boolean; done: boolean; problems: boolean }
+export const DEFAULT_NOTIFY: NotifyPrefs = { needs: true, done: true, problems: true };
 
 export class Pusher {
   private store: Store;

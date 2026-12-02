@@ -50,6 +50,13 @@ const APPROVALS: ApprovalView[] = [
   { id: 'p3', agentId: 'a6', agentName: 'notebook', tool: 'mcp__claude-in-chrome__javascript_tool', summary: '{"action":"javascript_exec","tabId":412,"text":"[...document.querySelectorAll(\'table tr\')].length"}',
     input: { action: 'javascript_exec', tabId: 412, text: "const rows = [...document.querySelectorAll('table.results tr')];\nreturn rows.map((r) => r.innerText).slice(0, 20);" },
     canAlways: true, alwaysLabel: 'javascript_tool', risk: [], quickAllow: false, createdAt: now - 4 * min },
+  { id: 'p4', agentId: 'a1', agentName: 'ludo-web', tool: 'AskUserQuestion', summary: 'Questions for you',
+    input: { questions: [
+      { header: 'Release', question: 'Which channel should 2.5 go to first?', multiSelect: false,
+        options: [{ label: 'Beta testers', description: 'About 40 people, feedback in a day' }, { label: 'Everyone', description: 'Ship to all players now' }] },
+      { header: 'Notes', question: 'What goes in the release notes?', multiSelect: true,
+        options: [{ label: 'Team chat' }, { label: 'Bot difficulty' }, { label: 'Bug fixes' }] },
+    ] }, canAlways: false, alwaysLabel: '', risk: [], quickAllow: false, createdAt: now - 1 * min },
 ];
 
 const t0 = now - 40 * min;
@@ -60,8 +67,9 @@ const CHAT_A1: ChatItem[] = [
   { kind: 'tool', id: 'c4', ts: iso(t0 + 50_000), name: 'Edit', summary: '/home/me/work/ludo/package.json', input: { file_path: '/home/me/work/ludo/package.json', old_string: '"version": "2.4.3"', new_string: '"version": "2.5.0"' }, result: 'ok' },
   { kind: 'tool', id: 'c5', ts: iso(t0 + 70_000), name: 'Edit', summary: '/home/me/work/ludo/CHANGELOG.md', input: { file_path: '/home/me/work/ludo/CHANGELOG.md', old_string: '# Changelog\n', new_string: '# Changelog\n\n## 2.5.0\n- Team chat in the lobby\n- Bots with three difficulty levels\n- Fix: a double six now grants exactly one bonus roll\n' }, result: 'ok' },
   { kind: 'tool', id: 'c6', ts: iso(t0 + 140_000), name: 'Bash', summary: 'npm test', input: { command: 'npm test' }, result: 'Test Files  38 passed (38)\n     Tests  412 passed (412)\n  Duration  21.4s' },
+  { kind: 'tool', id: 'c6a', ts: iso(t0 + 145_000), name: 'Write', summary: '/home/me/work/ludo/docs/release-2.5.html', input: { file_path: '/home/me/work/ludo/docs/release-2.5.html', content: '<h1>Ludo 2.5</h1><p>Team chat, smarter bots.</p>' }, result: 'ok' },
   { kind: 'tool', id: 'c6b', ts: iso(t0 + 150_000), name: 'Bash', summary: 'git commit -am "Release 2.5.0"', input: { command: 'git commit -am "Release 2.5.0"' }, result: '[release/2.5 9f2c1aa] Release 2.5.0\n 2 files changed, 7 insertions(+), 1 deletion(-)' },
-  { kind: 'assistant', id: 'c7', ts: iso(t0 + 160_000), text: '## Release 2.5.0 is ready\n\n- Version bumped to **2.5.0** in `package.json`\n- Changelog has three entries\n- All **412** tests pass\n\n![The new lobby with team chat](/home/me/work/ludo/docs/lobby.png)\n\n| Check | Result |\n|---|---|\n| Unit tests | 412 passed |\n| Build | 21.4 s |\n\nThe commit is ready. Pushing `release/2.5` needs your OK.' },
+  { kind: 'assistant', id: 'c7', ts: iso(t0 + 160_000), text: '## Release 2.5.0 is ready\n\n- Version bumped to **2.5.0** in `package.json`\n- Changelog has three entries\n- All **412** tests pass\n\n![The new lobby with team chat](/home/me/work/ludo/docs/lobby.png)\n\n| Check | Result |\n|---|---|\n| Unit tests | 412 passed |\n| Build | 21.4 s |\n\nRelease notes page: [release-2.5.html](docs/release-2.5.html) · Announcement draft: [on claude.ai](https://claude.ai/artifact/9f3e2a1b-demo)\n\nThe commit is ready. Pushing `release/2.5` needs your OK.' },
 ];
 const CHAT_A4: ChatItem[] = [
   { kind: 'user', id: 'e1', ts: iso(now - 30 * min), text: 'Two invoice tests fail about once a week. Find out why and fix them.' },
@@ -116,9 +124,9 @@ export const demoFileUrl = (p: string) => (/\.(png|jpe?g|gif|webp|svg)$/i.test(p
 function rel(root: string, p: string) { return p.startsWith(root) ? p.slice(root.length).replace(/^\/+/, '') : p.replace(/^\/+/, ''); }
 
 function demoFiles(method: string, path: string, body: any): unknown {
-  const fm = /^\/api\/agents\/([^/?]+)\/(files|file)(?:\?path=(.*))?$/.exec(path);
+  const fm = /^\/api\/(?:agents\/([^/?]+)|workspace)\/(files|fileop|file)(?:\?path=(.*))?$/.exec(path);
   if (!fm) return undefined;
-  const a = A(decodeURIComponent(fm[1]));
+  const a = fm[1] ? A(decodeURIComponent(fm[1])) : undefined;
   const root = a?.cwd ?? '/home/me/work';
   const p = rel(root, decodeURIComponent(fm[3] ?? body?.path ?? ''));
   if (fm[2] === 'files') {
@@ -127,12 +135,26 @@ function demoFiles(method: string, path: string, body: any): unknown {
     for (const k of Object.keys(VFS)) {
       if (!k.startsWith(pre)) continue;
       const [head, ...more] = k.slice(pre.length).split('/');
+      if (!head) continue;
       names.set(head, more.length > 0 || names.get(head) === true);
     }
     const entries = [...names].map(([name, dir]) => ({ name, dir, size: dir ? 0 : (VFS[pre + name] || 'x'.repeat(48_213)).length, mtime: now - 3_600_000 }))
       .sort((x, y) => Number(y.dir) - Number(x.dir) || x.name.localeCompare(y.name));
     const parent = p && p !== '.' ? (p.includes('/') ? p.replace(/\/[^/]+$/, '') : '.') : null;
     return { root, path: p || '.', parent, entries };
+  }
+  if (fm[2] === 'fileop') {
+    const q = rel(root, String(body.path ?? ''));
+    const exists = (x: string) => x in VFS || Object.keys(VFS).some((k) => k.startsWith(x + '/'));
+    if (body.op === 'mkdir') { if (exists(q)) throw Object.assign(new Error('already there'), { status: 409 }); VFS[q + '/'] = ''; return { path: q }; }
+    if (body.op === 'create') { if (exists(q)) throw Object.assign(new Error('already there'), { status: 409 }); VFS[q] = String(body.content ?? ''); return { path: q, hash: hashOf(VFS[q]) }; }
+    if (body.op === 'rename') {
+      const to = rel(root, String(body.to));
+      if (exists(to)) throw Object.assign(new Error('already there'), { status: 409 });
+      for (const k of Object.keys(VFS)) if (k === q || k.startsWith(q + '/')) { VFS[to + k.slice(q.length)] = VFS[k]; delete VFS[k]; }
+      return { path: to };
+    }
+    if (body.op === 'trash') { for (const k of Object.keys(VFS)) if (k === q || k.startsWith(q + '/')) delete VFS[k]; return { trashedTo: '~/.ccc/trash' }; }
   }
   if (method === 'GET') {
     if (/\.(png|jpe?g|gif|webp)$/i.test(p)) return { text: '', hash: 'img', type: 'image/png', size: 48_213 };

@@ -12,7 +12,7 @@ import type { Backend, SessionHandle } from './backend/types.ts';
 import { Screen, type Dialog } from './screen.ts';
 import { TranscriptReader, summarizeTool, type ChatItem, type Usage } from './transcript.ts';
 import type { Pusher, PushPayload } from './push.ts';
-import { plainText } from './push.ts';
+import { plainText, DEFAULT_NOTIFY, type NotifyPrefs } from './push.ts';
 import { riskTags, isDangerous, type RiskTag } from './risk.ts';
 import { VoiceRig, silence, RATE } from './voice.ts';
 
@@ -27,6 +27,25 @@ export interface VoiceTake {
   end(): void;
   cancel(): void;
   result: Promise<{ heard: string; submitted: boolean }>;
+}
+
+/** A short notification for a waiting approval. Claude's question form is shown as the question, with its
+ *  options as buttons when there is one single-choice question with at most two options. */
+function approvalNotice(name: string, agentId: string, a: { id: string; tool: string; summary: string; input: unknown }, risk: string[]): PushPayload {
+  const base = { kind: 'needs' as const, tag: `agent-${agentId}`, url: `/#/agent/${agentId}`, urgent: true, agentId };
+  if (a.tool === 'AskUserQuestion') {
+    const qs = ((a.input as { questions?: { question: string; options?: { label: string }[]; multiSelect?: boolean }[] })?.questions ?? []);
+    const q = qs[0];
+    const more = qs.length > 1 ? ` (+${qs.length - 1} more)` : '';
+    const opts = (q?.options ?? []).map((o) => o.label);
+    const quick = qs.length === 1 && q && !q.multiSelect && opts.length >= 1 && opts.length <= 2;
+    return { ...base, title: `${name} asks${more}`, body: `${q?.question ?? 'A question'}
+${opts.join(' · ')}`.slice(0, 200),
+      ...(quick ? { approvalId: a.id, answers: opts.map((label) => ({ question: q.question, label })) } : {}) };
+  }
+  const short = a.summary.replace(/s+/g, ' ').slice(0, 110);
+  return { ...base, approvalId: a.id, title: `${name}: allow ${a.tool}?`, body: (risk.length ? `⚠ ${risk.join(', ')}
+` : '') + short };
 }
 
 /** "1m 20s" / "45s". */
@@ -417,8 +436,8 @@ export class AgentManager extends EventEmitter {
     this.store.updateAgent(id, { want_open: 0, last_active: Date.now() });
     this.store.audit('system', 'exit', id, { code, expected });
     if (row && !expected) {
-      void this.notify(id, { title: `${row.name} exited`, body: `Claude stopped (code ${code ?? '?'}).`, tag: `agent-${id}`, url: `/#/agent/${id}` });
-      this.emit('toast', { level: 'warn', text: `${row.name} exited (code ${code ?? '?'})` });
+      void this.notify(id, { kind: 'problems', title: `${row.name} exited`, body: `Claude stopped (code ${code ?? '?'}).`, tag: `agent-${id}`, url: `/#/agent/${id}` });
+      if (!this.muted(id)) this.emit('toast', { level: 'warn', text: `${row.name} exited (code ${code ?? '?'})` });
     }
     this.emit('approvals');
     this.emit('agents');
@@ -453,9 +472,22 @@ export class AgentManager extends EventEmitter {
   }
   private isWatched(agentId: string) { for (const v of this.focused.values()) if (v === agentId) return true; return false; }
 
+  notifyPrefs(): NotifyPrefs { return this.store.setting('notify', DEFAULT_NOTIFY); }
+  setNotifyPrefs(p: Partial<NotifyPrefs>) {
+    const cur = this.notifyPrefs();
+    for (const k of ['needs', 'done', 'problems'] as const) if (typeof p[k] === 'boolean') cur[k] = p[k]!;
+    this.store.setSetting('notify', cur);
+    this.store.audit('owner', 'notify-prefs', null, cur);
+    return cur;
+  }
+
+  /** Muted agent = `notify` off: no notifications and no toasts from it. */
+  private muted(agentId: string) { return !this.store.agent(agentId)?.notify; }
+
   private async notify(agentId: string, p: PushPayload) {
     const row = this.store.agent(agentId);
     if (!row || !row.notify || this.isWatched(agentId)) return;
+    if (p.kind && this.notifyPrefs()[p.kind] === false) return;
     // Plain text, but keep line breaks (the idle summary is a few bullet lines).
     p = { ...p, title: plainText(p.title).slice(0, 120), body: p.body.split('\n').map((l) => plainText(l)).filter(Boolean).join('\n').slice(0, 400) };
     // Also to open pages: browsers without a push service (e.g. Chromium forks such as Comet) can still
@@ -784,8 +816,8 @@ export class AgentManager extends EventEmitter {
     for (const n of added) {
       if (n.kind !== 'notice' || n.level !== 'block' || !row) continue;
       if (Date.now() - (Date.parse(n.ts) || 0) > 60_000) continue;
-      this.emit('toast', { level: 'warn', text: plainText(`${row.name}: ${n.text}`).slice(0, 160) });
-      void this.notify(id, { title: `${row.name}: blocked`, body: n.text.slice(0, 180), tag: `agent-${id}`, url: `/#/agent/${id}` });
+      if (!this.muted(id)) this.emit('toast', { level: 'warn', text: plainText(`${row.name}: ${n.text}`).slice(0, 160) });
+      void this.notify(id, { kind: 'problems', title: `${row.name}: blocked`, body: n.text.slice(0, 180), tag: `agent-${id}`, url: `/#/agent/${id}` });
     }
   }
 
@@ -838,7 +870,7 @@ export class AgentManager extends EventEmitter {
         setTimeout(() => {
           if (this.live.get(id)?.dialog?.key !== keyNow) return;
           void this.notify(id, {
-            title: `${row.name} asks: ${dialog.title}`.slice(0, 120), body: dialog.options.map((o) => o.label).join(' · ').slice(0, 180),
+            kind: 'needs', title: `${row.name} asks: ${dialog.title}`.slice(0, 120), body: dialog.options.map((o) => o.label).join(' · ').slice(0, 180),
             tag: `agent-${id}`, url: `/#/agent/${id}`, urgent: true, agentId: id, dialogKey: keyNow,
             choices: dialog.multi ? undefined : dialog.options.slice(0, 2).map((o) => ({ index: o.index, label: o.label.slice(0, 24) })),
           });
@@ -882,20 +914,20 @@ export class AgentManager extends EventEmitter {
         if (l) l.turnStart = null;
         const text = (p.last_assistant_message as string | undefined)?.trim();
         if (text) this.store.updateAgent(id, { last_text: text.slice(0, 400), last_reply_at: Date.now() });
-        if (ev === 'StopFailure') void this.notify(id, { title: `${row.name}: error`, body: String(p.error ?? 'The turn failed').slice(0, 180), tag: `agent-${id}`, url: `/#/agent/${id}`, urgent: true });
-        else if (took > 10000) void this.notify(id, { title: `${row.name} is idle · done in ${fmtDuration(took)}`, body: summaryPoints(text ?? '') || 'Finished.', tag: `agent-${id}`, url: `/#/agent/${id}` });
+        if (ev === 'StopFailure') void this.notify(id, { kind: 'problems', title: `${row.name}: error`, body: String(p.error ?? 'The turn failed').slice(0, 180), tag: `agent-${id}`, url: `/#/agent/${id}`, urgent: true });
+        else if (took > 10000) void this.notify(id, { kind: 'done', title: `${row.name} is idle · done in ${fmtDuration(took)}`, body: summaryPoints(text ?? '') || 'Finished.', tag: `agent-${id}`, url: `/#/agent/${id}` });
         break;
       }
       case 'Notification':
         if (p.notification_type === 'idle_prompt' || p.notification_type === 'permission_prompt') break; // covered by Stop / PermissionRequest
-        if (/elicitation|needs_input/.test(p.notification_type ?? '')) void this.notify(id, { title: `${row.name} needs you`, body: String(p.message ?? '').slice(0, 180), tag: `agent-${id}`, url: `/#/agent/${id}`, urgent: true });
+        if (/elicitation|needs_input/.test(p.notification_type ?? '')) void this.notify(id, { kind: 'needs', title: `${row.name} needs you`, body: String(p.message ?? '').slice(0, 180), tag: `agent-${id}`, url: `/#/agent/${id}`, urgent: true });
         break;
       case 'PermissionRequest':
         return this.permission(row, p, signal);
       case 'PermissionDenied': {
         const text = `Denied: ${p.tool_name ?? 'tool'} ${summarizeTool(p.tool_name, p.tool_input)}`.slice(0, 200);
-        this.emit('toast', { level: 'warn', text: `${row.name}: ${text}` });
-        void this.notify(id, { title: `${row.name}: denied`, body: String(p.reason ?? text).slice(0, 180), tag: `agent-${id}`, url: `/#/agent/${id}` });
+        if (!this.muted(id)) this.emit('toast', { level: 'warn', text: `${row.name}: ${text}` });
+        void this.notify(id, { kind: 'problems', title: `${row.name}: denied`, body: String(p.reason ?? text).slice(0, 180), tag: `agent-${id}`, url: `/#/agent/${id}` });
         break;
       }
     }
@@ -936,7 +968,7 @@ export class AgentManager extends EventEmitter {
       if (l) { l.hookBusy = true; l.activity = `Waiting: ${a.tool} ${a.summary}`.slice(0, 200); }
       this.emit('approvals');
       this.emitAgent(row.id);
-      void this.notify(row.id, { title: `${row.name}: allow ${a.tool}?`, body: (risk.length ? `⚠ ${risk.join(', ')} · ` : '') + a.summary.slice(0, 180), tag: `agent-${row.id}`, url: `/#/agent/${row.id}`, approvalId: a.id, urgent: true });
+      void this.notify(row.id, approvalNotice(row.name, row.id, a, risk));
     });
   }
 

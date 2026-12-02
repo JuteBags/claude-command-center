@@ -113,6 +113,16 @@ export const api = {
     return data;
   },
   pushSubscribe: (subscription: PushSubscriptionJSON) => act(call('POST', '/api/push/subscribe', { subscription })),
+  /** Which kinds of notification to get (all devices): needs = an agent needs you, done = finished, problems = errors/blocks/exits. */
+  notifyPrefs: () => call<{ needs: boolean; done: boolean; problems: boolean }>('GET', '/api/notify-prefs'),
+  setNotifyPrefs: (p: Partial<{ needs: boolean; done: boolean; problems: boolean }>) => act(call<{ needs: boolean; done: boolean; problems: boolean }>('POST', '/api/notify-prefs', p)),
+  /** Mute an agent: no notifications or toasts from it (same as prefs({notify:false})). */
+  mute: (id: string, muted: boolean) => act(call('POST', `/api/agents/${enc(id)}/prefs`, { notify: !muted })),
+  /** What an update would bring (box installs): {canUpdate, reason?, current, latest, changes:[{sha,date,subject}], running}. */
+  checkUpdate: () => call<{ canUpdate: boolean; reason?: string; current: string | null; latest: string | null; changes: { sha: string; date: string; subject: string }[]; running: boolean }>('GET', '/api/update'),
+  /** Start the update (git pull + box-install). The service restarts; the app reconnects by itself. */
+  startUpdate: () => act(call<{ ok: boolean; note: string }>('POST', '/api/update', {})),
+  updateLog: () => call<{ log: string }>('GET', '/api/update/log'),
   pushTest: () => act(call('POST', '/api/push/test', {})),
 
   /** Answer an approval. Hidden at once; brought back if the server refuses. */
@@ -239,7 +249,8 @@ async function localNotify(p: any) {
   if (getState().demo || typeof Notification === 'undefined' || Notification.permission !== 'granted') return;
   if (document.visibilityState === 'visible' && document.hasFocus()) return;
   const actions: { action: string; title: string }[] = [];
-  if (p.approvalId) actions.push({ action: 'allow', title: 'Allow' }, { action: 'deny', title: 'Deny' });
+  if (p.approvalId && p.answers) p.answers.slice(0, 2).forEach((a: any, i: number) => actions.push({ action: 'answer:' + i, title: String(a.label).slice(0, 30) }));
+  else if (p.approvalId) actions.push({ action: 'allow', title: 'Allow' }, { action: 'deny', title: 'Deny' });
   else if (p.choices) for (const c of p.choices.slice(0, 2)) actions.push({ action: 'choice:' + c.index, title: String(c.label).slice(0, 30) });
   const opts: any = { body: p.body ?? '', tag: p.tag, renotify: !!p.urgent, requireInteraction: !!p.urgent, icon: '/icon-192.png', data: p, actions };
   try {
