@@ -7,6 +7,8 @@ export const SPEECH_RMS = 0.02;
 export const MIN_SPEECH_MS = 300;
 /** The bar starts its "stopping in N…" hint this long before the stop. */
 export const HINT_MS = 5000;
+/** …but only once it has really been quiet this long: with a short limit the hint would show mid-sentence. */
+export const HINT_QUIET_MS = 1000;
 /** Choices in Settings, in seconds; 0 is off. */
 export const SILENCE_CHOICES = [0, 5, 10, 15, 20, 30, 45, 60] as const;
 export const DEFAULT_SILENCE_S = 30;
@@ -46,6 +48,11 @@ export class SilenceWatch {
       if (this.voicedMs >= MIN_SPEECH_MS) this.armed = true;
     }
     return this.left(now);
+  }
+  /** ms left for the "stopping in N…" hint: only near the end and after real quiet, else null. */
+  hint(now: number): number | null {
+    const left = this.left(now);
+    return left !== null && left <= HINT_MS && now - this.lastVoice >= HINT_QUIET_MS ? left : null;
   }
   /** ms left at `now`, without a new reading. */
   left(now: number): number | null {

@@ -60,7 +60,7 @@ function watchSilence(an: AnalyserNode, opts: VoiceOpts) {
     if (left === 0 && !fired) { fired = true; clearInterval(timer); opts.onSilence?.(); }
   }, 100) : undefined;
   return {
-    left: () => (fired ? null : w.left(performance.now())),
+    hint: () => (fired ? null : w.hint(performance.now())),
     stop: () => { if (timer) clearInterval(timer); },
   };
 }
@@ -72,7 +72,7 @@ export interface Recorder {
   cancel(): void;
   /** 0..1 input level, for a meter. */
   level(): number;
-  /** ms until the silence auto-stop, or null while it is not counting. */
+  /** ms until the silence auto-stop, once it is close and it has really been quiet (for the hint); else null. */
   silenceLeft(): number | null;
   startedAt: number;
 }
@@ -109,7 +109,7 @@ export async function startRecording(opts: VoiceOpts = {}): Promise<Recorder> {
     mr.start(250);
     return {
       startedAt: Date.now(),
-      silenceLeft: () => (released ? null : silence.left()),
+      silenceLeft: () => (released ? null : silence.hint()),
       level() {
         an.getByteTimeDomainData(buf);
         return Math.min(1, rmsOfBytes(buf) * 3);
@@ -167,7 +167,7 @@ export interface LiveVoice {
   cancel(): void;
   /** 0..1 input level, for a meter. */
   level(): number;
-  /** ms until the silence auto-stop, or null while it is not counting. */
+  /** ms until the silence auto-stop, once it is close and it has really been quiet (for the hint); else null. */
   silenceLeft(): number | null;
   startedAt: number;
 }
@@ -248,7 +248,7 @@ export async function startLiveVoice(agentId: string, onState: (s: LiveVoiceStat
   return {
     startedAt: Date.now(),
     level: () => lvl,
-    silenceLeft: () => (done ? null : silence.left()),
+    silenceLeft: () => (done ? null : silence.hint()),
     stop() { if (done) return; done = true; flush(); release(); wsSend({ type: 'voice.end', rid }); },
     cancel() { if (done) return; done = true; release(); wsSend({ type: 'voice.cancel', rid }); off(); },
   };

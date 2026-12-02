@@ -46,3 +46,13 @@ test('rmsOfBytes: silence is 0, full-scale square wave is 1', () => {
   const sq = Uint8Array.from({ length: 64 }, (_, i) => (i % 2 ? 0 : 256 - 1e-9));
   assert.ok(Math.abs(rmsOfBytes(sq) - 1) < 0.01);
 });
+
+test('the hint never shows while still talking, even with a 5 s limit', () => {
+  const w = new SilenceWatch(5000), t = { now: 1000 };
+  for (let i = 0; i < 40; i++) { t.now += 100; w.feed(i % 7 === 6 ? QUIET : LOUD, t.now); assert.equal(w.hint(t.now), null); }
+  run(w, t, 900, QUIET);
+  assert.equal(w.hint(t.now), null); // under 1 s of quiet
+  run(w, t, 200, QUIET);
+  const h = w.hint(t.now)!;
+  assert.ok(h > 3500 && h <= 4000, `hint ${h}`);
+});
