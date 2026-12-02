@@ -244,7 +244,7 @@ fi
 
 # ---------------------------------------------------------------- 8. funnel
 if [ "$PUBLIC" = 0 ]; then say "8/8 Funnel: skipped"
-elif [ ! -f "$CCC_HOME/auth.json" ] && [ "$DRY" = 0 ]; then say "8/8 Funnel: NOT turned on until sign-in is set up (ccc totp)"
+elif [ ! -f "$CCC_HOME/auth.json" ]; then say "8/8 Funnel: NOT turned on until sign-in is set up (ccc totp)$([ "$DRY" = 1 ] && echo '; a real run would stop here')"
 elif [ -z "${DNS:-}" ]; then say "8/8 Funnel: waiting for the Tailscale login"
 else
   say "8/8 Funnel: https://$DNS → 127.0.0.1:$PUBLIC_PORT"
