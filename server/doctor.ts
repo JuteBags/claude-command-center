@@ -68,7 +68,7 @@ export async function doctor(opts: { ci?: boolean } = {}): Promise<Check[]> {
 
   // ---- daemon ----
   const reach = await fetch(`http://127.0.0.1:${cfg.port}/api/state`).then((r) => r.status).catch(() => 0);
-  add(`daemon answers on 127.0.0.1:${cfg.port}`, reach === 401 || reach === 200, reach ? `HTTP ${reach}` : 'no answer', 'systemctl --user restart ccc (or `ccc serve`)');
+  add(`daemon answers on 127.0.0.1:${cfg.port}`, reach === 401 || reach === 200, reach === 401 ? 'yes (asks for the token, as it should)' : reach ? `HTTP ${reach}` : 'no answer', 'systemctl --user restart ccc (or `ccc serve`)');
 
   // ---- public access ----
   if (!opts.ci && cfg.publicPort) {
@@ -85,7 +85,7 @@ export async function doctor(opts: { ci?: boolean } = {}): Promise<Check[]> {
     const authOk = fs.existsSync(path.join(CCC_HOME, 'auth.json'));
     add('sign-in codes set up', authOk, authOk ? 'auth.json present' : 'none', 'ccc totp');
     const pub = await fetch(`http://127.0.0.1:${cfg.publicPort}/`, { headers: {} }).then((r) => r.status).catch(() => 0);
-    add(`public listener on 127.0.0.1:${cfg.publicPort}`, pub > 0, pub ? `HTTP ${pub}` : 'not listening (needs sign-in set up + publicHosts, then restart)');
+    add(`public listener on 127.0.0.1:${cfg.publicPort}`, pub > 0, pub === 421 ? 'yes (answers only to the Tailscale name, as it should)' : pub ? `HTTP ${pub}` : 'not listening (needs sign-in set up + publicHosts, then restart)');
   }
   return out;
 }

@@ -107,8 +107,11 @@ async function deploy(name: string | undefined, runIt: boolean) {
   const args = ['-t', ...(h.ssh_key ? ['-i', h.ssh_key] : []), target, remote];
   const shown = ['ssh', ...args.map((a) => (/[\s;|&<>~]/.test(a) ? `"${a}"` : a))].join(' ');
   if (!runIt) {
-    console.log('Run this from your laptop (PowerShell, cmd or bash); it installs or updates CCC on the box:\n');
+    console.log('Run this on your LAPTOP (PowerShell, cmd or bash), not inside an SSH session on the box.');
+    console.log('It logs in to the box, then installs or updates CCC there:\n');
     console.log(`  ${shown}\n`);
+    console.log('Already logged in to the box? Run this there instead:\n');
+    console.log(`  ${remote}\n`);
     console.log('Or: ccc deploy' + (name ? ` ${name}` : '') + ' --run');
     return;
   }
