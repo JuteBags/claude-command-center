@@ -5,6 +5,7 @@
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
+import { TMUX_SOCKET } from './backend/tmux.ts';
 
 const sh = (cmd: string, args: string[], timeout = 5000) => new Promise<string | null>((resolve) => {
   execFile(cmd, args, { timeout, encoding: 'utf8', maxBuffer: 8 * 1024 * 1024 }, (e, out) => resolve(e ? null : out));
@@ -29,9 +30,9 @@ export async function processes(): Promise<Proc[]> {
   return rows;
 }
 
-/** tmux pane pid of each agent (`ccc-<id>` sessions on the -L ccc server). */
+/** tmux pane pid of each agent (`ccc-<id>` sessions on CCC's tmux server, -L ccc unless CCC_TMUX_SOCKET says otherwise). */
 async function panePids(): Promise<Map<string, number>> {
-  const out = await sh('tmux', ['-L', 'ccc', 'list-panes', '-a', '-F', '#{session_name} #{pane_pid}']);
+  const out = await sh('tmux', [...TMUX_SOCKET, 'list-panes', '-a', '-F', '#{session_name} #{pane_pid}']);
   const map = new Map<string, number>();
   for (const l of (out ?? '').split('\n')) {
     const m = /^ccc-([a-f0-9]+) (\d+)$/.exec(l.trim());
