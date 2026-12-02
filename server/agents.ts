@@ -16,6 +16,7 @@ import { plainText, DEFAULT_NOTIFY, type NotifyPrefs } from './push.ts';
 import { riskTags, isDangerous, type RiskTag } from './risk.ts';
 import { VoiceRig, silence, RATE } from './voice.ts';
 import { fetchLimits } from './limits.ts';
+import { agentCommands } from './commands.ts';
 
 const MAX_VOICE_SECONDS = 180;
 export type VoiceState =
@@ -339,6 +340,8 @@ export class AgentManager extends EventEmitter {
     if (this.live.has(row.id)) return this.view(row);
     if (overrides.mode && !this.cfg.allowedModes.includes(overrides.mode)) throw new HttpError(403, `mode ${overrides.mode} is turned off on this host`);
     if (!overrides.mode && !this.cfg.allowedModes.includes(row.mode)) throw new HttpError(403, `this agent's mode (${row.mode}) is turned off on this host; wake it with another mode`);
+    // Warm the / menu for this folder (Claude Code's own command list, cached), so the first "/" is instant.
+    void agentCommands(this.cfg.claudeBin, row.cwd, { wait: false }).catch(() => {});
     if (overrides.mode && PERMISSION_MODES.includes(overrides.mode)) { row.mode = overrides.mode; this.store.updateAgent(row.id, { mode: row.mode }); }
     if (!fs.existsSync(row.cwd)) throw new HttpError(400, `folder is gone: ${row.cwd}`);
     this.store.updateAgent(row.id, { want_open: 1, archived: 0, last_active: Date.now() });

@@ -536,7 +536,7 @@ function Changes({ files, cwd, loading }: { files: ReturnType<typeof changes>; c
 
 // ---------- composer ----------
 
-interface Cmd { name: string; description: string; source: 'built-in' | 'user' | 'project' | 'skill' }
+interface Cmd { name: string; description: string; source: 'built-in' | 'user' | 'project' | 'skill' | 'plugin'; hint?: string }
 /** Used when the daemon can't list commands (older daemon, demo): Claude Code's common built-ins. */
 const BUILTINS: Cmd[] = [
   ['compact', 'Summarise the conversation to free up context'], ['clear', 'Start a fresh conversation'], ['model', 'Switch the model'],
@@ -622,7 +622,7 @@ function Composer({ agent, desktop, onQueued, dropPending }: { agent: A; desktop
   const others = useStore((st) => st.agents.filter((x) => x.id !== agent.id));
   type Opt = { key: string; name: string; desc: string; src?: string; apply: () => string; avatar?: A };
   const options: Opt[] = dismissed ? []
-    : typingCmd ? matchCommands(cmds, text.slice(1)).map((c) => ({ key: `${c.source}:${c.name}`, name: `/${c.name}`, desc: c.description, src: c.source !== 'built-in' ? c.source : undefined, apply: () => `/${c.name} ` }))
+    : typingCmd ? matchCommands(cmds, text.slice(1)).map((c) => ({ key: `${c.source}:${c.name}`, name: `/${c.name}`, desc: c.hint ? `${c.hint} · ${c.description}` : c.description, src: c.source !== 'built-in' ? c.source : undefined, apply: () => `/${c.name} ` }))
     : atMatch ? others.filter((x) => x.name.toLowerCase().startsWith(atMatch[2].toLowerCase())).slice(0, 8)
         .map((x) => ({ key: x.id, name: `@${x.name}`, desc: statusLine(x, []), avatar: x, apply: () => `${text.slice(0, text.length - atMatch[2].length - 1)}@${x.name} ` }))
     : [];

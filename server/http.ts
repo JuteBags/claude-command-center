@@ -12,7 +12,7 @@ import type { Pusher } from './push.ts';
 import { AgentManager, HttpError, type VoiceTake } from './agents.ts';
 import { hostInfo, type HostInfo } from './host.ts';
 import * as files from './files.ts';
-import { slashCommands } from './commands.ts';
+import { agentCommands } from './commands.ts';
 import { parseWav } from './voice.ts';
 import * as update from './update.ts';
 import * as monitor from './monitor.ts';
@@ -273,7 +273,7 @@ export function startServer(cfg: Config, secrets: Secrets, store: Store, mgr: Ag
     if (m === 'GET' && r) {
       const agent = mgr.views().find((v) => v.id === decodeURIComponent(r![1]) || v.name === decodeURIComponent(r![1]));
       if (!agent) throw new HttpError(404, 'no such agent');
-      return json(res, 200, slashCommands(agent.cwd));
+      return json(res, 200, await agentCommands(cfg.claudeBin, agent.cwd));
     }
     // Files: an agent's folder (/api/agents/:id/…) or the whole work folder (/api/workspace/…).
     r = /^\/api\/(?:agents\/([^/]+)|(workspace))\/(files|file|fileop)$/.exec(p);

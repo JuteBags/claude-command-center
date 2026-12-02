@@ -140,7 +140,7 @@ export const api = {
   rules: (agent?: string) => call<Record<string, { allow: string[]; ask: string[]; deny: string[] } | null>>('GET', `/api/rules${agent ? `?agent=${enc(agent)}` : ''}`),
   audit: () => call<AuditRow[]>('GET', '/api/audit'),
   /** Slash commands this agent understands: built-ins + the user's and project's commands and skills. */
-  commands: (id: string) => call<{ name: string; description: string; source: 'built-in' | 'user' | 'project' | 'skill' }[]>('GET', `/api/agents/${enc(id)}/commands`),
+  commands: (id: string) => call<{ name: string; description: string; source: 'built-in' | 'user' | 'project' | 'skill' | 'plugin'; hint?: string }[]>('GET', `/api/agents/${enc(id)}/commands`),
   /**
    * Send a voice note (a 16 kHz mono WAV from voice.ts) to Claude's own dictation. Resolves when Claude has
    * transcribed it: `heard` is the text ('' = nothing understood), `submitted` whether it went in as a message.
