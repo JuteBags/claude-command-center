@@ -1,0 +1,122 @@
+// Configuration and secrets. Nothing host-specific lives in the repo:
+// the real config is $CCC_HOME/config.json (default ~/.config/ccc), created on first run.
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { execFileSync } from 'node:child_process';
+
+export const CCC_HOME = process.env.CCC_HOME ?? path.join(os.homedir(), '.config', 'ccc');
+
+export type PermissionMode = 'manual' | 'acceptEdits' | 'plan' | 'auto' | 'bypassPermissions';
+export const PERMISSION_MODES: PermissionMode[] = ['manual', 'acceptEdits', 'plan', 'auto', 'bypassPermissions'];
+
+export interface HealthCheck { name: string; url: string }
+
+export interface Config {
+  /** Host name shown in the UI. */
+  hostLabel: string;
+  /** Interface to bind. Keep 127.0.0.1 (use an SSH tunnel or Tailscale serve). */
+  bind: string;
+  port: number;
+  /** 'tmux' keeps sessions alive across daemon restarts (Linux/macOS). 'pty' works everywhere. */
+  backend: 'pty' | 'tmux';
+  /** The claude executable. */
+  claudeBin: string;
+  /** Default folder for new agents and the root of the folder picker. */
+  workRoot: string;
+  defaultMode: PermissionMode;
+  /** Modes offered on this host. Drop 'bypassPermissions' on a production box. */
+  allowedModes: PermissionMode[];
+  /** How long a phone approval may take before the terminal prompt is left to answer it. */
+  approvalTimeoutSec: number;
+  /** Extra Host header values allowed (e.g. a Tailscale name "box.tailnet.ts.net"). */
+  allowedHosts: string[];
+  disks: string[];
+  gpu: boolean | 'auto';
+  health: HealthCheck[];
+  terminal: { cols: number; rows: number };
+}
+
+export interface Secrets {
+  /** Owner token for the web UI and CLI. */
+  token: string;
+  /** Token Claude Code's HTTP hooks send back to us. */
+  hookToken: string;
+  vapidPublicKey: string;
+  vapidPrivateKey: string;
+}
+
+function hasTmux(): boolean {
+  if (process.platform === 'win32') return false;
+  try { execFileSync('tmux', ['-V'], { stdio: 'ignore' }); return true; } catch { return false; }
+}
+
+export function defaultConfig(): Config {
+  return {
+    hostLabel: os.hostname(),
+    bind: '127.0.0.1',
+    port: 7700,
+    backend: hasTmux() ? 'tmux' : 'pty',
+    claudeBin: process.platform === 'win32' ? 'claude.exe' : 'claude',
+    workRoot: os.homedir(),
+    defaultMode: 'manual',
+    allowedModes: [...PERMISSION_MODES],
+    approvalTimeoutSec: 600,
+    allowedHosts: [],
+    disks: [process.platform === 'win32' ? path.parse(os.homedir()).root : '/'],
+    gpu: 'auto',
+    health: [],
+    terminal: { cols: 120, rows: 40 },
+  };
+}
+
+function writePrivate(file: string, data: string) {
+  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+  fs.writeFileSync(file, data, { mode: 0o600 });
+}
+
+export function loadConfig(): Config {
+  const file = path.join(CCC_HOME, 'config.json');
+  const base = defaultConfig();
+  let user: Partial<Config> = {};
+  if (fs.existsSync(file)) {
+    user = JSON.parse(fs.readFileSync(file, 'utf8'));
+  } else {
+    writePrivate(file, JSON.stringify(base, null, 2) + '\n');
+  }
+  const cfg: Config = { ...base, ...user, terminal: { ...base.terminal, ...(user.terminal ?? {}) } };
+  if (process.env.CCC_BIND) cfg.bind = process.env.CCC_BIND;
+  if (process.env.CCC_PORT) cfg.port = Number(process.env.CCC_PORT);
+  if (process.env.CCC_BACKEND === 'pty' || process.env.CCC_BACKEND === 'tmux') cfg.backend = process.env.CCC_BACKEND;
+  if (process.env.CCC_WORK_ROOT) cfg.workRoot = process.env.CCC_WORK_ROOT;
+  cfg.allowedModes = (cfg.allowedModes ?? PERMISSION_MODES).filter((m) => PERMISSION_MODES.includes(m));
+  if (!cfg.allowedModes.length) cfg.allowedModes = ['manual'];
+  if (!cfg.allowedModes.includes(cfg.defaultMode)) cfg.defaultMode = cfg.allowedModes[0];
+  return cfg;
+}
+
+export async function loadSecrets(): Promise<Secrets> {
+  const file = path.join(CCC_HOME, 'secrets.json');
+  if (fs.existsSync(file)) return JSON.parse(fs.readFileSync(file, 'utf8'));
+  const webpush = await import('web-push');
+  const vapid = webpush.generateVAPIDKeys();
+  const s: Secrets = {
+    token: crypto.randomBytes(24).toString('base64url'),
+    hookToken: crypto.randomBytes(24).toString('base64url'),
+    vapidPublicKey: vapid.publicKey,
+    vapidPrivateKey: vapid.privateKey,
+  };
+  writePrivate(file, JSON.stringify(s, null, 2) + '\n');
+  return s;
+}
+
+export function readSecretsSync(): Secrets | null {
+  const file = path.join(CCC_HOME, 'secrets.json');
+  return fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : null;
+}
+
+/** Where Claude Code keeps its data (transcripts live under projects/). */
+export function claudeConfigDir(): string {
+  return process.env.CLAUDE_CONFIG_DIR ?? path.join(os.homedir(), '.claude');
+}

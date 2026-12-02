@@ -1,0 +1,43 @@
+{
+  "name": "claude-command-center",
+  "version": "0.1.0",
+  "description": "Run many real, interactive Claude Code sessions on a box and drive them from your phone: board, chat, live terminal, approvals, push.",
+  "license": "MIT",
+  "type": "module",
+  "bin": {
+    "ccc": "bin/ccc.mjs"
+  },
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "start": "node bin/ccc.mjs serve",
+    "dev": "node bin/ccc.mjs serve --dev",
+    "dev:web": "vite --config web/vite.config.ts",
+    "build": "vite build --config web/vite.config.ts",
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p web/tsconfig.json --noEmit",
+    "test": "node --test server/test/*.test.ts",
+    "ccc": "node bin/ccc.mjs"
+  },
+  "dependencies": {
+    "@lydell/node-pty": "^1.2.0-beta.18",
+    "@xterm/addon-serialize": "^0.14.0",
+    "@xterm/headless": "^6.0.0",
+    "web-push": "^4.0.0",
+    "ws": "^8.23.1"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "@types/web-push": "^3.6.4",
+    "@types/ws": "^8.18.2",
+    "@vitejs/plugin-react": "^6.3.1",
+    "@xterm/addon-fit": "^0.11.0",
+    "@xterm/xterm": "^6.0.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.1"
+  }
+}

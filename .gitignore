@@ -1,0 +1,31 @@
+# dependencies / build
+node_modules/
+web/dist/
+*.tsbuildinfo
+
+# local, private: never commit (hosts, users, keys, tokens)
+deploy.json
+deploy.toml
+*.local.json
+.env
+.env.*
+ssh
+ssh/
+ssh.*
+*.ssh
+*.pem
+*.key
+id_*
+known_hosts
+.ccc/
+*.db
+*.db-*
+secrets.json
+logs/
+*.log
+
+# editor / OS
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

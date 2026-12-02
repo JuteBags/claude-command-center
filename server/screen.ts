@@ -1,0 +1,136 @@
+// A headless terminal per agent. It is NOT used to read Claude's answers (those come from the transcript);
+// it is used to (1) replay the live terminal to a browser that attaches late, and (2) spot the
+// interactive menus Claude draws (trust folder, permission prompt, exit with background tasks, …)
+// so the phone can show them as buttons.
+import xh from '@xterm/headless';
+import serializeMod from '@xterm/addon-serialize';
+
+const { Terminal } = xh as unknown as typeof import('@xterm/headless');
+const { SerializeAddon } = serializeMod as unknown as typeof import('@xterm/addon-serialize');
+
+export interface DialogOption { index: number; label: string; checkbox: boolean; checked: boolean }
+export interface Dialog {
+  /** Stable-ish key so the UI can tell one dialog from the next. */
+  key: string;
+  title: string;
+  body: string[];
+  options: DialogOption[];
+  cursor: number;
+  multi: boolean;
+  footer: string;
+}
+
+const FOOTER_RE = /(Enter to (confirm|select|continue)|Esc to (cancel|reject|go back|exit)|Space to select|to navigate|Tab to amend|Esc to close)/i;
+const CURSOR_RE = /^(\s*)([❯›>])\s+(.*)$/;
+const CHECK_RE = /^\[([ ✔✓x×])\]\s+(.*)$/;
+const RULE_RE = /^[\s─━═╌—-]{20,}$/;
+/** A horizontal rule, possibly with a label in it ("──── boxy ─"). */
+function isRuleish(l: string): boolean {
+  const t = l.trim();
+  if (t.length < 20) return false;
+  const box = (t.match(/[─━═╌▔▁]/g) ?? []).length;
+  return box / t.length >= 0.6;
+}
+
+export class Screen {
+  term: InstanceType<typeof Terminal>;
+  private ser: InstanceType<typeof SerializeAddon>;
+  constructor(cols: number, rows: number) {
+    this.term = new Terminal({ cols, rows, scrollback: 3000, allowProposedApi: true });
+    this.ser = new SerializeAddon();
+    this.term.loadAddon(this.ser as never);
+  }
+  write(data: string): Promise<void> {
+    return new Promise((r) => this.term.write(data, r));
+  }
+  resize(cols: number, rows: number) { this.term.resize(cols, rows); }
+  /** ANSI snapshot to replay into a browser terminal. */
+  snapshot(): string { return this.ser.serialize({ scrollback: 1000 }); }
+  get cols() { return this.term.cols; }
+  get rows() { return this.term.rows; }
+
+  /** The visible viewport as plain lines. */
+  lines(): string[] {
+    const b = this.term.buffer.active;
+    const out: string[] = [];
+    for (let i = b.viewportY; i < b.viewportY + this.term.rows; i++) out.push(b.getLine(i)?.translateToString(true) ?? '');
+    return out;
+  }
+
+  /** True while Claude shows its "esc to interrupt" working indicator. */
+  busy(lines = this.lines()): boolean {
+    return lines.some((l) => /esc to interrupt/i.test(l));
+  }
+
+  /** The prompt box is drawn and no menu is open: Claude is ready for input. */
+  ready(lines = this.lines()): boolean {
+    if (this.dialog(lines)) return false;
+    const rules = lines.filter((l) => isRuleish(l)).length;
+    return rules >= 2 && lines.some((l) => /^\s*❯/.test(l));
+  }
+
+  /** The status lines under the prompt box (mode, background tasks, cost…). */
+  footer(lines = this.lines()): string[] {
+    let last = -1;
+    lines.forEach((l, i) => { if (isRuleish(l)) last = i; });
+    if (last < 0) return [];
+    return lines.slice(last + 1).map((l) => l.trim()).filter(Boolean).slice(0, 4);
+  }
+
+  dialog(lines = this.lines()): Dialog | null {
+    // The menu footer must be the last real line on screen: only blank lines or rule lines
+    // (which may carry the session name) may follow it. Text that merely mentions "Enter to confirm"
+    // higher up (an agent working on this repo, a log) is not a menu.
+    let footerIdx = -1;
+    for (let i = lines.length - 1; i >= 0; i--) {
+      const l = lines[i];
+      if (!l.trim() || isRuleish(l)) continue;
+      if (FOOTER_RE.test(l) && l.trim().length < 120) footerIdx = i;
+      break;
+    }
+    if (footerIdx < 0) return null;
+    // The selected option carries the ❯ cursor.
+    let cursorIdx = -1;
+    for (let i = footerIdx - 1; i >= Math.max(0, footerIdx - 25); i--) if (CURSOR_RE.test(lines[i])) { cursorIdx = i; break; }
+    if (cursorIdx < 0) return null;
+    // The option block: the run of non-empty lines around the cursor, ending before the footer.
+    let start = cursorIdx;
+    while (start - 1 >= 0 && lines[start - 1].trim() !== '' && !isRuleish(lines[start - 1]) && !/\?\s*$/.test(lines[start - 1])) start--;
+    let end = cursorIdx;
+    while (end + 1 < footerIdx && lines[end + 1].trim() !== '' && !isRuleish(lines[end + 1])) end++;
+    const block = lines.slice(start, end + 1);
+    const optIndent = (l: string) => {
+      const m = CURSOR_RE.exec(l);
+      return m ? m[1].length + 2 : l.length - l.trimStart().length;
+    };
+    const baseIndent = optIndent(lines[cursorIdx]);
+    const options: DialogOption[] = [];
+    let cursor = 0;
+    for (const raw of block) {
+      const m = CURSOR_RE.exec(raw);
+      let text = (m ? m[3] : raw).trim();
+      const indent = optIndent(raw);
+      // A line indented deeper than the options and not numbered is a wrapped description: fold it in.
+      if (!m && indent > baseIndent + 1 && options.length && !/^\d+\.\s/.test(text) && !CHECK_RE.test(text) && !/^(Enable|Confirm|Done|Submit)\b/i.test(text)) {
+        options[options.length - 1].label += ' ' + text;
+        continue;
+      }
+      text = text.replace(/^\d+\.\s+/, '');
+      const c = CHECK_RE.exec(text);
+      if (m) cursor = options.length;
+      options.push({ index: options.length, label: c ? c[2] : text, checkbox: !!c, checked: !!c && c[1] !== ' ', });
+    }
+    if (options.length < 1) return null;
+    // Title/body: the text above the block, up to the previous rule.
+    const above: string[] = [];
+    for (let i = start - 1; i >= 0 && above.length < 14; i--) {
+      if (isRuleish(lines[i])) break;
+      above.unshift(lines[i].replace(/^[\s│]+|[\s│]+$/g, ''));
+    }
+    const body = above.join('\n').replace(/\n{2,}/g, '\n\n').trim().split('\n');
+    const title = [...body].reverse().find((l) => l.trim().endsWith('?')) ?? body.find((l) => l.trim()) ?? 'Claude is asking';
+    const multi = options.some((o) => o.checkbox);
+    const key = `${title}|${options.map((o) => o.label).join('|')}`.slice(0, 400);
+    return { key, title: title.trim(), body, options, cursor, multi, footer: lines[footerIdx].trim() };
+  }
+}

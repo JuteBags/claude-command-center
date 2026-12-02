@@ -1,0 +1,12 @@
+● I updated the README. The dialog footer says "Enter to confirm · Esc to cancel" and the
+  cursor line looks like:
+  ❯ 1. Yes
+    2. No
+  Enter to confirm · Esc to cancel
+  That's all.
+
+──────────────────────────────────────────────────────────────────────────────────────────────────── boxy ─
+❯ 
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  demo  Opus 5.5  ctx 9%
+  ⏸ manual mode on

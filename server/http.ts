@@ -1,0 +1,248 @@
+// HTTP + WebSocket API. Binds to loopback by default; every API call needs the owner token (cookie or Bearer),
+// the Host header must be one we know (blocks DNS rebinding), and WebSocket/POST origins must match.
+import http from 'node:http';
+import fs from 'node:fs';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { WebSocketServer, type WebSocket } from 'ws';
+import type { Config, Secrets } from './config.ts';
+import { PERMISSION_MODES } from './config.ts';
+import type { Store } from './db.ts';
+import type { Pusher } from './push.ts';
+import { AgentManager, HttpError } from './agents.ts';
+import { hostInfo, type HostInfo } from './host.ts';
+
+const WEB_DIST = path.resolve(import.meta.dirname, '..', 'web', 'dist');
+const MIME: Record<string, string> = {
+  '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml',
+  '.png': 'image/png', '.json': 'application/json', '.webmanifest': 'application/manifest+json', '.ico': 'image/x-icon', '.woff2': 'font/woff2',
+};
+
+function eq(a: string | undefined, b: string): boolean {
+  if (!a) return false;
+  const x = Buffer.from(a), y = Buffer.from(b);
+  return x.length === y.length && crypto.timingSafeEqual(x, y);
+}
+
+function cookie(req: http.IncomingMessage, name: string): string | undefined {
+  const c = req.headers.cookie ?? '';
+  const m = new RegExp(`(?:^|;\\s*)${name}=([^;]+)`).exec(c);
+  return m ? decodeURIComponent(m[1]) : undefined;
+}
+
+function json(res: http.ServerResponse, status: number, body: unknown) {
+  res.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store' });
+  res.end(JSON.stringify(body));
+}
+
+async function readBody(req: http.IncomingMessage, limit = 1_000_000): Promise<any> {
+  let size = 0;
+  const chunks: Buffer[] = [];
+  for await (const c of req) {
+    size += (c as Buffer).length;
+    if (size > limit) throw new HttpError(413, 'body too large');
+    chunks.push(c as Buffer);
+  }
+  const s = Buffer.concat(chunks).toString('utf8');
+  if (!s) return {};
+  try { return JSON.parse(s); } catch { throw new HttpError(400, 'invalid JSON'); }
+}
+
+export function startServer(cfg: Config, secrets: Secrets, store: Store, mgr: AgentManager, pusher: Pusher) {
+  const allowedHosts = new Set(['localhost', '127.0.0.1', '[::1]', ...cfg.allowedHosts.map((h) => h.toLowerCase())]);
+  const hostOk = (req: http.IncomingMessage) => {
+    const h = (req.headers.host ?? '').toLowerCase().replace(/:\d+$/, '');
+    return allowedHosts.has(h);
+  };
+  const authed = (req: http.IncomingMessage) => {
+    const bearer = /^Bearer (.+)$/.exec(req.headers.authorization ?? '')?.[1];
+    return eq(bearer, secrets.token) || eq(cookie(req, 'ccc'), secrets.token);
+  };
+  const originOk = (req: http.IncomingMessage) => {
+    const o = req.headers.origin;
+    if (!o) return true; // CLI / curl
+    try { return new URL(o).host.toLowerCase() === (req.headers.host ?? '').toLowerCase(); } catch { return false; }
+  };
+
+  let host: HostInfo | null = null;
+
+  async function api(req: http.IncomingMessage, res: http.ServerResponse, url: URL) {
+    const p = url.pathname;
+    const m = req.method ?? 'GET';
+    if (m !== 'GET') {
+      // Custom header => a cross-site form/fetch can't send it without a CORS preflight we never grant.
+      if (!req.headers.authorization && req.headers['x-ccc'] !== '1') throw new HttpError(403, 'missing x-ccc header');
+    }
+    if (m === 'GET' && p === '/api/state') {
+      return json(res, 200, {
+        agents: mgr.views(), approvals: mgr.approvalViews(), host,
+        config: { hostLabel: cfg.hostLabel, workRoot: cfg.workRoot, defaultMode: cfg.defaultMode, modes: cfg.allowedModes, backend: cfg.backend, approvalTimeoutSec: cfg.approvalTimeoutSec },
+        vapidPublicKey: secrets.vapidPublicKey, pushSubscriptions: pusher.count(),
+      });
+    }
+    if (m === 'GET' && p === '/api/audit') return json(res, 200, store.recentAudit(200));
+    if (m === 'GET' && p === '/api/fs') {
+      const dir = path.resolve(url.searchParams.get('path') || cfg.workRoot);
+      let entries: fs.Dirent[] = [];
+      try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { throw new HttpError(404, `cannot read ${dir}`); }
+      const dirs = entries.filter((e) => e.isDirectory() && !e.name.startsWith('.') && e.name !== 'node_modules').map((e) => e.name).sort().slice(0, 300);
+      return json(res, 200, { path: dir, parent: path.dirname(dir) === dir ? null : path.dirname(dir), dirs });
+    }
+    if (m === 'POST' && p === '/api/agents') {
+      const b = await readBody(req);
+      return json(res, 201, mgr.create(b));
+    }
+    let r = /^\/api\/agents\/([^/]+)\/chat$/.exec(p);
+    if (m === 'GET' && r) return json(res, 200, mgr.chat(decodeURIComponent(r[1])));
+    r = /^\/api\/agents\/([^/]+)\/screen$/.exec(p);
+    if (m === 'GET' && r) return json(res, 200, mgr.screenText(decodeURIComponent(r[1])));
+    r = /^\/api\/agents\/([^/]+)\/([a-z]+)$/.exec(p);
+    if (m === 'POST' && r) {
+      const id = decodeURIComponent(r[1]);
+      const b = await readBody(req);
+      switch (r[2]) {
+        case 'open': return json(res, 200, mgr.open(id, 'owner', { mode: b.mode }));
+        case 'close': return json(res, 200, mgr.close(id, b.how === 'kill' ? 'kill' : 'graceful'));
+        case 'send': mgr.send(id, String(b.text ?? '')); return json(res, 200, { ok: true });
+        case 'key': mgr.key(id, String(b.key ?? '')); return json(res, 200, { ok: true });
+        case 'choose': await mgr.choose(id, String(b.dialogKey ?? ''), Number(b.index ?? -1), b.action ?? 'select'); return json(res, 200, { ok: true });
+        case 'rename': mgr.rename(id, String(b.name ?? '')); return json(res, 200, { ok: true });
+        case 'archive': mgr.archive(id); return json(res, 200, { ok: true });
+        case 'seen': mgr.markSeen(id); return json(res, 200, { ok: true });
+        case 'prefs': mgr.setPrefs(id, b); return json(res, 200, { ok: true });
+        case 'fork': return json(res, 201, mgr.fork(id, String(b.name ?? '')));
+      }
+    }
+    r = /^\/api\/approvals\/([^/]+)$/.exec(p);
+    if (m === 'POST' && r) {
+      const b = await readBody(req);
+      if (!['allow', 'always', 'deny'].includes(b.decision)) throw new HttpError(400, 'decision: allow | always | deny');
+      mgr.decide(r[1], b.decision, b.message, !!b.interrupt);
+      return json(res, 200, { ok: true });
+    }
+    if (m === 'POST' && p === '/api/push/subscribe') {
+      const b = await readBody(req);
+      if (!b?.subscription?.endpoint) throw new HttpError(400, 'subscription required');
+      pusher.subscribe(b.subscription);
+      store.audit('owner', 'push:subscribe', null);
+      return json(res, 200, { ok: true, count: pusher.count() });
+    }
+    if (m === 'POST' && p === '/api/push/unsubscribe') {
+      const b = await readBody(req);
+      if (b?.endpoint) pusher.unsubscribe(b.endpoint);
+      return json(res, 200, { ok: true });
+    }
+    if (m === 'POST' && p === '/api/push/test') {
+      await pusher.send({ title: 'Command Center', body: 'Notifications work.', tag: 'test', url: '/' });
+      return json(res, 200, { ok: true, count: pusher.count() });
+    }
+    throw new HttpError(404, 'not found');
+  }
+
+  function serveStatic(res: http.ServerResponse, pathname: string) {
+    let file = path.join(WEB_DIST, path.normalize(pathname).replace(/^([/\\])+/, ''));
+    if (!file.startsWith(WEB_DIST) || !fs.existsSync(file) || fs.statSync(file).isDirectory()) file = path.join(WEB_DIST, 'index.html');
+    if (!fs.existsSync(file)) {
+      res.writeHead(503, { 'content-type': 'text/plain' });
+      return res.end('Web UI not built. Run: npm run build');
+    }
+    const ext = path.extname(file);
+    const immutable = /[\\/]assets[\\/]/.test(file);
+    res.writeHead(200, {
+      'content-type': MIME[ext] ?? 'application/octet-stream',
+      'cache-control': immutable ? 'public, max-age=31536000, immutable' : 'no-cache',
+      'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer', 'x-frame-options': 'DENY',
+    });
+    fs.createReadStream(file).pipe(res);
+  }
+
+  const server = http.createServer(async (req, res) => {
+    const url = new URL(req.url ?? '/', 'http://local');
+    try {
+      // Claude Code's HTTP hooks. Token-checked; no cookie.
+      const hook = /^\/hook\/([a-f0-9]+)$/.exec(url.pathname);
+      if (hook && req.method === 'POST') {
+        if (!eq(req.headers['x-ccc-token'] as string | undefined, secrets.hookToken)) return json(res, 401, { error: 'bad hook token' });
+        const payload = await readBody(req, 5_000_000);
+        const ac = new AbortController();
+        res.on('close', () => { if (!res.writableFinished) ac.abort(); });
+        const out = await mgr.hook(hook[1], payload, ac.signal);
+        if (res.destroyed) return;
+        if (out) return json(res, 200, out);
+        res.writeHead(200); return res.end();
+      }
+      if (!hostOk(req)) return json(res, 421, { error: 'unknown Host header; add it to allowedHosts in config.json' });
+      if (url.pathname === '/login') {
+        if (!eq(url.searchParams.get('token') ?? undefined, secrets.token)) return json(res, 401, { error: 'bad token' });
+        res.writeHead(302, {
+          'set-cookie': `ccc=${encodeURIComponent(secrets.token)}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${60 * 60 * 24 * 30}`,
+          location: '/',
+        });
+        store.audit('owner', 'login', null, { ua: req.headers['user-agent'] });
+        return res.end();
+      }
+      if (url.pathname.startsWith('/api/')) {
+        if (!authed(req)) return json(res, 401, { error: 'login required' });
+        if (!originOk(req)) return json(res, 403, { error: 'bad origin' });
+        return await api(req, res, url);
+      }
+      return serveStatic(res, url.pathname);
+    } catch (e: any) {
+      const status = e instanceof HttpError ? e.status : 500;
+      if (status === 500) console.error('[http]', e);
+      if (!res.headersSent) json(res, status, { error: e?.message ?? 'error' });
+    }
+  });
+
+  // ---------- WebSocket ----------
+  const wss = new WebSocketServer({ noServer: true, maxPayload: 1_000_000 });
+  interface Client { ws: WebSocket; id: string; term: string | null }
+  const clients = new Set<Client>();
+  const send = (c: Client, msg: unknown) => { if (c.ws.readyState === c.ws.OPEN) c.ws.send(JSON.stringify(msg)); };
+  const broadcast = (msg: unknown) => { const s = JSON.stringify(msg); for (const c of clients) if (c.ws.readyState === c.ws.OPEN) c.ws.send(s); };
+
+  server.on('upgrade', (req, socket, head) => {
+    const url = new URL(req.url ?? '/', 'http://local');
+    if (url.pathname !== '/ws' || !hostOk(req) || !authed(req) || !originOk(req)) { socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n'); return socket.destroy(); }
+    wss.handleUpgrade(req, socket, head, (ws) => {
+      const c: Client = { ws, id: crypto.randomBytes(6).toString('hex'), term: null };
+      clients.add(c);
+      send(c, { type: 'hello', clientId: c.id });
+      ws.on('message', (raw) => {
+        let m: any;
+        try { m = JSON.parse(String(raw)); } catch { return; }
+        switch (m.type) {
+          case 'focus': mgr.setFocus(c.id, typeof m.agentId === 'string' ? m.agentId : null); break;
+          case 'term.sub': {
+            c.term = m.id;
+            const snap = mgr.terminalSnapshot(m.id);
+            send(c, { type: 'term.snap', id: m.id, ...(snap ?? { data: '', cols: cfg.terminal.cols, rows: cfg.terminal.rows }), running: !!snap });
+            break;
+          }
+          case 'term.unsub': c.term = null; break;
+          case 'term.in': if (typeof m.data === 'string' && m.id === c.term) mgr.input(m.id, m.data); break;
+          case 'term.resize': if (m.id === c.term) mgr.resize(m.id, Number(m.cols), Number(m.rows)); break;
+        }
+      });
+      ws.on('close', () => { clients.delete(c); mgr.setFocus(c.id, null); });
+    });
+  });
+
+  mgr.on('agent', (agent) => broadcast({ type: 'agent', agent }));
+  mgr.on('agents', () => broadcast({ type: 'agents', agents: mgr.views() }));
+  mgr.on('approvals', () => broadcast({ type: 'approvals', approvals: mgr.approvalViews() }));
+  mgr.on('chat', (id, added, updated) => broadcast({ type: 'chat', id, added, updated }));
+  mgr.on('toast', (t) => broadcast({ type: 'toast', ...t }));
+  mgr.on('term', (id: string, data: string) => {
+    for (const c of clients) if (c.term === id) send(c, { type: 'term', id, data });
+  });
+
+  const refreshHost = async () => {
+    try { host = await hostInfo(cfg); broadcast({ type: 'host', host }); } catch (e) { console.warn('[host]', e); }
+  };
+  void refreshHost();
+  setInterval(() => { if (clients.size) void refreshHost(); }, 5000).unref();
+
+  server.listen(cfg.port, cfg.bind);
+  return server;
+}

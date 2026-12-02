@@ -1,0 +1,161 @@
+// Read Claude Code's own transcript (~/.claude/projects/<slug>/<session-id>.jsonl) and turn it into chat items.
+// This is the stable output channel: never parse the screen for Claude's answers.
+import fs from 'node:fs';
+import path from 'node:path';
+import { claudeConfigDir } from './config.ts';
+
+export type ChatItem =
+  | { kind: 'user'; id: string; ts: string; text: string }
+  | { kind: 'assistant'; id: string; ts: string; text: string }
+  | { kind: 'command'; id: string; ts: string; text: string }
+  | { kind: 'tool'; id: string; ts: string; name: string; summary: string; input: unknown; result?: string; error?: boolean; agentType?: string }
+  | { kind: 'system'; id: string; ts: string; text: string };
+
+export interface Usage { contextTokens: number; outputTokens: number; model?: string }
+
+/** Find a session's transcript by id (the folder slug differs per OS, so search). */
+export function findTranscript(sessionId: string): string | null {
+  const root = path.join(claudeConfigDir(), 'projects');
+  let dirs: string[] = [];
+  try { dirs = fs.readdirSync(root); } catch { return null; }
+  for (const d of dirs) {
+    const f = path.join(root, d, `${sessionId}.jsonl`);
+    if (fs.existsSync(f)) return f;
+  }
+  return null;
+}
+
+const clip = (s: string, n: number) => (s.length > n ? s.slice(0, n) + '…' : s);
+
+export function summarizeTool(name: string, input: Record<string, unknown> | undefined): string {
+  const i = input ?? {};
+  const str = (k: string) => (typeof i[k] === 'string' ? (i[k] as string) : '');
+  switch (name) {
+    case 'Bash': case 'PowerShell': case 'Monitor': return clip(str('command'), 200);
+    case 'Read': case 'Write': case 'Edit': case 'NotebookEdit': return str('file_path') || str('notebook_path');
+    case 'Glob': case 'Grep': return `${str('pattern')}${str('path') ? ' in ' + str('path') : ''}`;
+    case 'WebFetch': return str('url');
+    case 'WebSearch': return str('query');
+    case 'Agent': case 'Task': return clip(str('description') || str('prompt'), 160);
+    case 'TodoWrite': return 'update todo list';
+    default: return clip(JSON.stringify(i), 160);
+  }
+}
+
+function toolResultText(content: unknown): string {
+  if (typeof content === 'string') return content;
+  if (Array.isArray(content)) return content.map((c) => (c && typeof c === 'object' && 'text' in c ? String((c as { text: unknown }).text) : '')).join('\n');
+  return '';
+}
+
+/** Strip Claude Code's internal wrappers from user text; returns null for records that are not real user input. */
+function cleanUserText(t: string): { kind: 'user' | 'command'; text: string } | null {
+  const cmd = /<command-name>([^<]*)<\/command-name>[\s\S]*?(?:<command-args>([^<]*)<\/command-args>)?/.exec(t);
+  if (cmd) return { kind: 'command', text: `${cmd[1].trim()} ${(cmd[2] ?? '').trim()}`.trim() };
+  if (/^<(local-command-stdout|local-command-caveat|system-reminder|task-notification)/.test(t.trim())) return null;
+  return { kind: 'user', text: t };
+}
+
+export class TranscriptReader {
+  items: ChatItem[] = [];
+  usage: Usage = { contextTokens: 0, outputTokens: 0 };
+  private file: string | null = null;
+  private offset = 0;
+  private partial = '';
+  private tools = new Map<string, Extract<ChatItem, { kind: 'tool' }>>();
+  private timer: NodeJS.Timeout | null = null;
+  private max = 800;
+
+  private sessionId: string;
+  private onItems: (items: ChatItem[], updated: ChatItem[]) => void;
+  constructor(sessionId: string, onItems: (items: ChatItem[], updated: ChatItem[]) => void) {
+    this.sessionId = sessionId;
+    this.onItems = onItems;
+  }
+
+  start(intervalMs = 600) {
+    this.poll();
+    this.timer = setInterval(() => this.poll(), intervalMs);
+  }
+  stop() { if (this.timer) clearInterval(this.timer); this.timer = null; }
+
+  /** Read everything now (used for closed agents' history). */
+  poll() {
+    if (!this.file) this.file = findTranscript(this.sessionId);
+    if (!this.file) return;
+    let st: fs.Stats;
+    try { st = fs.statSync(this.file); } catch { return; }
+    if (st.size < this.offset) { this.offset = 0; this.partial = ''; this.items = []; this.tools.clear(); }
+    if (st.size === this.offset) return;
+    const fd = fs.openSync(this.file, 'r');
+    const buf = Buffer.alloc(st.size - this.offset);
+    fs.readSync(fd, buf, 0, buf.length, this.offset);
+    fs.closeSync(fd);
+    this.offset = st.size;
+    const text = this.partial + buf.toString('utf8');
+    const lines = text.split('\n');
+    this.partial = lines.pop() ?? '';
+    const added: ChatItem[] = [];
+    const updated: ChatItem[] = [];
+    for (const line of lines) {
+      if (!line.trim()) continue;
+      let rec: Record<string, any>;
+      try { rec = JSON.parse(line); } catch { continue; }
+      this.ingest(rec, added, updated);
+    }
+    if (this.items.length > this.max) this.items = this.items.slice(-this.max);
+    if (added.length || updated.length) this.onItems(added, updated);
+  }
+
+  private push(item: ChatItem, added: ChatItem[]) { this.items.push(item); added.push(item); }
+
+  private ingest(rec: Record<string, any>, added: ChatItem[], updated: ChatItem[]) {
+    if (rec.isSidechain) return;
+    const ts: string = rec.timestamp ?? new Date().toISOString();
+    const uuid: string = rec.uuid ?? `${ts}-${Math.random()}`;
+    const msg = rec.message;
+    if (rec.type === 'assistant' && msg) {
+      const u = msg.usage;
+      if (u) {
+        this.usage.contextTokens = (u.input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0);
+        this.usage.outputTokens += u.output_tokens ?? 0;
+      }
+      if (msg.model && msg.model !== '<synthetic>') this.usage.model = msg.model;
+      const content = Array.isArray(msg.content) ? msg.content : [{ type: 'text', text: String(msg.content ?? '') }];
+      content.forEach((c: any, n: number) => {
+        if (c.type === 'text' && c.text?.trim()) this.push({ kind: 'assistant', id: `${uuid}:${n}`, ts, text: c.text }, added);
+        else if (c.type === 'tool_use') {
+          const item = { kind: 'tool' as const, id: c.id ?? `${uuid}:${n}`, ts, name: c.name, summary: summarizeTool(c.name, c.input), input: c.input, agentType: c.input?.subagent_type };
+          this.tools.set(item.id, item);
+          this.push(item, added);
+        }
+      });
+    } else if (rec.type === 'user' && msg) {
+      if (rec.isMeta) return;
+      const content = msg.content;
+      if (typeof content === 'string') {
+        const c = cleanUserText(content);
+        if (c) this.push({ kind: c.kind, id: uuid, ts, text: c.text }, added);
+        return;
+      }
+      if (!Array.isArray(content)) return;
+      content.forEach((c: any, n: number) => {
+        if (c.type === 'tool_result') {
+          const t = this.tools.get(c.tool_use_id);
+          if (t) {
+            t.result = clip(toolResultText(c.content), 4000);
+            t.error = !!c.is_error;
+            if (!added.includes(t)) updated.push(t);
+          }
+        } else if (c.type === 'text' && c.text?.trim()) {
+          const cl = cleanUserText(c.text);
+          if (cl) this.push({ kind: cl.kind, id: `${uuid}:${n}`, ts, text: cl.text }, added);
+        } else if (c.type === 'image') {
+          this.push({ kind: 'user', id: `${uuid}:${n}`, ts, text: '[image]' }, added);
+        }
+      });
+    } else if (rec.type === 'system' && rec.subtype === 'compact_boundary') {
+      this.push({ kind: 'system', id: uuid, ts, text: 'Conversation compacted' }, added);
+    }
+  }
+}

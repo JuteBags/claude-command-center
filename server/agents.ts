@@ -1,0 +1,658 @@
+// The agent manager. An agent is a name + folder + Claude session id + permission mode.
+// Opening it runs the real interactive `claude` (new: --session-id, later: --resume); closing it ends the process.
+// No manager agent, no wrapper: input goes in as keystrokes, output comes from the transcript and hooks.
+import { EventEmitter } from 'node:events';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import type { Config, PermissionMode, Secrets } from './config.ts';
+import { PERMISSION_MODES } from './config.ts';
+import type { AgentRow, Store } from './db.ts';
+import type { Backend, SessionHandle } from './backend/types.ts';
+import { Screen, type Dialog } from './screen.ts';
+import { TranscriptReader, summarizeTool, type ChatItem, type Usage } from './transcript.ts';
+import type { Pusher, PushPayload } from './push.ts';
+import { riskTags, isDangerous, type RiskTag } from './risk.ts';
+
+function backgroundFrom(footer: string[]): string | null {
+  const parts: string[] = [];
+  for (const l of footer) for (const m of l.matchAll(/(\d+)\s+(shells?|monitors?|loops?|background tasks?|agents? running)/gi)) parts.push(`${m[1]} ${m[2]}`);
+  return parts.length ? [...new Set(parts)].join(' · ') : null;
+}
+
+function describeSuggestion(s: any): string {
+  switch (s?.type) {
+    case 'addRules': return `allow ${(s.rules ?? []).map((r: any) => r.ruleContent ? `${r.toolName}(${r.ruleContent})` : r.toolName).join(', ')} (${s.destination ?? 'session'})`;
+    case 'addDirectories': return `allow access to ${(s.directories ?? []).join(', ')} (${s.destination ?? 'session'})`;
+    case 'setMode': return `switch to ${s.mode} mode`;
+    default: return s?.type ?? 'remember this';
+  }
+}
+
+export type Status = 'starting' | 'needs-you' | 'working' | 'idle' | 'closing' | 'closed';
+
+export interface ApprovalView {
+  id: string;
+  agentId: string;
+  agentName: string;
+  tool: string;
+  summary: string;
+  input: unknown;
+  canAlways: boolean;
+  alwaysLabel: string;
+  risk: RiskTag[];
+  /** Safe enough to answer from a lock-screen notification. */
+  quickAllow: boolean;
+  createdAt: number;
+}
+
+interface Approval extends ApprovalView {
+  suggestions: unknown[];
+  resolve: (out: object | undefined) => void;
+}
+
+export interface Subagent { id: string; type: string; startedAt: number }
+
+export interface AgentView {
+  id: string;
+  name: string;
+  cwd: string;
+  sessionId: string;
+  mode: PermissionMode;
+  model: string | null;
+  createdAt: number;
+  lastActive: number;
+  lastText: string | null;
+  status: Status;
+  running: boolean;
+  activity: string | null;
+  dialog: Dialog | null;
+  footer: string[];
+  usage: Usage;
+  subagents: Subagent[];
+  needsSince: number | null;
+  queued: number;
+  /** Background work Claude reports in its status line ("1 shell", "2 monitors"). */
+  background: string | null;
+  pinned: boolean;
+  notify: boolean;
+  label: string | null;
+  /** New activity since the owner last looked. */
+  unread: boolean;
+  seenAt: number;
+}
+
+interface Live {
+  handle: SessionHandle;
+  screen: Screen;
+  reader: TranscriptReader;
+  everReady: boolean;
+  ready: boolean;
+  hookBusy: boolean;
+  screenBusy: boolean;
+  idleChecks: number;
+  dialog: Dialog | null;
+  footer: string[];
+  activity: string | null;
+  queue: string[];
+  closing: boolean;
+  killed: boolean;
+  autoTrust: boolean;
+  subagents: Map<string, Subagent>;
+  analyzeTimer: NodeJS.Timeout | null;
+  closeTimer: NodeJS.Timeout | null;
+  needsSince: number | null;
+  turnStart: number | null;
+}
+
+const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$/;
+const KEYS: Record<string, string> = {
+  esc: '\x1b', enter: '\r', tab: '\t', 'shift-tab': '\x1b[Z', up: '\x1b[A', down: '\x1b[B', left: '\x1b[D', right: '\x1b[C',
+  space: ' ', backspace: '\x7f', 'ctrl-c': '\x03', 'ctrl-d': '\x04', 'ctrl-o': '\x0f', 'ctrl-r': '\x12', 'ctrl-b': '\x02', 'ctrl-t': '\x14',
+};
+const HOOK_EVENTS = ['UserPromptSubmit', 'PreToolUse', 'PostToolUse', 'PostToolUseFailure', 'PermissionRequest', 'Notification', 'Stop', 'StopFailure', 'SubagentStart', 'SubagentStop', 'SessionEnd'];
+const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+export class HttpError extends Error {
+  status: number;
+  constructor(status: number, msg: string) { super(msg); this.status = status; }
+}
+
+export class AgentManager extends EventEmitter {
+  private live = new Map<string, Live>();
+  private history = new Map<string, TranscriptReader>();
+  private approvals = new Map<string, Approval>();
+
+  private cfg: Config;
+  private secrets: Secrets;
+  private store: Store;
+  private backend: Backend;
+  private push: Pusher;
+
+  constructor(cfg: Config, secrets: Secrets, store: Store, backend: Backend, push: Pusher) {
+    super();
+    this.cfg = cfg; this.secrets = secrets; this.store = store; this.backend = backend; this.push = push;
+    this.setMaxListeners(100);
+  }
+
+  /** Re-attach agents whose sessions outlived the daemon (tmux). Others are marked closed. */
+  restore() {
+    for (const row of this.store.agents()) {
+      if (!row.want_open) continue;
+      const h = this.backend.reattach(row.id, this.cfg.terminal.cols, this.cfg.terminal.rows);
+      if (h) { this.attachLive(row, h, false); console.log(`[ccc] re-attached ${row.name}`); }
+      else this.store.updateAgent(row.id, { want_open: 0 });
+    }
+  }
+
+  // ---------- views ----------
+
+  view(row: AgentRow): AgentView {
+    const l = this.live.get(row.id);
+    const reader = l?.reader ?? this.history.get(row.id);
+    return {
+      id: row.id, name: row.name, cwd: row.cwd, sessionId: row.session_id, mode: row.mode, model: row.model,
+      createdAt: row.created_at, lastActive: row.last_active, lastText: row.last_text,
+      status: this.status(row.id), running: !!l, activity: l?.activity ?? null,
+      dialog: l && !this.hasApproval(row.id) ? l.dialog : null, footer: l?.footer ?? [],
+      usage: reader?.usage ?? { contextTokens: 0, outputTokens: 0 },
+      subagents: l ? [...l.subagents.values()] : [], needsSince: l?.needsSince ?? null, queued: l?.queue.length ?? 0,
+      background: l ? backgroundFrom(l.footer) : null, pinned: !!row.pinned, notify: !!row.notify, label: row.label, seenAt: row.seen_at,
+      unread: !!row.last_text && (row.last_reply_at ?? 0) > row.seen_at,
+    };
+  }
+  views(): AgentView[] { return this.store.agents().map((r) => this.view(r)); }
+  approvalViews(): ApprovalView[] {
+    return [...this.approvals.values()].map(({ suggestions: _s, resolve: _r, ...v }) => v);
+  }
+
+  private hasApproval(id: string) { for (const a of this.approvals.values()) if (a.agentId === id) return true; return false; }
+
+  status(id: string): Status {
+    const l = this.live.get(id);
+    if (!l) return 'closed';
+    if (this.hasApproval(id) || l.dialog) return 'needs-you';
+    if (l.closing) return 'closing';
+    if (!l.everReady) return 'starting';
+    if (l.hookBusy || l.screenBusy) return 'working';
+    return 'idle';
+  }
+
+  private emitAgent(id: string) {
+    const row = this.store.agent(id);
+    if (row) this.emit('agent', this.view(row));
+  }
+
+  private row(idOrName: string): AgentRow {
+    const r = this.store.agent(idOrName) ?? this.store.agentByName(idOrName);
+    if (!r) throw new HttpError(404, `no agent "${idOrName}"`);
+    return r;
+  }
+
+  // ---------- lifecycle ----------
+
+  create(opts: { name: string; cwd?: string; mode?: PermissionMode; model?: string | null; prompt?: string; mkdir?: boolean; trust?: boolean; label?: string }, actor = 'owner'): AgentView {
+    const name = opts.name?.trim();
+    if (!name || !NAME_RE.test(name)) throw new HttpError(400, 'name: letters, digits, . _ - (max 40)');
+    if (this.store.agentByName(name)) throw new HttpError(409, `an agent named "${name}" already exists`);
+    const cwd = path.resolve(opts.cwd?.trim() || this.cfg.workRoot);
+    if (!fs.existsSync(cwd)) {
+      if (!opts.mkdir) throw new HttpError(400, `folder does not exist: ${cwd}`);
+      fs.mkdirSync(cwd, { recursive: true });
+    }
+    if (!fs.statSync(cwd).isDirectory()) throw new HttpError(400, `not a folder: ${cwd}`);
+    const mode = opts.mode && PERMISSION_MODES.includes(opts.mode) ? opts.mode : this.cfg.defaultMode;
+    if (!this.cfg.allowedModes.includes(mode)) throw new HttpError(403, `mode ${mode} is turned off on this host`);
+    const now = Date.now();
+    const row: AgentRow = {
+      id: crypto.randomBytes(5).toString('hex'), name, cwd, session_id: crypto.randomUUID(), mode,
+      model: opts.model?.trim() || null, created_at: now, last_active: now, want_open: 1, archived: 0, last_text: null,
+      seen_at: now, pinned: 0, notify: 1, label: opts.label?.trim() || null, last_reply_at: 0,
+    };
+    this.store.insertAgent(row);
+    this.store.audit(actor, 'create', row.id, { name, cwd, mode, model: row.model });
+    this.spawn(row, false, opts.trust !== false);
+    if (opts.prompt?.trim()) this.live.get(row.id)!.queue.push(opts.prompt.trim());
+    this.emit('agents');
+    return this.view(row);
+  }
+
+  /** Re-open a closed agent: `claude --resume <session-id>` with its saved mode. */
+  open(idOrName: string, actor = 'owner', overrides: { mode?: PermissionMode } = {}): AgentView {
+    const row = this.row(idOrName);
+    if (this.live.has(row.id)) return this.view(row);
+    if (overrides.mode && !this.cfg.allowedModes.includes(overrides.mode)) throw new HttpError(403, `mode ${overrides.mode} is turned off on this host`);
+    if (!overrides.mode && !this.cfg.allowedModes.includes(row.mode)) throw new HttpError(403, `this agent's mode (${row.mode}) is turned off on this host; wake it with another mode`);
+    if (overrides.mode && PERMISSION_MODES.includes(overrides.mode)) { row.mode = overrides.mode; this.store.updateAgent(row.id, { mode: row.mode }); }
+    if (!fs.existsSync(row.cwd)) throw new HttpError(400, `folder is gone: ${row.cwd}`);
+    this.store.updateAgent(row.id, { want_open: 1, archived: 0, last_active: Date.now() });
+    this.store.audit(actor, 'open', row.id, { mode: row.mode });
+    this.spawn(row, true, true);
+    this.emit('agents');
+    return this.view(row);
+  }
+
+  /** New agent that starts from a copy of this one's conversation. */
+  fork(idOrName: string, name: string, actor = 'owner'): AgentView {
+    const parent = this.row(idOrName);
+    if (!NAME_RE.test(name)) throw new HttpError(400, 'bad name');
+    if (this.store.agentByName(name)) throw new HttpError(409, `an agent named "${name}" already exists`);
+    const now = Date.now();
+    const row: AgentRow = { ...parent, id: crypto.randomBytes(5).toString('hex'), name, session_id: crypto.randomUUID(), created_at: now, last_active: now, want_open: 1, archived: 0, last_text: null, seen_at: now, pinned: 0, last_reply_at: 0 };
+    this.store.insertAgent(row);
+    this.store.audit(actor, 'fork', row.id, { from: parent.id });
+    this.spawn(row, false, true, parent.session_id);
+    this.emit('agents');
+    return this.view(row);
+  }
+
+  private childEnv(row: AgentRow): Record<string, string> {
+    const env: Record<string, string> = {};
+    for (const [k, v] of Object.entries(process.env)) {
+      if (v === undefined) continue;
+      // Drop the variables of whatever Claude session started the daemon, so children are clean top-level sessions.
+      if (/^(CLAUDECODE|CLAUDE_CODE_|CLAUDE_PID$|CLAUDE_EFFORT$|CCR_|MCP_)/.test(k)) continue;
+      env[k] = v;
+    }
+    env.TERM = 'xterm-256color';
+    env.COLORTERM = 'truecolor';
+    env.CCC_HOOK_TOKEN = this.secrets.hookToken;
+    env.CCC_AGENT = row.name;
+    return env;
+  }
+
+  private hookSettings(row: AgentRow): string {
+    const hookHost = this.cfg.bind === '0.0.0.0' || this.cfg.bind === '::' ? '127.0.0.1' : this.cfg.bind;
+    const url = `http://${hookHost}:${this.cfg.port}/hook/${row.id}`;
+    const hooks: Record<string, unknown[]> = {};
+    for (const ev of HOOK_EVENTS) {
+      hooks[ev] = [{ hooks: [{
+        type: 'http', url, headers: { 'x-ccc-token': '$CCC_HOOK_TOKEN' }, allowedEnvVars: ['CCC_HOOK_TOKEN'],
+        timeout: ev === 'PermissionRequest' ? this.cfg.approvalTimeoutSec + 30 : 10,
+      }] }];
+    }
+    return JSON.stringify({ hooks });
+  }
+
+  private spawn(row: AgentRow, resume: boolean, autoTrust: boolean, forkFrom?: string) {
+    const args: string[] = [];
+    if (forkFrom) args.push('--resume', forkFrom, '--fork-session', '--session-id', row.session_id);
+    else if (resume) args.push('--resume', row.session_id);
+    else args.push('--session-id', row.session_id);
+    args.push('--name', row.name, '--permission-mode', row.mode, '--settings', this.hookSettings(row));
+    if (row.model) args.push('--model', row.model);
+    const { cols, rows } = this.cfg.terminal;
+    const handle = this.backend.spawn({ id: row.id, cwd: row.cwd, file: this.cfg.claudeBin, args, env: this.childEnv(row), cols, rows });
+    this.attachLive(row, handle, autoTrust);
+  }
+
+  private attachLive(row: AgentRow, handle: SessionHandle, autoTrust: boolean) {
+    const { cols, rows } = this.cfg.terminal;
+    const reader = new TranscriptReader(row.session_id, (added, updated) => this.onChat(row.id, added, updated));
+    const old = this.history.get(row.id);
+    if (old) { old.stop(); this.history.delete(row.id); }
+    const l: Live = {
+      handle, screen: new Screen(cols, rows), reader, everReady: false, ready: false, hookBusy: false, screenBusy: false,
+      idleChecks: 0, dialog: null, footer: [], activity: null, queue: [], closing: false, killed: false, autoTrust,
+      subagents: new Map(), analyzeTimer: null, closeTimer: null, needsSince: null, turnStart: null,
+    };
+    this.live.set(row.id, l);
+    reader.start();
+    handle.onData((d) => {
+      this.emit('term', row.id, d);
+      void l.screen.write(d).then(() => this.scheduleAnalyze(row.id));
+    });
+    handle.onExit((code) => this.onExit(row.id, code));
+  }
+
+  private onExit(id: string, code: number | null) {
+    const l = this.live.get(id);
+    if (!l) return;
+    if (l.analyzeTimer) clearTimeout(l.analyzeTimer);
+    if (l.closeTimer) clearTimeout(l.closeTimer);
+    l.reader.poll();
+    l.reader.stop();
+    this.history.set(id, l.reader);
+    this.live.delete(id);
+    for (const a of [...this.approvals.values()]) if (a.agentId === id) { a.resolve(undefined); this.approvals.delete(a.id); }
+    const row = this.store.agent(id);
+    const expected = l.closing || l.killed;
+    this.store.updateAgent(id, { want_open: 0, last_active: Date.now() });
+    this.store.audit('system', 'exit', id, { code, expected });
+    if (row && !expected) {
+      void this.notify(id, { title: `${row.name} exited`, body: `Claude stopped (code ${code ?? '?'}).`, tag: `agent-${id}`, url: `/#/agent/${id}` });
+      this.emit('toast', { level: 'warn', text: `${row.name} exited (code ${code ?? '?'})` });
+    }
+    this.emit('approvals');
+    this.emit('agents');
+  }
+
+  close(idOrName: string, how: 'graceful' | 'kill' = 'graceful', actor = 'owner') {
+    const row = this.row(idOrName);
+    const l = this.live.get(row.id);
+    if (!l) return this.view(row);
+    this.store.audit(actor, how === 'kill' ? 'kill' : 'close', row.id);
+    if (how === 'kill') { l.killed = true; l.handle.kill(); return this.view(row); }
+    l.closing = true;
+    l.queue = [];
+    void (async () => {
+      if (l.screenBusy) { l.handle.write('\x1b'); await wait(500); }
+      l.handle.write('/exit');
+      await wait(300);
+      l.handle.write('\r');
+    })();
+    // If Claude asks something on the way out (background tasks…), the dialog shows on the phone.
+    // If it is still alive after 30 s with no dialog, stop treating it as closing so Kill is offered.
+    l.closeTimer = setTimeout(() => { if (this.live.get(row.id) === l && !l.dialog) { l.closing = false; this.emitAgent(row.id); } }, 30000);
+    this.emitAgent(row.id);
+    return this.view(row);
+  }
+
+  /** Viewers report which agent they have on screen; we stay quiet for those. */
+  private focused = new Map<string, string>();
+  setFocus(clientId: string, agentId: string | null) {
+    if (agentId) this.focused.set(clientId, agentId); else this.focused.delete(clientId);
+    if (agentId) this.markSeen(agentId);
+  }
+  private isWatched(agentId: string) { for (const v of this.focused.values()) if (v === agentId) return true; return false; }
+
+  private async notify(agentId: string, p: PushPayload) {
+    const row = this.store.agent(agentId);
+    if (!row || !row.notify || this.isWatched(agentId)) return;
+    await this.push.send(p);
+  }
+
+  markSeen(idOrName: string) {
+    const row = this.row(idOrName);
+    this.store.updateAgent(row.id, { seen_at: Date.now() });
+    this.emitAgent(row.id);
+  }
+
+  setPrefs(idOrName: string, prefs: { pinned?: boolean; notify?: boolean; label?: string | null }, actor = 'owner') {
+    const row = this.row(idOrName);
+    const patch: Partial<AgentRow> = {};
+    if (prefs.pinned !== undefined) patch.pinned = prefs.pinned ? 1 : 0;
+    if (prefs.notify !== undefined) patch.notify = prefs.notify ? 1 : 0;
+    if (prefs.label !== undefined) patch.label = prefs.label?.trim().slice(0, 60) || null;
+    this.store.updateAgent(row.id, patch);
+    this.store.audit(actor, 'prefs', row.id, prefs);
+    this.emitAgent(row.id);
+  }
+
+  archive(idOrName: string, actor = 'owner') {
+    const row = this.row(idOrName);
+    if (this.live.has(row.id)) throw new HttpError(409, 'close the agent first');
+    this.store.updateAgent(row.id, { archived: 1 });
+    this.store.audit(actor, 'archive', row.id);
+    this.emit('agents');
+  }
+
+  rename(idOrName: string, newName: string, actor = 'owner') {
+    const row = this.row(idOrName);
+    const name = newName.trim();
+    if (!NAME_RE.test(name)) throw new HttpError(400, 'name: letters, digits, . _ - (max 40)');
+    const clash = this.store.agentByName(name);
+    if (clash && clash.id !== row.id) throw new HttpError(409, `an agent named "${name}" already exists`);
+    this.store.updateAgent(row.id, { name });
+    this.store.audit(actor, 'rename', row.id, { from: row.name, to: name });
+    if (this.live.has(row.id)) void this.typeText(row.id, `/rename ${name}`);
+    this.emit('agents');
+  }
+
+  // ---------- input ----------
+
+  /** Send a message (or slash command). Opens the agent first if it is closed; queues until Claude is ready. */
+  send(idOrName: string, text: string, actor = 'owner') {
+    const row = this.row(idOrName);
+    const t = text.replace(/\r\n/g, '\n');
+    if (!t.trim()) throw new HttpError(400, 'empty message');
+    if (!this.live.has(row.id)) this.open(row.id, actor);
+    const l = this.live.get(row.id)!;
+    this.store.audit(actor, 'send', row.id, { text: t.slice(0, 500) });
+    this.store.updateAgent(row.id, { last_active: Date.now() });
+    if (l.ready && !l.dialog && !l.closing) void this.typeText(row.id, t);
+    else l.queue.push(t);
+    this.emitAgent(row.id);
+  }
+
+  private async typeText(id: string, text: string) {
+    const l = this.live.get(id);
+    if (!l) return;
+    if (/^\/[\w:-]+(\s.*)?$/.test(text) && !text.includes('\n')) {
+      l.handle.write(text);
+      await wait(350);
+      l.handle.write('\r');
+    } else {
+      l.handle.write(`\x1b[200~${text}\x1b[201~`);
+      await wait(Math.min(1200, 250 + text.length / 20));
+      l.handle.write('\r');
+    }
+  }
+
+  key(idOrName: string, key: string, actor = 'owner') {
+    const row = this.row(idOrName);
+    const l = this.live.get(row.id);
+    if (!l) throw new HttpError(409, 'agent is not running');
+    const seq = KEYS[key];
+    if (!seq) throw new HttpError(400, `unknown key ${key}`);
+    if (key === 'esc' || key === 'ctrl-c') this.store.audit(actor, `key:${key}`, row.id);
+    l.handle.write(seq);
+  }
+
+  /** Raw terminal input from the live terminal view. */
+  input(id: string, data: string) { this.live.get(id)?.handle.write(data); }
+
+  resize(id: string, cols: number, rows: number) {
+    const l = this.live.get(id);
+    if (!l || cols < 20 || rows < 5 || cols > 400 || rows > 200) return;
+    l.handle.resize(cols, rows);
+    l.screen.resize(cols, rows);
+  }
+
+  /** Pick an option in the menu Claude is showing (mirrors arrow keys + Enter / Space). */
+  async choose(idOrName: string, dialogKey: string, index: number, action: 'select' | 'toggle' | 'submit' | 'cancel' = 'select', actor = 'owner') {
+    const row = this.row(idOrName);
+    const l = this.live.get(row.id);
+    if (!l?.dialog) throw new HttpError(409, 'no question is open');
+    if (l.dialog.key !== dialogKey) throw new HttpError(409, 'the question changed, look again');
+    const d = l.dialog;
+    this.store.audit(actor, 'choose', row.id, { title: d.title, option: d.options[index]?.label, action });
+    if (action === 'cancel') { l.handle.write('\x1b'); return; }
+    if (action === 'submit') { l.handle.write('\r'); return; }
+    if (index < 0 || index >= d.options.length) throw new HttpError(400, 'bad option');
+    const delta = index - d.cursor;
+    l.handle.write((delta > 0 ? KEYS.down : KEYS.up).repeat(Math.abs(delta)));
+    await wait(150);
+    l.handle.write(action === 'toggle' ? ' ' : '\r');
+  }
+
+  /** Plain text of the visible screen (debugging and a text fallback for unknown menus). */
+  screenText(idOrName: string): string[] {
+    const row = this.row(idOrName);
+    return this.live.get(row.id)?.screen.lines() ?? [];
+  }
+
+  terminalSnapshot(id: string) {
+    const l = this.live.get(id);
+    return l ? { data: l.screen.snapshot(), cols: l.screen.cols, rows: l.screen.rows } : null;
+  }
+
+  /** Chat history; reads the transcript of closed agents on demand. */
+  chat(idOrName: string): ChatItem[] {
+    const row = this.row(idOrName);
+    const l = this.live.get(row.id);
+    if (l) { l.reader.poll(); return l.reader.items; }
+    let r = this.history.get(row.id);
+    if (!r) { r = new TranscriptReader(row.session_id, () => {}); this.history.set(row.id, r); }
+    r.poll();
+    return r.items;
+  }
+
+  private onChat(id: string, added: ChatItem[], updated: ChatItem[]) {
+    const last = [...added].reverse().find((i) => i.kind === 'assistant');
+    if (last && last.kind === 'assistant') {
+      // Use the record's own time: re-reading history on wake must not mark old replies unread.
+      const at = Date.parse(last.ts) || 0;
+      const row = this.store.agent(id);
+      if (row && at >= row.last_reply_at) this.store.updateAgent(id, { last_text: last.text.slice(0, 400), last_reply_at: at });
+    }
+    this.emit('chat', id, added, updated);
+    if (last) this.emitAgent(id);
+  }
+
+  // ---------- screen analysis ----------
+
+  private scheduleAnalyze(id: string) {
+    const l = this.live.get(id);
+    if (!l || l.analyzeTimer) return;
+    l.analyzeTimer = setTimeout(() => { l.analyzeTimer = null; this.analyze(id); }, 200);
+  }
+
+  private analyze(id: string) {
+    const l = this.live.get(id);
+    const row = this.store.agent(id);
+    if (!l || !row) return;
+    const lines = l.screen.lines();
+    const before = `${this.status(id)}|${l.dialog?.key}|${l.footer.join('/')}`;
+    const dialog = l.screen.dialog(lines);
+    l.dialog = dialog;
+    l.ready = l.screen.ready(lines);
+    l.screenBusy = l.screen.busy(lines);
+    l.footer = l.screen.footer(lines);
+    if (l.ready) l.everReady = true;
+    // Interrupts (Esc) don't fire Stop: if the screen is calm for a while, the turn is over.
+    if (l.hookBusy && l.ready && !l.screenBusy) { if (++l.idleChecks >= 8) { l.hookBusy = false; l.idleChecks = 0; } } else l.idleChecks = 0;
+
+    if (dialog && l.autoTrust && /trust this folder/i.test(dialog.body.join(' ') + dialog.options.map((o) => o.label).join(' '))) {
+      const yes = dialog.options.findIndex((o) => /^yes,? i trust/i.test(o.label));
+      if (yes >= 0) { l.autoTrust = false; void this.choose(id, dialog.key, yes, 'select', 'system'); }
+    }
+    if (l.ready && !l.dialog && !l.closing && l.queue.length) {
+      const next = l.queue.shift()!;
+      void this.typeText(id, next);
+    }
+    const st = this.status(id);
+    if (st === 'needs-you' && l.needsSince === null) {
+      l.needsSince = Date.now();
+      if (dialog && !this.hasApproval(id)) {
+        const keyNow = dialog.key;
+        // Only notify for questions that stay up (not the flash of a menu being answered).
+        setTimeout(() => {
+          if (this.live.get(id)?.dialog?.key !== keyNow) return;
+          void this.notify(id, {
+            title: `${row.name} asks: ${dialog.title}`.slice(0, 120), body: dialog.options.map((o) => o.label).join(' · ').slice(0, 180),
+            tag: `agent-${id}`, url: `/#/agent/${id}`, urgent: true, agentId: id, dialogKey: keyNow,
+            choices: dialog.multi ? undefined : dialog.options.slice(0, 2).map((o) => ({ index: o.index, label: o.label.slice(0, 24) })),
+          });
+        }, 2500);
+      }
+    } else if (st !== 'needs-you') l.needsSince = null;
+    const after = `${st}|${l.dialog?.key}|${l.footer.join('/')}`;
+    if (after !== before) this.emitAgent(id);
+    // Keep checking while something is pending, even with no output.
+    if (l.hookBusy || l.queue.length || l.closing) setTimeout(() => this.scheduleAnalyze(id), 400);
+  }
+
+  // ---------- hooks ----------
+
+  async hook(id: string, p: Record<string, any>, signal: AbortSignal): Promise<object | undefined> {
+    const l = this.live.get(id);
+    const row = this.store.agent(id);
+    if (!row) return undefined;
+    const ev = p.hook_event_name as string;
+    this.store.updateAgent(id, { last_active: Date.now() });
+    switch (ev) {
+      case 'UserPromptSubmit':
+        if (l) { l.hookBusy = true; l.turnStart = Date.now(); l.activity = 'Thinking…'; }
+        break;
+      case 'PreToolUse':
+        if (l) { l.hookBusy = true; l.activity = `${p.tool_name} ${summarizeTool(p.tool_name, p.tool_input)}`.slice(0, 200); }
+        break;
+      case 'PostToolUse': case 'PostToolUseFailure':
+        if (l) l.hookBusy = true;
+        break;
+      case 'SubagentStart':
+        if (l && p.agent_id) l.subagents.set(p.agent_id, { id: p.agent_id, type: p.agent_type ?? 'agent', startedAt: Date.now() });
+        break;
+      case 'SubagentStop':
+        if (l && p.agent_id) l.subagents.delete(p.agent_id);
+        break;
+      case 'Stop': case 'StopFailure': {
+        if (l) { l.hookBusy = false; l.activity = null; }
+        const took = l?.turnStart ? Date.now() - l.turnStart : 0;
+        if (l) l.turnStart = null;
+        const text = (p.last_assistant_message as string | undefined)?.trim();
+        if (text) this.store.updateAgent(id, { last_text: text.slice(0, 400), last_reply_at: Date.now() });
+        if (ev === 'StopFailure') void this.notify(id, { title: `${row.name}: error`, body: String(p.error ?? 'The turn failed').slice(0, 180), tag: `agent-${id}`, url: `/#/agent/${id}`, urgent: true });
+        else if (took > 15000) void this.notify(id, { title: `${row.name} is done`, body: (text ?? 'Finished.').slice(0, 180), tag: `agent-${id}`, url: `/#/agent/${id}` });
+        break;
+      }
+      case 'Notification':
+        if (p.notification_type === 'idle_prompt' || p.notification_type === 'permission_prompt') break; // covered by Stop / PermissionRequest
+        if (/elicitation|needs_input/.test(p.notification_type ?? '')) void this.notify(id, { title: `${row.name} needs you`, body: String(p.message ?? '').slice(0, 180), tag: `agent-${id}`, url: `/#/agent/${id}`, urgent: true });
+        break;
+      case 'PermissionRequest':
+        return this.permission(row, p, signal);
+    }
+    this.scheduleAnalyze(id);
+    this.emitAgent(id);
+    return undefined;
+  }
+
+  private permission(row: AgentRow, p: Record<string, any>, signal: AbortSignal): Promise<object | undefined> {
+    const suggestions: unknown[] = Array.isArray(p.permission_suggestions) ? p.permission_suggestions : [];
+    // Never offer a mode switch as "Always" (that's a bigger decision); keep rule and directory grants.
+    const keep = suggestions.filter((s: any) => s?.type === 'addRules' || s?.type === 'addDirectories');
+    const risk = riskTags(p.tool_name, p.tool_input);
+    const danger = isDangerous(risk);
+    const alwaysLabel = keep.map(describeSuggestion).join('; ');
+    return new Promise((resolve) => {
+      const a: Approval = {
+        id: crypto.randomBytes(6).toString('hex'), agentId: row.id, agentName: row.name, tool: p.tool_name,
+        summary: summarizeTool(p.tool_name, p.tool_input), input: p.tool_input, canAlways: keep.length > 0 && !danger, alwaysLabel,
+        risk, quickAllow: !danger, createdAt: Date.now(), suggestions: keep, resolve: () => {},
+      };
+      let done = false;
+      const finish = (out: object | undefined) => {
+        if (done) return; done = true;
+        clearTimeout(timer);
+        this.approvals.delete(a.id);
+        resolve(out);
+        this.emit('approvals');
+        this.emitAgent(row.id);
+      };
+      a.resolve = finish;
+      // Nobody answered in time: return no decision, so the normal terminal prompt stays and nothing is auto-approved.
+      const timer = setTimeout(() => finish(undefined), this.cfg.approvalTimeoutSec * 1000);
+      // Answered in the terminal (Claude cancels the hook request).
+      signal.addEventListener('abort', () => finish(undefined));
+      this.approvals.set(a.id, a);
+      const l = this.live.get(row.id);
+      if (l) { l.hookBusy = true; l.activity = `Waiting: ${a.tool} ${a.summary}`.slice(0, 200); }
+      this.emit('approvals');
+      this.emitAgent(row.id);
+      void this.notify(row.id, { title: `${row.name}: allow ${a.tool}?`, body: (risk.length ? `⚠ ${risk.join(', ')} · ` : '') + a.summary.slice(0, 180), tag: `agent-${row.id}`, url: `/#/agent/${row.id}`, approvalId: a.id, urgent: true });
+    });
+  }
+
+  decide(approvalId: string, decision: 'allow' | 'always' | 'deny', message?: string, interrupt = false, actor = 'owner') {
+    const a = this.approvals.get(approvalId);
+    if (!a) throw new HttpError(410, 'this request was already answered or expired');
+    this.store.audit(actor, `approval:${decision}`, a.agentId, { tool: a.tool, summary: a.summary, message });
+    let d: Record<string, unknown>;
+    if (decision === 'deny') d = { behavior: 'deny', message: message?.trim() || 'Denied from Command Center.', ...(interrupt ? { interrupt: true } : {}) };
+    else if (decision === 'always') {
+      if (!a.canAlways) throw new HttpError(400, 'Always is not offered for this request');
+      d = { behavior: 'allow', updatedPermissions: a.suggestions };
+    }
+    else d = { behavior: 'allow' };
+    a.resolve({ hookSpecificOutput: { hookEventName: 'PermissionRequest', decision: d } });
+  }
+
+  shutdown() {
+    for (const [id, l] of this.live) {
+      // tmux sessions keep running; direct PTYs end with us.
+      if (this.backend.kind === 'tmux') l.handle.detach(); else { l.killed = true; l.handle.kill(); this.store.updateAgent(id, { want_open: 0 }); }
+    }
+  }
+}

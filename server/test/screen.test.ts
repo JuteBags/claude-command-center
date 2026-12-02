@@ -1,0 +1,64 @@
+// Screen-parser tests against synthetic fixtures shaped like Claude Code 2.1.x screens.
+// When Claude Code changes its menus, add a fixture for the new version here.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { Screen } from '../screen.ts';
+
+const dir = path.join(import.meta.dirname, 'fixtures');
+
+async function load(name: string): Promise<Screen> {
+  const text = fs.readFileSync(path.join(dir, name), 'utf8');
+  const s = new Screen(140, 40);
+  await s.write(text.replace(/\n/g, '\r\n'));
+  return s;
+}
+
+test('trust dialog: options and cursor', async () => {
+  const d = (await load('trust.txt')).dialog();
+  assert.ok(d);
+  assert.deepEqual(d.options.map((o) => o.label), ['No, exit', 'Yes, I trust this folder']);
+  assert.equal(d.cursor, 0);
+  assert.match(d.body.join(' '), /trust/);
+});
+
+test('MCP picker: checkboxes and the submit row', async () => {
+  const d = (await load('mcp.txt')).dialog();
+  assert.ok(d);
+  assert.equal(d.multi, true);
+  assert.deepEqual(d.options.map((o) => [o.label, o.checkbox, o.checked]), [
+    ['AlphaMCP', true, false], ['BetaMCP', true, true], ['Enable selected', false, false],
+  ]);
+});
+
+test('permission prompt: numbered options, footer followed by a labelled rule', async () => {
+  const d = (await load('permission.txt')).dialog();
+  assert.ok(d);
+  assert.equal(d.title, 'Do you want to proceed?');
+  assert.equal(d.options.length, 4);
+  assert.equal(d.options[0].label, 'Yes');
+  assert.equal(d.options[3].label, 'No');
+});
+
+test('idle prompt: ready, not busy, no dialog, footer lines', async () => {
+  const s = await load('idle.txt');
+  assert.equal(s.dialog(), null);
+  assert.equal(s.ready(), true);
+  assert.equal(s.busy(), false);
+  assert.deepEqual(s.footer(), ['demo  Opus 5.5  ctx 7%', '⏸ manual mode on']);
+});
+
+test('menu-like text in the conversation is not a dialog', async () => {
+  const s = await load('false-positive.txt');
+  assert.equal(s.dialog(), null);
+  assert.equal(s.ready(), true);
+});
+
+test('exit with background tasks: title, body, three choices', async () => {
+  const d = (await load('exit-background.txt')).dialog();
+  assert.ok(d);
+  assert.equal(d.title, 'Background work is running');
+  assert.match(d.body.join('\n'), /Sleep for 300 seconds/);
+  assert.deepEqual(d.options.map((o) => o.label), ['Exit and stop tasks', 'Move to background and exit', 'Stay']);
+});

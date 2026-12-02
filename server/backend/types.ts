@@ -1,0 +1,30 @@
+// A session backend runs one real `claude` process per agent and gives us a byte stream in and out.
+// Everything above this layer (screen model, dialogs, hooks, transcript) is backend-agnostic.
+
+export interface SpawnOptions {
+  id: string;
+  cwd: string;
+  file: string;
+  args: string[];
+  env: Record<string, string>;
+  cols: number;
+  rows: number;
+}
+
+export interface SessionHandle {
+  write(data: string): void;
+  resize(cols: number, rows: number): void;
+  /** Force-stop the claude process (and its tmux session). */
+  kill(): void;
+  /** Stop watching without stopping the process (tmux only: the session keeps running). */
+  detach(): void;
+  onData(cb: (data: string) => void): void;
+  onExit(cb: (code: number | null) => void): void;
+}
+
+export interface Backend {
+  kind: 'pty' | 'tmux';
+  spawn(opts: SpawnOptions): SessionHandle;
+  /** Re-attach to a session that outlived the daemon (tmux). Returns null if it is gone. */
+  reattach(id: string, cols: number, rows: number): SessionHandle | null;
+}
