@@ -30,6 +30,20 @@ export interface AgentRow {
   hue: number;
 }
 
+export interface PasskeyRow {
+  /** Credential id, base64url. */
+  id: string;
+  name: string;
+  /** COSE public key, base64url. */
+  public_key: string;
+  counter: number;
+  /** JSON array of transports, or null. */
+  transports: string | null;
+  backed_up: number;
+  created_at: number;
+  last_used: number | null;
+}
+
 export class Store {
   db: DatabaseSync;
   constructor(file = path.join(CCC_HOME, 'ccc.db')) {
@@ -46,6 +60,14 @@ export class Store {
         action TEXT NOT NULL, agent_id TEXT, detail TEXT
       );
       CREATE TABLE IF NOT EXISTS push_subs (endpoint TEXT PRIMARY KEY, json TEXT NOT NULL, created_at INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS passkeys (
+        id TEXT PRIMARY KEY, name TEXT NOT NULL, public_key TEXT NOT NULL, counter INTEGER NOT NULL DEFAULT 0,
+        transports TEXT, backed_up INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, last_used INTEGER
+      );
+      CREATE TABLE IF NOT EXISTS sessions (
+        id_hash TEXT PRIMARY KEY, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL,
+        last_seen INTEGER NOT NULL, ua TEXT, how TEXT NOT NULL DEFAULT 'code'
+      );
     `);
     // Columns added after v0.1.0.
     const cols = (this.db.prepare('PRAGMA table_info(agents)').all() as { name: string }[]).map((c) => c.name);
@@ -57,7 +79,42 @@ export class Store {
     add('last_reply_at', 'INTEGER NOT NULL DEFAULT 0');
     add('icon', 'INTEGER NOT NULL DEFAULT -1');
     add('hue', 'INTEGER NOT NULL DEFAULT -1');
+    const scols = (this.db.prepare('PRAGMA table_info(sessions)').all() as { name: string }[]).map((c) => c.name);
+    if (!scols.includes('how')) this.db.exec("ALTER TABLE sessions ADD COLUMN how TEXT NOT NULL DEFAULT 'code'");
   }
+
+  // ---- passkeys (WebAuthn credentials for the public login) ----
+  passkeys(): PasskeyRow[] {
+    return this.db.prepare('SELECT * FROM passkeys ORDER BY created_at').all() as unknown as PasskeyRow[];
+  }
+  passkey(id: string): PasskeyRow | undefined {
+    return this.db.prepare('SELECT * FROM passkeys WHERE id = ?').get(id) as unknown as PasskeyRow | undefined;
+  }
+  addPasskey(p: Omit<PasskeyRow, 'last_used'>) {
+    this.db.prepare('INSERT INTO passkeys (id, name, public_key, counter, transports, backed_up, created_at) VALUES (?,?,?,?,?,?,?)')
+      .run(p.id, p.name, p.public_key, p.counter, p.transports, p.backed_up, p.created_at);
+  }
+  usedPasskey(id: string, counter: number) {
+    this.db.prepare('UPDATE passkeys SET counter = ?, last_used = ? WHERE id = ?').run(counter, Date.now(), id);
+  }
+  dropPasskey(id: string) { this.db.prepare('DELETE FROM passkeys WHERE id = ?').run(id); }
+
+  // ---- public-login sessions (only the SHA-256 of the cookie is stored) ----
+  addSession(idHash: string, expiresAt: number, ua: string | null, how: 'code' | 'passkey') {
+    const now = Date.now();
+    this.db.prepare('DELETE FROM sessions WHERE expires_at < ?').run(now);
+    this.db.prepare('INSERT INTO sessions (id_hash, created_at, expires_at, last_seen, ua, how) VALUES (?,?,?,?,?,?)').run(idHash, now, expiresAt, now, ua, how);
+  }
+  /** How a valid session was opened ('code' | 'passkey'), or null. Valid = not expired, used within `idleMs`. */
+  checkSession(idHash: string, idleMs: number): 'code' | 'passkey' | null {
+    const now = Date.now();
+    const r = this.db.prepare('SELECT expires_at, last_seen, how FROM sessions WHERE id_hash = ?').get(idHash) as { expires_at: number; last_seen: number; how: 'code' | 'passkey' } | undefined;
+    if (!r || r.expires_at < now || now - r.last_seen > idleMs) return null;
+    if (now - r.last_seen > 60_000) this.db.prepare('UPDATE sessions SET last_seen = ? WHERE id_hash = ?').run(now, idHash);
+    return r.how;
+  }
+  dropSession(idHash: string) { this.db.prepare('DELETE FROM sessions WHERE id_hash = ?').run(idHash); }
+  dropAllSessions() { this.db.prepare('DELETE FROM sessions').run(); }
 
   agents(includeArchived = false): AgentRow[] {
     const sql = includeArchived ? 'SELECT * FROM agents ORDER BY created_at' : 'SELECT * FROM agents WHERE archived = 0 ORDER BY created_at';

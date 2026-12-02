@@ -38,6 +38,16 @@ export interface Config {
   terminal: { cols: number; rows: number };
   /** Added to every agent's system prompt (empty string to turn off). */
   appendSystemPrompt: string;
+  /** Public listener (127.0.0.1 only) for Tailscale Funnel: passkey or password + TOTP login. null = off. */
+  publicPort: number | null;
+  /** Host names the public listener answers to (the Funnel name, e.g. box.tailnet.ts.net). Set by box-install. */
+  publicHosts: string[];
+  /** Public sessions: lifetime after a code sign-in, after a passkey sign-in, and how long one may sit unused. */
+  sessionHours: number;
+  passkeySessionHours: number;
+  sessionIdleHours: number;
+  /** After 5 wrong codes in a row, block that IP for this long. */
+  ipBlockMinutes: number;
   /** Voice notes through Claude's own /voice dictation (Linux + tmux + PulseAudio). 'auto' = on when possible. */
   voice: boolean | 'auto';
 }
@@ -73,6 +83,12 @@ export function defaultConfig(): Config {
     health: [],
     terminal: { cols: 120, rows: 40 },
     voice: 'auto',
+    publicPort: null,
+    publicHosts: [],
+    sessionHours: 12,
+    passkeySessionHours: 24 * 7,
+    sessionIdleHours: 24,
+    ipBlockMinutes: 60,
     appendSystemPrompt: 'You are being supervised from a phone through Claude Command Center. Write your final answer to the user in Markdown: short headings, lists and tables where they help. To show an image (a chart, screenshot or plot you made or found), embed it with its absolute path, like ![caption](/absolute/path/to/image.png), so it shows inline without the user opening files.',
   };
 }

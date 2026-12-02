@@ -14,6 +14,9 @@ import { hostInfo, type HostInfo } from './host.ts';
 import * as files from './files.ts';
 import { slashCommands } from './commands.ts';
 import { parseWav } from './voice.ts';
+import type { Duplex } from 'node:stream';
+import { passkeyHandler } from './passkeys.ts';
+import { readAuth, writeAuth, matchTotp, useRecoveryCode, Guard, SESSION_COOKIE, sessionHash, newSessionId } from './auth.ts';
 import { claudeConfigDir } from './config.ts';
 
 export interface RuleSet { allow: string[]; ask: string[]; deny: string[] }
@@ -75,20 +78,84 @@ async function readBody(req: http.IncomingMessage, limit = 1_000_000): Promise<a
 }
 
 export function startServer(cfg: Config, secrets: Secrets, store: Store, mgr: AgentManager, pusher: Pusher) {
+  // Two listeners. PRIVATE (cfg.port, loopback): owner token, CLI, Claude's hooks, SSH-tunnel access.
+  // PUBLIC (cfg.publicPort, the Tailscale Funnel target): passkey or password + TOTP sessions; no hooks, no token.
   const allowedHosts = new Set(['localhost', '127.0.0.1', '[::1]', ...cfg.allowedHosts.map((h) => h.toLowerCase())]);
-  const hostOk = (req: http.IncomingMessage) => {
-    const h = (req.headers.host ?? '').toLowerCase().replace(/:\d+$/, '');
-    return allowedHosts.has(h);
-  };
-  const authed = (req: http.IncomingMessage) => {
+  const publicHosts = new Set(cfg.publicHosts.map((h) => h.toLowerCase()));
+  const hostOf = (req: http.IncomingMessage) => (req.headers.host ?? '').toLowerCase().replace(/:\d+$/, '');
+  const hostOk = (req: http.IncomingMessage, pub: boolean) => (pub ? publicHosts : allowedHosts).has(hostOf(req));
+  const sessionIdle = cfg.sessionIdleHours * 3600_000;
+  const authed = (req: http.IncomingMessage, pub: boolean) => {
+    if (pub) return sessionHow(req) !== null;
     const bearer = /^Bearer (.+)$/.exec(req.headers.authorization ?? '')?.[1];
     return eq(bearer, secrets.token) || eq(cookie(req, 'ccc'), secrets.token);
   };
-  const originOk = (req: http.IncomingMessage) => {
+  const originOk = (req: http.IncomingMessage, pub = false) => {
     const o = req.headers.origin;
-    if (!o) return true; // CLI / curl
-    try { return new URL(o).host.toLowerCase() === (req.headers.host ?? '').toLowerCase(); } catch { return false; }
+    if (!o) return !pub; // CLI / curl on the private side; browsers always send Origin on the public side
+    try {
+      const u = new URL(o);
+      if (pub && u.protocol !== 'https:') return false;
+      return u.host.toLowerCase() === (req.headers.host ?? '').toLowerCase();
+    } catch { return false; }
   };
+  /** How this public session was opened ('code' | 'passkey'), or null when there is none. */
+  function sessionHow(req: http.IncomingMessage) {
+    const sid = cookie(req, SESSION_COOKIE);
+    return sid ? store.checkSession(sessionHash(sid), sessionIdle) : null;
+  }
+  // Codes are fenced by a Guard (per-IP, global delay, daily budget). Passkeys can't be guessed, so they
+  // get a separate, looser guard that only stops floods.
+  const codeGuard = new Guard({ ipBlockMinutes: cfg.ipBlockMinutes });
+  codeGuard.onIpBlock = (ip) => store.audit('system', 'login-ip-blocked', null, { ip, minutes: cfg.ipBlockMinutes });
+  codeGuard.onLock = () => {
+    store.audit('system', 'login-locked', null, { reason: 'daily wrong-code budget used up' });
+    mgr.emit('toast', { level: 'warn', text: 'Code sign-in paused: too many wrong codes today' });
+    void pusher.send({ title: 'CCC: too many wrong sign-in codes', body: 'Code sign-in is paused for the day. Passkeys still work. Run `ccc unlock` to reset.', tag: 'ccc-auth', url: '/' });
+  };
+  const passkeyGuard = new Guard({ perIp: 20, perDay: 500, queue: 8 }, null);
+  // Funnel puts the real client address in X-Forwarded-For; the socket peer is always tailscaled (loopback).
+  const clientIp = (req: http.IncomingMessage) => String(req.headers['x-forwarded-for'] ?? req.socket.remoteAddress ?? '').split(',')[0].trim().slice(0, 64);
+
+  /** Start a public session after a sign-in. Code sessions are short; passkey sessions last longer. */
+  function startSession(req: http.IncomingMessage, res: http.ServerResponse, how: 'code' | 'passkey', detail?: string) {
+    const sid = newSessionId();
+    const ua = String(req.headers['user-agent'] ?? '').slice(0, 200);
+    const hours = how === 'passkey' ? cfg.passkeySessionHours : cfg.sessionHours;
+    store.addSession(sessionHash(sid), Date.now() + hours * 3600_000, ua, how);
+    store.audit('owner', 'login', null, { via: `public:${how}`, detail, ip: clientIp(req), ua });
+    res.writeHead(200, {
+      'content-type': 'application/json', 'cache-control': 'no-store',
+      'set-cookie': `${SESSION_COOKIE}=${sid}; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=${hours * 3600}`,
+    });
+    res.end(JSON.stringify({ ok: true, how }));
+  }
+
+  const passkeyRoutes = passkeyHandler({ store, guard: passkeyGuard, readBody, json, hostOf, clientIp, sessionHow, startSession });
+
+  /** POST /api/login {code}: a 6-digit authenticator code, or a recovery code. */
+  async function login(req: http.IncomingMessage, res: http.ServerResponse) {
+    const b = await readBody(req, 4096);
+    if (!readAuth()) return json(res, 503, { error: 'code sign-in is not set up; run `ccc totp` on the box' });
+    const code = String(b.code ?? '').replace(/\s/g, '').slice(0, 20);
+    const ip = clientIp(req);
+    const r = await codeGuard.run(ip, () => {
+      const a = readAuth()!;
+      const step = matchTotp(a.totpSecret, code);
+      if (step >= 0) {
+        if (step <= a.lastStep) return false; // each code works once
+        a.lastStep = step; writeAuth(a); return true;
+      }
+      if (useRecoveryCode(a, code)) { writeAuth(a); store.audit('owner', 'recovery-code-used', null, { left: a.recoveryHashes.length }); return true; }
+      return false;
+    }, (ok) => ok);
+    if (!r.ok) return json(res, r.status, { error: r.error });
+    if (!r.value) {
+      store.audit('public', 'login-failed', null, { ip, ua: String(req.headers['user-agent'] ?? '').slice(0, 200) });
+      return json(res, 401, { error: 'that code did not work' });
+    }
+    return startSession(req, res, 'code');
+  }
 
   let host: HostInfo | null = null;
 
@@ -230,11 +297,16 @@ export function startServer(cfg: Config, secrets: Secrets, store: Store, mgr: Ag
     fs.createReadStream(file).pipe(res);
   }
 
-  const server = http.createServer(async (req, res) => {
+  const handler = (pub: boolean) => async (req: http.IncomingMessage, res: http.ServerResponse) => {
     const url = new URL(req.url ?? '/', 'http://local');
+    if (pub) {
+      res.setHeader('strict-transport-security', 'max-age=31536000');
+      res.setHeader('x-frame-options', 'DENY');
+    }
     try {
-      // Claude Code's HTTP hooks. Token-checked; no cookie.
+      // Claude Code's HTTP hooks. Token-checked; no cookie. Never on the public side.
       const hook = /^\/hook\/([a-f0-9]+)$/.exec(url.pathname);
+      if (hook && pub) return json(res, 404, { error: 'not found' });
       if (hook && req.method === 'POST') {
         if (!eq(req.headers['x-ccc-token'] as string | undefined, secrets.hookToken)) return json(res, 401, { error: 'bad hook token' });
         const payload = await readBody(req, 5_000_000);
@@ -245,8 +317,21 @@ export function startServer(cfg: Config, secrets: Secrets, store: Store, mgr: Ag
         if (out) return json(res, 200, out);
         res.writeHead(200); return res.end();
       }
-      if (!hostOk(req)) return json(res, 421, { error: 'unknown Host header; add it to allowedHosts in config.json' });
+      if (!hostOk(req, pub)) return json(res, 421, { error: 'unknown Host header; add it to allowedHosts in config.json' });
+      if (pub && url.pathname.startsWith('/api/auth/') || pub && url.pathname === '/api/login' || pub && url.pathname === '/api/logout') {
+        if (req.method !== 'GET' && (!originOk(req, true) || req.headers['x-ccc'] !== '1')) return json(res, 403, { error: 'bad origin' });
+        if (url.pathname === '/api/login' && req.method === 'POST') return await login(req, res);
+        if (url.pathname === '/api/logout' && req.method === 'POST') {
+          const sid = cookie(req, SESSION_COOKIE);
+          if (sid) store.dropSession(sessionHash(sid));
+          res.writeHead(200, { 'content-type': 'application/json', 'set-cookie': `${SESSION_COOKIE}=; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=0` });
+          return res.end('{"ok":true}');
+        }
+        const handled = await passkeyRoutes(req, res, url);
+        if (handled !== false) return;
+      }
       if (url.pathname === '/login') {
+        if (pub) return json(res, 404, { error: 'not found' });
         if (!eq(url.searchParams.get('token') ?? undefined, secrets.token)) return json(res, 401, { error: 'bad token' });
         res.writeHead(302, {
           'set-cookie': `ccc=${encodeURIComponent(secrets.token)}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${60 * 60 * 24 * 30}`,
@@ -256,8 +341,8 @@ export function startServer(cfg: Config, secrets: Secrets, store: Store, mgr: Ag
         return res.end();
       }
       if (url.pathname.startsWith('/api/')) {
-        if (!authed(req)) return json(res, 401, { error: 'login required' });
-        if (!originOk(req)) return json(res, 403, { error: 'bad origin' });
+        if (!authed(req, pub)) return json(res, 401, { error: 'login required', login: pub ? 'public' : 'token' });
+        if (!originOk(req, pub && req.method !== 'GET')) return json(res, 403, { error: 'bad origin' });
         return await api(req, res, url);
       }
       return serveStatic(res, url.pathname);
@@ -266,7 +351,8 @@ export function startServer(cfg: Config, secrets: Secrets, store: Store, mgr: Ag
       if (status === 500) console.error('[http]', e);
       if (!res.headersSent) json(res, status, { error: e?.message ?? 'error' });
     }
-  });
+  };
+  const server = http.createServer(handler(false));
 
   // ---------- WebSocket ----------
   const wss = new WebSocketServer({ noServer: true, maxPayload: 1_000_000 });
@@ -275,9 +361,9 @@ export function startServer(cfg: Config, secrets: Secrets, store: Store, mgr: Ag
   const send = (c: Client, msg: unknown) => { if (c.ws.readyState === c.ws.OPEN) c.ws.send(JSON.stringify(msg)); };
   const broadcast = (msg: unknown) => { const s = JSON.stringify(msg); for (const c of clients) if (c.ws.readyState === c.ws.OPEN) c.ws.send(s); };
 
-  server.on('upgrade', (req, socket, head) => {
+  const upgrade = (pub: boolean) => (req: http.IncomingMessage, socket: Duplex, head: Buffer) => {
     const url = new URL(req.url ?? '/', 'http://local');
-    if (url.pathname !== '/ws' || !hostOk(req) || !authed(req) || !originOk(req)) { socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n'); return socket.destroy(); }
+    if (url.pathname !== '/ws' || !hostOk(req, pub) || !authed(req, pub) || !originOk(req, pub)) { socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n'); return socket.destroy(); }
     wss.handleUpgrade(req, socket, head, (ws) => {
       const c: Client = { ws, id: crypto.randomBytes(6).toString('hex'), term: null };
       clients.add(c);
@@ -300,7 +386,8 @@ export function startServer(cfg: Config, secrets: Secrets, store: Store, mgr: Ag
       });
       ws.on('close', () => { clients.delete(c); mgr.setFocus(c.id, null); });
     });
-  });
+  };
+  server.on('upgrade', upgrade(false));
 
   mgr.on('agent', (agent) => broadcast({ type: 'agent', agent }));
   mgr.on('agents', () => broadcast({ type: 'agents', agents: mgr.views() }));
@@ -319,5 +406,15 @@ export function startServer(cfg: Config, secrets: Secrets, store: Store, mgr: Ag
   setInterval(() => { if (clients.size) void refreshHost(); }, 5000).unref();
 
   server.listen(cfg.port, cfg.bind);
+  if (cfg.publicPort) {
+    if (!readAuth() && !store.passkeys().length) console.error('[ccc] public listener NOT started: no login set up yet. Run `ccc passwd` (and `ccc passkey-link`), then restart.');
+    else if (!publicHosts.size) console.error('[ccc] public listener NOT started: publicHosts is empty in config.json (the Funnel name).');
+    else {
+      const pubServer = http.createServer(handler(true));
+      pubServer.on('upgrade', upgrade(true));
+      pubServer.listen(cfg.publicPort, '127.0.0.1');
+      console.log(`[ccc] public listener on 127.0.0.1:${cfg.publicPort} for ${[...publicHosts].join(', ')}`);
+    }
+  }
   return server;
 }

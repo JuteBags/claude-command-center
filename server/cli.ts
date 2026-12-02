@@ -16,7 +16,46 @@ const HELP = `ccc: Claude Command Center
   ccc approvals                      pending permission requests
   ccc allow <id> [--always]          answer one
   ccc deny <id> [reason...]
+
+  Public login (Tailscale Funnel):
+  ccc totp [--label EMAIL]          set up sign-in codes: QR for Google Authenticator + recovery codes (shown once)
+  ccc unlock                         clear the wrong-code counters
+  ccc sessions --revoke              sign out every browser
 `;
+
+async function ask(prompt: string): Promise<string> {
+  const rl = (await import('node:readline')).createInterface({ input: process.stdin, output: process.stdout });
+  return new Promise((resolve) => rl.question(prompt, (a) => { rl.close(); resolve(a.trim()); }));
+}
+
+/** Set up code sign-in: a TOTP secret shown once as a QR, confirmed with a first code; recovery codes shown once. */
+async function totpSetup(label: string | undefined) {
+  if (!process.stdin.isTTY) throw new Error('run `ccc totp` in a terminal (it shows secrets once)');
+  const auth = await import('./auth.ts');
+  if (auth.readAuth() && (await ask('Code sign-in is already set up. Replace it (old app entry and recovery codes stop working)? [y/N] ')).toLowerCase() !== 'y') return;
+  const QR = (await import('qrcode')).default;
+  const name = (label ?? (await ask('Label for the authenticator app (e.g. your email) [owner]: '))) || 'owner';
+  const secret = auth.newTotpSecret();
+  const uri = auth.otpauthUri(secret, name);
+  console.log('\nScan this with Google Authenticator (or any authenticator app):\n');
+  console.log(await QR.toString(uri, { type: 'terminal', small: true }));
+  console.log(`Or enter the key by hand: ${secret.replace(/(.{4})/g, '$1 ').trim()}\n`);
+  for (let tries = 0; ; tries++) {
+    const code = await ask('Code from the app (to confirm): ');
+    const step = auth.matchTotp(secret, code.replace(/\s/g, ''));
+    if (step >= 0) {
+      const rec = auth.newRecoveryCodes();
+      auth.writeAuth({ label: name, totpSecret: secret, lastStep: step, recoveryHashes: rec.hashes });
+      console.log('\nSaved. Recovery codes, shown ONCE (each works once in place of an app code). Keep them safe:\n');
+      for (const c of rec.codes) console.log(`   ${c}`);
+      console.log('\nSign in at the public URL with a code, then add your fingerprint (passkey) from there.');
+      console.log('Restart cccd if the public listener was waiting for a sign-in method.');
+      return;
+    }
+    if (tries >= 2) throw new Error('codes did not match; nothing saved. Check the phone clock and run `ccc totp` again');
+    console.log('That code does not match; try the next one.');
+  }
+}
 
 function args(argv: string[]) {
   const pos: string[] = [];
@@ -26,7 +65,7 @@ function args(argv: string[]) {
     if (a.startsWith('--')) {
       const k = a.slice(2);
       const next = argv[i + 1];
-      if (next !== undefined && !next.startsWith('--') && !['mkdir', 'kill', 'always', 'dev'].includes(k)) { flags[k] = next; i++; } else flags[k] = true;
+      if (next !== undefined && !next.startsWith('--') && !['mkdir', 'kill', 'always', 'dev', 'revoke'].includes(k)) { flags[k] = next; i++; } else flags[k] = true;
     } else if (a === '-n') { flags.n = argv[++i]; } else pos.push(a);
   }
   return { pos, flags };
@@ -96,6 +135,14 @@ export async function cli(argv: string[]) {
     }
     case 'allow': await call('POST', `/api/approvals/${pos[0]}`, { decision: flags.always ? 'always' : 'allow' }); return console.log('allowed');
     case 'deny': await call('POST', `/api/approvals/${pos[0]}`, { decision: 'deny', message: pos.slice(1).join(' ') || undefined }); return console.log('denied');
+    case 'totp': return totpSetup(typeof flags.label === 'string' ? flags.label : undefined);
+    case 'unlock': { (await import('./auth.ts')).unlockGuard(); return console.log('wrong-code counters cleared (restart cccd to apply)'); }
+    case 'sessions': {
+      if (!flags.revoke) throw new Error('usage: ccc sessions --revoke');
+      const { Store } = await import('./db.ts');
+      new Store().dropAllSessions();
+      return console.log('every public session is signed out');
+    }
     case undefined: case 'help': case '--help': case '-h': return console.log(HELP);
     default: throw new Error(`unknown command "${cmd}"\n\n${HELP}`);
   }
