@@ -15,6 +15,24 @@ function tmux(args: string[], env?: Record<string, string>): string {
   return execFileSync('tmux', [...SOCKET, ...args], { encoding: 'utf8', env: env ?? process.env });
 }
 
+/**
+ * Run a tmux command that may START the tmux server. Under systemd (cccd as a user service) the server is put
+ * in its own scope, so it isn't part of ccc.service: restarts and updates never touch the agents, and systemd
+ * doesn't warn about "left-over processes".
+ */
+export function tmuxMaybeStartingServer(args: string[], env?: Record<string, string>): string {
+  const running = (() => { try { execFileSync('tmux', [...SOCKET, 'ls'], { stdio: 'ignore' }); return true; } catch { return false; } })();
+  if (!running && process.env.INVOCATION_ID && hasSystemdRun()) {
+    return execFileSync('systemd-run', ['--user', '--scope', '--quiet', '--collect', 'tmux', ...SOCKET, ...args], { encoding: 'utf8', env: env ?? process.env });
+  }
+  return tmux(args, env);
+}
+let systemdRun: boolean | null = null;
+function hasSystemdRun(): boolean {
+  if (systemdRun === null) { try { execFileSync('systemd-run', ['--version'], { stdio: 'ignore' }); systemdRun = true; } catch { systemdRun = false; } }
+  return systemdRun;
+}
+
 export class TmuxBackend implements Backend {
   kind = 'tmux' as const;
 
@@ -23,7 +41,7 @@ export class TmuxBackend implements Backend {
     const envArgs = Object.entries(o.env)
       .filter(([k]) => k.startsWith('CCC_') || k.startsWith('PULSE_') || k === 'TERM' || k === 'COLORTERM')
       .flatMap(([k, v]) => ['-e', `${k}=${v}`]);
-    tmux(['new-session', '-d', '-s', name, '-x', String(o.cols), '-y', String(o.rows), '-c', o.cwd, ...envArgs, '--', o.file, ...o.args], o.env);
+    tmuxMaybeStartingServer(['new-session', '-d', '-s', name, '-x', String(o.cols), '-y', String(o.rows), '-c', o.cwd, ...envArgs, '--', o.file, ...o.args], o.env);
     // A claude that dies at once (not found, bad flag) takes its session with it: say so instead of "created".
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 400);
     if (!this.exists(o.id)) throw new Error(`claude exited immediately (${o.file}); run it by hand in ${o.cwd} to see why`);

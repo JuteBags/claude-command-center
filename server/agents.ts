@@ -195,6 +195,9 @@ export class HttpError extends Error {
 export class AgentManager extends EventEmitter {
   private live = new Map<string, Live>();
   private history = new Map<string, TranscriptReader>();
+  /** Set by shutdown(): terminal clients ending now are not agents exiting. */
+  private stopping = false;
+  private reattaches = new Map<string, number[]>();
   private approvals = new Map<string, Approval>();
 
   private cfg: Config;
@@ -213,11 +216,15 @@ export class AgentManager extends EventEmitter {
 
   /** Re-attach agents whose sessions outlived the daemon (tmux). Others are marked closed. */
   restore() {
+    // Trust what is really running, not what was recorded: any agent whose tmux session is alive gets
+    // attached (and marked open), even if an earlier bug recorded it as closed.
     for (const row of this.store.agents()) {
-      if (!row.want_open) continue;
       const h = this.backend.reattach(row.id, this.cfg.terminal.cols, this.cfg.terminal.rows);
-      if (h) { this.attachLive(row, h, false); console.log(`[ccc] re-attached ${row.name}`); }
-      else this.store.updateAgent(row.id, { want_open: 0 });
+      if (h) {
+        if (!row.want_open) this.store.updateAgent(row.id, { want_open: 1 });
+        this.attachLive(row, h, false);
+        console.log(`[ccc] re-attached ${row.name}`);
+      } else if (row.want_open) this.store.updateAgent(row.id, { want_open: 0 });
     }
   }
 
@@ -421,8 +428,27 @@ export class AgentManager extends EventEmitter {
   }
 
   private onExit(id: string, code: number | null) {
+    // The daemon is stopping: our terminal clients end, the agents (tmux) don't. Record nothing.
+    if (this.stopping) return;
     const l = this.live.get(id);
     if (!l) return;
+    // tmux: our attached client ending is not Claude ending. If the session is still there, attach again.
+    // (At most 3 times a minute, so a client that can't stay attached doesn't spin.)
+    const recent = (this.reattaches.get(id) ?? []).filter((t) => Date.now() - t < 60_000);
+    if (this.backend.kind === 'tmux' && !l.closing && !l.killed && recent.length < 3) {
+      this.reattaches.set(id, [...recent, Date.now()]);
+      const row = this.store.agent(id);
+      const h = row ? this.backend.reattach(id, this.cfg.terminal.cols, this.cfg.terminal.rows) : null;
+      if (row && h) {
+        if (l.analyzeTimer) clearTimeout(l.analyzeTimer);
+        if (l.closeTimer) clearTimeout(l.closeTimer);
+        l.reader.stop();
+        this.live.delete(id);
+        this.attachLive(row, h, false);
+        this.store.audit('system', 'reattach', id, { code });
+        return;
+      }
+    }
     if (l.analyzeTimer) clearTimeout(l.analyzeTimer);
     if (l.closeTimer) clearTimeout(l.closeTimer);
     this.voice.dropSink(id);
@@ -998,6 +1024,7 @@ export class AgentManager extends EventEmitter {
   }
 
   shutdown() {
+    this.stopping = true;
     for (const [id, l] of this.live) {
       // tmux sessions keep running; direct PTYs end with us.
       if (this.backend.kind === 'tmux') l.handle.detach(); else { l.killed = true; l.handle.kill(); this.store.updateAgent(id, { want_open: 0 }); }

@@ -11,6 +11,7 @@ import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { CCC_HOME } from './config.ts';
+import { tmuxMaybeStartingServer } from './backend/tmux.ts';
 
 export const RATE = 16000;
 const PULSE_SESSION = 'ccc-pulse';
@@ -122,7 +123,7 @@ export class VoiceRig {
     const cmd = `echo $$ > ${q(path.join(this.dir, 'pulse.pid'))}; XDG_RUNTIME_DIR=${q(this.dir)} exec pulseaudio -n --daemonize=no --exit-idle-time=-1 --use-pid-file=no --disallow-exit `
       + `-L ${q(`module-native-protocol-unix socket=${this.sock} auth-anonymous=1`)}`;
     try { execFileSync('tmux', ['-L', 'ccc', 'kill-session', '-t', PULSE_SESSION], { stdio: 'ignore' }); } catch { /* none */ }
-    execFileSync('tmux', ['-L', 'ccc', 'new-session', '-d', '-s', PULSE_SESSION, 'sh', '-c', cmd]);
+    tmuxMaybeStartingServer(['new-session', '-d', '-s', PULSE_SESSION, 'sh', '-c', cmd]);
     for (let i = 0; i < 30; i++) {
       if (this.running()) return;
       await new Promise((r) => setTimeout(r, 100));

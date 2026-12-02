@@ -49,6 +49,10 @@ APT_PKGS=(tmux sox pulseaudio pulseaudio-utils libsox-fmt-pulse curl ca-certific
 # Some mirrors hang (seen on NeevCloud): fail fast instead of waiting forever.
 APT_OPTS=(-o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o Acquire::Retries=2 -o DPkg::Lock::Timeout=120)
 
+# Restart the service at most once per run (each restart re-attaches every agent).
+RESTART_PENDING=0
+restart_once() { [ "$RESTART_PENDING" = 1 ] || return 0; RESTART_PENDING=0; run systemctl --user restart ccc.service; [ "$DRY" = 1 ] || note "ccc.service restarted"; }
+
 say()  { printf '\n\033[1m==> %s\033[0m\n' "$*"; }
 note() { printf '    %s\n' "$*"; }
 warn() { printf '\033[33m    ! %s\033[0m\n' "$*"; }
@@ -216,8 +220,8 @@ EOF
   record "file:$UNIT"
   run systemctl --user daemon-reload
   run systemctl --user enable ccc.service
-  run systemctl --user restart ccc.service
-  [ "$DRY" = 1 ] || note "ccc.service (re)started"
+  RESTART_PENDING=1   # one restart, after the config is final (step 8 or the end)
+  note "ccc.service enabled; it restarts once at the end"
 fi
 
 # ---------------------------------------------------------------- 6. tailscale
@@ -271,7 +275,7 @@ elif [ ! -f "$CCC_HOME/auth.json" ]; then say "8/8 Funnel: NOT turned on until s
 elif [ -z "${DNS:-}" ]; then say "8/8 Funnel: waiting for the Tailscale login"
 else
   say "8/8 Funnel: https://$DNS → 127.0.0.1:$PUBLIC_PORT"
-  run systemctl --user restart ccc.service   # picks up publicHosts + sign-in → starts the public listener
+  restart_once   # picks up publicHosts + sign-in → starts the public listener
   # Already on (an update re-run, possibly from the app with no terminal): nothing to do, no sudo needed.
   if recorded "funnel:$PUBLIC_PORT" && tailscale funnel status 2>/dev/null | grep -q "127.0.0.1:$PUBLIC_PORT"; then FUNNEL_ON=1; note "already on"; else FUNNEL_ON=0; fi
   SUDO_N=""; [ -t 0 ] || SUDO_N="-n"   # no terminal: never wait on a sudo password prompt
@@ -306,9 +310,14 @@ if [ "$GH" = 1 ] && [ "$CI" = 0 ] && [ "$DRY" = 0 ] && command -v gh >/dev/null 
   note "          (shows a code; enter it at https://github.com/login/device)"
   note "  scoped: create a fine-grained token at https://github.com/settings/personal-access-tokens, then"
   note "          gh auth login --with-token   (paste it, Enter, Ctrl-D) && gh auth setup-git"
-  git config --global user.name >/dev/null 2>&1 || note "  and:    git config --global user.name \"Your Name\"; git config --global user.email you@example.com"
+fi
+if [ "$GH" = 1 ] && [ "$CI" = 0 ] && [ "$DRY" = 0 ] && { ! git config --global user.name >/dev/null 2>&1 || ! git config --global user.email >/dev/null 2>&1; }; then
+  say "Git identity (commits made on this box use it)"
+  git config --global user.name >/dev/null 2>&1 || note "git config --global user.name \"Your Name\""
+  git config --global user.email >/dev/null 2>&1 || note "git config --global user.email you@example.com   (not set: commits would fail or use ubuntu@host)"
 fi
 
+restart_once
 say "Checks"
 [ "$DRY" = 1 ] || "$NODE" "$APP/bin/ccc.mjs" doctor $([ "$CI" = 1 ] && echo --ci) || true
 if [ "$PUBLIC" = 1 ] && [ -n "${DNS:-}" ]; then
