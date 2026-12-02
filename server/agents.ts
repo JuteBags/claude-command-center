@@ -16,6 +16,33 @@ import { plainText } from './push.ts';
 import { riskTags, isDangerous, type RiskTag } from './risk.ts';
 import { VoiceRig, silence, RATE } from './voice.ts';
 
+const MAX_VOICE_SECONDS = 180;
+export type VoiceState =
+  | { state: 'preparing' | 'listening' }
+  | { state: 'transcribing'; partial?: string }
+  | { state: 'done'; heard: string; submitted: boolean }
+  | { state: 'error'; error: string };
+export interface VoiceTake {
+  push(pcm: Buffer): void;
+  end(): void;
+  cancel(): void;
+  result: Promise<{ heard: string; submitted: boolean }>;
+}
+
+/** "1m 20s" / "45s". */
+function fmtDuration(ms: number): string {
+  const s = Math.round(ms / 1000);
+  return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${s % 60 ? `${s % 60}s` : ''}`.trim();
+}
+
+/** 2–5 short lines from a final answer for a notification: its bullet points, else its first sentences. */
+export function summaryPoints(md: string, max = 5): string {
+  const text = md.replace(/```[\s\S]*?```/g, ' ');
+  const bullets = text.split(/\r?\n/).map((l) => /^\s{0,3}(?:[-*+]|\d+[.)])\s+(.*)$/.exec(l)?.[1]?.trim()).filter((l): l is string => !!l && l.length > 2);
+  const pick = bullets.length >= 2 ? bullets : plainText(text).split(/(?<=[.!?])\s+/).filter((s) => s.length > 2);
+  return pick.slice(0, max).map((l) => `• ${plainText(l).slice(0, 90)}`).join('\n');
+}
+
 /** The menu the UI should show: not one we are already answering, nor the trust prompt we auto-answer. */
 function shownDialog(l: Live): Dialog | null {
   const d = l.dialog;
@@ -429,7 +456,8 @@ export class AgentManager extends EventEmitter {
   private async notify(agentId: string, p: PushPayload) {
     const row = this.store.agent(agentId);
     if (!row || !row.notify || this.isWatched(agentId)) return;
-    p = { ...p, title: plainText(p.title).slice(0, 120), body: plainText(p.body).slice(0, 180) };
+    // Plain text, but keep line breaks (the idle summary is a few bullet lines).
+    p = { ...p, title: plainText(p.title).slice(0, 120), body: p.body.split('\n').map((l) => plainText(l)).filter(Boolean).join('\n').slice(0, 400) };
     // Also to open pages: browsers without a push service (e.g. Chromium forks such as Comet) can still
     // show it as a system notification while the app is open in a background tab.
     this.emit('notify', p);
@@ -539,76 +567,134 @@ export class AgentManager extends EventEmitter {
   }
 
   /**
-   * Dictate a voice note with Claude's own /voice: play the PCM into this agent's virtual mic between two
-   * Space taps, then let Claude transcribe and submit it. Returns what Claude heard ('' if nothing).
+   * Dictate a whole recording at once (the upload path): the same as a live take that gets all its audio
+   * up front. Returns what Claude heard ('' if nothing).
    */
   async dictate(idOrName: string, pcm: Buffer, actor = 'owner'): Promise<{ heard: string; submitted: boolean }> {
-    if (!this.voice.available) throw new HttpError(501, this.voice.reason ?? 'voice is not available');
     const seconds = pcm.length / 2 / RATE;
     if (seconds < 0.3) throw new HttpError(400, 'that recording is empty');
-    if (seconds > 180) throw new HttpError(413, 'keep voice notes under 3 minutes');
+    if (seconds > MAX_VOICE_SECONDS) throw new HttpError(413, 'keep voice notes under 3 minutes');
+    const take = this.startVoice(idOrName, () => {}, actor);
+    take.push(pcm);
+    take.end();
+    return take.result;
+  }
+
+  /**
+   * A live voice note with Claude's own /voice (tap mode). Audio can be pushed while Claude is still getting
+   * ready: it is buffered, then streamed into the agent's virtual mic in real time between the two Space taps.
+   * `onState` reports preparing → listening → transcribing (with the interim text Claude shows) → done | error.
+   */
+  startVoice(idOrName: string, onState: (s: VoiceState) => void, actor = 'owner'): VoiceTake {
+    if (!this.voice.available) throw new HttpError(501, this.voice.reason ?? 'voice is not available');
     const row = this.row(idOrName);
     if (!this.live.has(row.id)) this.open(row.id, actor);
     const l = this.live.get(row.id)!;
     if (l.voiceBusy) throw new HttpError(409, 'already taking a voice note for this agent');
     l.voiceBusy = true;
+
+    const pending: Buffer[] = [];
+    let bytes = 0, ended = false, cancelled = false;
+    let line: ReturnType<VoiceRig['stream']> | null = null;
+    let wake: (() => void) | null = null;
+    const poke = () => { wake?.(); wake = null; };
+    const take: VoiceTake = {
+      push: (pcm) => {
+        if (ended || cancelled || !pcm.length) return;
+        bytes += pcm.length;
+        if (bytes / 2 / RATE > MAX_VOICE_SECONDS) { take.end(); return; }
+        if (line) line.write(pcm); else pending.push(pcm);
+      },
+      end: () => { ended = true; poke(); },
+      cancel: () => { cancelled = true; poke(); },
+      result: null as unknown as Promise<{ heard: string; submitted: boolean }>,
+    };
+
     const calm = () => l.ready && !l.dialog && !l.hookBusy && !l.screenBusy && !l.closing && Date.now() - l.lastOutputAt > 600;
+    let recording = false;
     const until = async (ok: () => boolean, ms: number) => {
       const end = Date.now() + ms;
       while (!ok()) {
         if (this.live.get(row.id) !== l) throw new HttpError(409, 'the agent stopped');
         if (recording && l.screen.micLost()) { this.voice.stopDaemon(); throw new HttpError(502, 'Claude lost the microphone; try again'); }
         if (Date.now() > end) return false;
-        await wait(150);
+        await wait(120);
       }
       return true;
     };
     const setActivity = (a: string | null) => { l.activity = a; this.emitAgent(row.id); };
-    let recording = false;
-    try {
-      // Waking from sleep can take a while; a busy agent must finish its turn first.
-      if (!(await until(calm, 90_000))) throw new HttpError(409, l.dialog ? 'answer the open question first' : 'the agent is busy; try when it is idle');
-      this.store.audit(actor, 'voice', row.id, { seconds: Math.round(seconds * 10) / 10 });
-      await this.voice.ensureSink(row.id);
-      // Tap dictation is turned on per process through --settings (see hookSettings); nothing global changes.
-      setActivity('Listening…');
-      l.handle.write('\x15'); // clear the input line: Space only starts recording on an empty prompt
-      await wait(250);
-      // Whatever shows in an empty box (a greyed suggestion) is not speech: never submit it.
-      const baseline = l.screen.inputText() ?? '';
-      l.handle.write(' ');
-      if (!(await until(() => l.screen.recording(), 4000))) throw new HttpError(502, 'Claude did not start recording');
-      recording = true;
-      // Real speech keeps its first word without the tone lead-in (ih-pm, box test); a short pause is enough.
-      await this.voice.play(row.id, Buffer.concat([silence(0.3), pcm, silence(0.6)]));
-      const before = l.submits;
-      l.handle.write(' ');
-      recording = false;
-      setActivity('Transcribing…');
-      // The input box shows interim text that gets revised: wait for "Transcribing…" to go away.
-      // Claude submits 3+ word transcripts itself; shorter ones are left in the input box.
-      await wait(300);
-      await until(() => l.submits > before || (!l.screen.recording() && !l.screen.transcribing()), 20_000);
-      await until(() => l.submits > before, 1200);
-      // An empty box may still be about to submit (the hook is a moment behind): give it longer.
-      if (l.submits === before && !(l.screen.inputText() ?? '')) await until(() => l.submits > before, 3000);
-      if (l.submits === before) {
-        const text = l.screen.inputText() ?? '';
-        if (!text || text === baseline || l.screen.recording() || l.screen.transcribing()) { setActivity(null); return { heard: '', submitted: false }; }
-        l.handle.write('\r');
-        await until(() => l.submits > before, 5000);
-        if (l.submits === before) { setActivity(null); return { heard: text, submitted: false }; }
+    const state = (s: VoiceState) => { try { onState(s); } catch { /* listener gone */ } };
+
+    take.result = (async () => {
+      try {
+        state({ state: 'preparing' });
+        // Waking from sleep can take a while; a busy agent must finish its turn first.
+        if (!(await until(() => calm() || cancelled, 90_000))) throw new HttpError(409, l.dialog ? 'answer the open question first' : 'the agent is busy; try when it is idle');
+        if (cancelled) { state({ state: 'done', heard: '', submitted: false }); return { heard: '', submitted: false }; }
+        await this.voice.ensureSink(row.id);
+        // Tap dictation is on per process through --settings (see hookSettings); nothing global changes.
+        l.handle.write('\x15'); // clear the input line: Space only starts recording on an empty prompt
+        await wait(200);
+        const baseline = l.screen.inputText() ?? ''; // a greyed suggestion is not speech: never submit it
+        l.handle.write(' ');
+        if (!(await until(() => l.screen.recording(), 4000))) throw new HttpError(502, 'Claude did not start recording');
+        recording = true;
+        setActivity('Listening…');
+        state({ state: 'listening' });
+        line = this.voice.stream(row.id);
+        line.write(silence(0.3));
+        for (const b of pending.splice(0)) line.write(b);
+        while (!ended && !cancelled) await new Promise<void>((r) => { wake = r; setTimeout(r, 1000); });
+        if (cancelled) throw new HttpError(499, 'cancelled');
+        line.write(silence(0.6));
+        await line.end();
+        line = null;
+        if (bytes / 2 / RATE < 0.3) throw new HttpError(400, 'that recording is empty');
+        this.store.audit(actor, 'voice', row.id, { seconds: Math.round((bytes / 2 / RATE) * 10) / 10 });
+        const before = l.submits;
+        l.handle.write(' ');
+        recording = false;
+        setActivity('Transcribing…');
+        state({ state: 'transcribing' });
+        // The input box shows interim text that gets revised: pass it on, and wait for "Transcribing…" to go.
+        // Claude submits 3+ word transcripts itself; shorter ones are left in the input box.
+        let lastPartial = '';
+        await wait(250);
+        await until(() => {
+          const partial = l.screen.inputText() ?? '';
+          if (partial && partial !== lastPartial && partial !== baseline) { lastPartial = partial; state({ state: 'transcribing', partial }); }
+          return l.submits > before || (!l.screen.recording() && !l.screen.transcribing());
+        }, 20_000);
+        await until(() => l.submits > before, 1200);
+        if (l.submits === before && !(l.screen.inputText() ?? '')) await until(() => l.submits > before, 3000);
+        let out = { heard: l.lastPrompt, submitted: true };
+        if (l.submits === before) {
+          const text = l.screen.inputText() ?? '';
+          if (!text || text === baseline || l.screen.recording() || l.screen.transcribing()) out = { heard: '', submitted: false };
+          else {
+            l.handle.write('\r');
+            await until(() => l.submits > before, 5000);
+            out = l.submits > before ? { heard: l.lastPrompt || text, submitted: true } : { heard: text, submitted: false };
+          }
+          if (!out.submitted) setActivity(null);
+        }
+        state({ state: 'done', ...out });
+        return out;
+      } catch (e: any) {
+        line?.kill(); line = null;
+        // Esc abandons a recording; Space would send the half-played clip.
+        if (recording) { l.handle.write('\x1b'); await wait(800); l.handle.write('\x15'); }
+        if (l.activity === 'Listening…' || l.activity === 'Transcribing…') setActivity(null);
+        if (e instanceof HttpError && e.status === 499) { state({ state: 'done', heard: '', submitted: false }); return { heard: '', submitted: false }; }
+        state({ state: 'error', error: e?.message ?? String(e) });
+        throw e;
+      } finally {
+        l.voiceBusy = false;
+        this.scheduleAnalyze(row.id);
       }
-      return { heard: l.lastPrompt, submitted: true };
-    } catch (e) {
-      // Esc abandons a recording; Space would send the half-played clip.
-      if (recording) { l.handle.write('\x1b'); await wait(800); l.handle.write('\x15'); }
-      if (l.activity === 'Listening…' || l.activity === 'Transcribing…') setActivity(null);
-      throw e;
-    } finally {
-      l.voiceBusy = false;
-      this.scheduleAnalyze(row.id);
-    }
+    })();
+    take.result.catch(() => { /* reported through onState; callers that await it get the error */ });
+    return take;
   }
 
   /** Raw terminal input from the live terminal view. */
@@ -797,7 +883,7 @@ export class AgentManager extends EventEmitter {
         const text = (p.last_assistant_message as string | undefined)?.trim();
         if (text) this.store.updateAgent(id, { last_text: text.slice(0, 400), last_reply_at: Date.now() });
         if (ev === 'StopFailure') void this.notify(id, { title: `${row.name}: error`, body: String(p.error ?? 'The turn failed').slice(0, 180), tag: `agent-${id}`, url: `/#/agent/${id}`, urgent: true });
-        else if (took > 15000) void this.notify(id, { title: `${row.name} is done`, body: (text ?? 'Finished.').slice(0, 180), tag: `agent-${id}`, url: `/#/agent/${id}` });
+        else if (took > 10000) void this.notify(id, { title: `${row.name} is idle · done in ${fmtDuration(took)}`, body: summaryPoints(text ?? '') || 'Finished.', tag: `agent-${id}`, url: `/#/agent/${id}` });
         break;
       }
       case 'Notification':
@@ -854,12 +940,21 @@ export class AgentManager extends EventEmitter {
     });
   }
 
-  decide(approvalId: string, decision: 'allow' | 'always' | 'deny', message?: string, interrupt = false, actor = 'owner') {
+  decide(approvalId: string, decision: 'allow' | 'always' | 'deny', message?: string, interrupt = false, actor = 'owner', answers?: Record<string, string>) {
     const a = this.approvals.get(approvalId);
     if (!a) throw new HttpError(410, 'this request was already answered or expired');
-    this.store.audit(actor, `approval:${decision}`, a.agentId, { tool: a.tool, summary: a.summary, message });
+    this.store.audit(actor, `approval:${decision}`, a.agentId, { tool: a.tool, summary: a.summary, message, answers });
     let d: Record<string, unknown>;
     if (decision === 'deny') d = { behavior: 'deny', message: message?.trim() || 'Denied from CCC.', ...(interrupt ? { interrupt: true } : {}) };
+    else if (a.tool === 'AskUserQuestion') {
+      // Claude's question form, answered from the phone: the answers go back as the tool's input
+      // ({question text: chosen label(s), comma-separated for multi-select, or free text}).
+      const qs = ((a.input as { questions?: { question: string }[] })?.questions ?? []);
+      const clean: Record<string, string> = {};
+      for (const q of qs) { const v = answers?.[q.question]; if (typeof v === 'string' && v.trim()) clean[q.question] = v.trim().slice(0, 2000); }
+      if (!Object.keys(clean).length) throw new HttpError(400, 'answers required: {"<question>": "<choice>"}');
+      d = { behavior: 'allow', updatedInput: { ...(a.input as object), answers: clean } };
+    }
     else if (decision === 'always') {
       if (!a.canAlways) throw new HttpError(400, 'Always is not offered for this request');
       d = { behavior: 'allow', updatedPermissions: a.suggestions };

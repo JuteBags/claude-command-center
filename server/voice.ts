@@ -137,6 +137,25 @@ export class VoiceRig {
     this.pactl(['load-module', 'module-null-sink', `sink_name=${sinkName(id)}`, `rate=${RATE}`, 'channels=1']);
   }
 
+  /** An open line into the agent's mic: write PCM as it arrives (live voice), then end() and wait for it to play out. */
+  stream(id: string): { write: (pcm: Buffer) => void; end: () => Promise<void>; kill: () => void } {
+    const p = spawn('pacat', ['--playback', '--raw', `--device=${sinkName(id)}`, '--format=s16le', `--rate=${RATE}`, '--channels=1', '--latency-msec=100'], {
+      env: { ...process.env, PULSE_SERVER: `unix:${this.sock}` }, stdio: ['pipe', 'ignore', 'pipe'],
+    });
+    let err = '';
+    p.stderr.on('data', (d) => { err += d; });
+    p.stdin.on('error', () => { /* reported by exit */ });
+    const exited = new Promise<void>((resolve, reject) => {
+      p.on('error', reject);
+      p.on('exit', (code, sig) => (code === 0 || sig === 'SIGTERM' ? resolve() : reject(new Error(`pacat exited ${code}: ${err.trim().slice(0, 200)}`))));
+    });
+    return {
+      write: (pcm) => { if (!p.stdin.destroyed) p.stdin.write(pcm); },
+      end: () => { p.stdin.end(); return exited; },
+      kill: () => { try { p.kill('SIGTERM'); } catch { /* gone */ } },
+    };
+  }
+
   /** Play PCM into the agent's mic, in real time. Resolves when it has all been played. */
   play(id: string, pcm: Buffer): Promise<void> {
     return new Promise((resolve, reject) => {

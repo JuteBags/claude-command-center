@@ -71,3 +71,91 @@ export async function toWav(audio: Blob): Promise<Blob> {
   for (let i = 0; i < out.length; i++) pcm.setInt16(44 + i * 2, Math.max(-1, Math.min(1, out[i])) * 0x7fff, true);
   return new Blob([pcm.buffer], { type: 'audio/wav' });
 }
+
+// ---------- live voice (streamed while you talk) ----------
+import { wsSend, wsSendBinary, wsOpen, onVoiceState } from './api.ts';
+
+export type LiveVoiceState =
+  | { state: 'preparing' | 'listening' }
+  | { state: 'transcribing'; partial?: string }
+  | { state: 'done'; heard: string; submitted: boolean }
+  | { state: 'error'; error: string };
+
+export interface LiveVoice {
+  /** Stop talking: Claude transcribes what it heard and (3+ words) submits it. */
+  stop(): void;
+  /** Throw this note away. */
+  cancel(): void;
+  /** 0..1 input level, for a meter. */
+  level(): number;
+  startedAt: number;
+}
+
+// Runs on the audio thread: hands each 128-sample block to the page.
+const WORKLET = `class Tap extends AudioWorkletProcessor { process(inputs) { const ch = inputs[0] && inputs[0][0]; if (ch) this.port.postMessage(ch.slice(0)); return true; } } registerProcessor('ccc-tap', Tap);`;
+
+/**
+ * Talk to an agent live: audio goes to the server in ~100 ms packets over the WebSocket while you speak,
+ * straight into Claude's /voice, so the words are ready right after you stop. `onState` gets the server's
+ * progress (preparing → listening → transcribing with interim text → done | error).
+ * Throws if the live connection is down: fall back to startRecording() + api.voice() then.
+ */
+export async function startLiveVoice(agentId: string, onState: (s: LiveVoiceState) => void): Promise<LiveVoice> {
+  if (!wsOpen()) throw new Error('not connected');
+  const stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+  const ctx = new AudioContext();
+  const url = URL.createObjectURL(new Blob([WORKLET], { type: 'text/javascript' }));
+  await ctx.audioWorklet.addModule(url);
+  URL.revokeObjectURL(url);
+  const src = ctx.createMediaStreamSource(stream);
+  const tap = new AudioWorkletNode(ctx, 'ccc-tap');
+  src.connect(tap);
+  // Pull the tap through the graph (an unconnected node may not be processed), silently.
+  const mute = ctx.createGain();
+  mute.gain.value = 0;
+  tap.connect(mute).connect(ctx.destination);
+  const rid = Math.random().toString(36).slice(2, 10);
+  let done = false;
+  let lvl = 0;
+
+  // Resample to 16 kHz by averaging (rates like 48 kHz / 44.1 kHz), send 100 ms Int16 frames.
+  const ratio = ctx.sampleRate / VOICE_RATE;
+  let acc = 0, accN = 0, pos = 0;
+  let frame = new Int16Array(1600), fill = 0;
+  const flush = () => { if (fill) { wsSendBinary(frame.slice(0, fill).buffer); frame = new Int16Array(1600); fill = 0; } };
+  tap.port.onmessage = (e: MessageEvent<Float32Array>) => {
+    if (done) return;
+    const x = e.data;
+    let sq = 0;
+    for (let i = 0; i < x.length; i++) {
+      sq += x[i] * x[i];
+      acc += x[i]; accN++; pos += 1;
+      if (pos >= ratio) {
+        pos -= ratio;
+        frame[fill++] = Math.max(-1, Math.min(1, acc / accN)) * 0x7fff;
+        acc = 0; accN = 0;
+        if (fill === frame.length) flush();
+      }
+    }
+    lvl = Math.min(1, Math.sqrt(sq / x.length) * 3);
+  };
+
+  const release = () => {
+    try { tap.port.onmessage = null; src.disconnect(); tap.disconnect(); } catch { /* gone */ }
+    stream.getTracks().forEach((t) => t.stop());
+    void ctx.close().catch(() => {});
+  };
+  const off = onVoiceState((m) => {
+    if (m.rid !== rid) return;
+    const { type: _t, rid: _r, agentId: _a, ...s } = m;
+    onState(s as LiveVoiceState);
+    if (s.state === 'done' || s.state === 'error') { off(); if (!done) { done = true; release(); } }
+  });
+  wsSend({ type: 'voice.start', agentId, rid });
+  return {
+    startedAt: Date.now(),
+    level: () => lvl,
+    stop() { if (done) return; done = true; flush(); release(); wsSend({ type: 'voice.end', rid }); },
+    cancel() { if (done) return; done = true; release(); wsSend({ type: 'voice.cancel', rid }); off(); },
+  };
+}

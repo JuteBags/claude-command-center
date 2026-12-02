@@ -49,7 +49,44 @@ export function list(root: string, p: string | null, all: boolean) {
   return { root: rootReal, path: rel === '' ? '.' : rel.split(path.sep).join('/'), parent: rel === '' ? null : path.dirname(rel).split(path.sep).join('/') || '.', entries: out };
 }
 
-export function read(root: string, p: string | null, res: http.ServerResponse) {
+/**
+ * `view` = render an .html/.htm file as a page for the Artifacts preview: text/html, but under a CSP sandbox
+ * with scripts and no same-origin, so it runs in an opaque origin (no cookies, no API, no top navigation).
+ */
+export function read(root: string, p: string | null, res: http.ServerResponse, view = false) {
+  if (view && p && /\.html?$/i.test(p)) {
+    const { abs, inside } = resolveIn(root, p);
+    if (!inside) throw new HttpError(403, 'outside the agent folder');
+    let st: fs.Stats;
+    try { st = fs.statSync(abs); } catch { throw new HttpError(404, 'no such file'); }
+    if (!st.isFile()) throw new HttpError(400, 'not a file');
+    if (st.size > MAX_READ) throw new HttpError(413, 'too large to preview');
+    const buf = fs.readFileSync(abs);
+    res.writeHead(200, {
+      'content-type': 'text/html; charset=utf-8', 'content-length': buf.length, 'cache-control': 'no-store',
+      'x-content-type-options': 'nosniff', 'x-frame-options': 'SAMEORIGIN',
+      'content-security-policy': "sandbox allow-scripts allow-popups; default-src 'none'; script-src 'unsafe-inline' https://cdnjs.cloudflare.com https://cdn.jsdelivr.net https://unpkg.com; style-src 'unsafe-inline' https://fonts.googleapis.com https://cdnjs.cloudflare.com https://cdn.jsdelivr.net; font-src https://fonts.gstatic.com data:; img-src data: blob: https:; media-src data: blob:; frame-ancestors 'self'",
+    });
+    return void res.end(buf);
+  }
+  return readRaw(root, p, res);
+}
+
+/** Save an uploaded image into `<root>/.ccc/uploads/` (never overwrites). Returns its absolute path. */
+export function saveUpload(root: string, name: string, contentType: string, body: Buffer): { path: string; rel: string } {
+  const ext = Object.entries(IMAGE).find(([, t]) => t === contentType.split(';')[0].trim())?.[0];
+  if (!ext || ext === '.svg') throw new HttpError(415, 'only images (png, jpg, gif, webp, avif, bmp) can be attached');
+  if (!body.length) throw new HttpError(400, 'empty file');
+  const base = path.basename(name || 'image').replace(/\.[^.]*$/, '').replace(/[^\w.-]+/g, '_').slice(0, 60) || 'image';
+  const dir = path.join(real(root), '.ccc', 'uploads');
+  fs.mkdirSync(dir, { recursive: true });
+  const stamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\..*$/, '');
+  const file = path.join(dir, `${stamp}-${base}-${crypto.randomBytes(2).toString('hex')}${ext}`);
+  fs.writeFileSync(file, body, { flag: 'wx' });
+  return { path: file, rel: path.relative(real(root), file).split(path.sep).join('/') };
+}
+
+function readRaw(root: string, p: string | null, res: http.ServerResponse) {
   if (!p) throw new HttpError(400, 'path required');
   const { abs, inside } = resolveIn(root, p);
   const ext = path.extname(abs).toLowerCase();

@@ -51,13 +51,13 @@ export const api = {
   fs: (path?: string) => call<{ path: string; parent: string | null; dirs: string[] }>('GET', `/api/fs${path ? `?path=${enc(path)}` : ''}`),
   // ---- files (agent's folder). Endpoints agreed with main-ccc; simulated in demo mode. ----
   files: (id: string, path?: string) =>
-    call<FileList>('GET', `/api/agents/${enc(id)}/files${path ? `?path=${enc(path)}` : ''}`),
+    call<FileList>('GET', `${filesBase(id)}/files${path ? `?path=${enc(path)}` : ''}`),
   /** URL for <img src> and downloads. Same-origin, so the owner cookie goes with it. */
   fileUrl: (id: string, path: string) =>
-    getState().demo ? demoFileUrl(path) : `/api/agents/${enc(id)}/file?path=${enc(path)}`,
+    getState().demo ? demoFileUrl(path) : `${filesBase(id)}/file?path=${enc(path)}`,
   async readText(id: string, path: string): Promise<{ text: string; hash: string; type: string; size: number }> {
-    if (getState().demo) return demoApi('GET', `/api/agents/${enc(id)}/file?path=${enc(path)}`, undefined) as any;
-    const r = await fetch(`/api/agents/${enc(id)}/file?path=${enc(path)}`, { credentials: 'same-origin' });
+    if (getState().demo) return demoApi('GET', `${filesBase(id)}/file?path=${enc(path)}`, undefined) as any;
+    const r = await fetch(`${filesBase(id)}/file?path=${enc(path)}`, { credentials: 'same-origin' });
     if (r.status === 401) { setState({ conn: 'login' }); throw new ApiError(401, 'login required'); }
     if (!r.ok) throw new ApiError(r.status, (await r.json().catch(() => ({})))?.error ?? `HTTP ${r.status}`);
     const type = r.headers.get('content-type') ?? 'application/octet-stream';
@@ -65,6 +65,26 @@ export const api = {
     return { text, hash: r.headers.get('x-ccc-hash') ?? '', type, size: Number(r.headers.get('content-length') ?? text.length) };
   },
   /** Save a text file. 409 when it changed on disk since `hash` was read. */
+  /** URL that RENDERS an .html file (Artifacts preview). Sandboxed: scripts run, but in an opaque origin. */
+  fileViewUrl: (id: string, path: string) => `${filesBase(id)}/file?path=${enc(path)}&view=1`,
+  /** Attach an image (camera, gallery, paste): saved in the agent's folder; put the returned path in the message. */
+  async upload(id: string, file: Blob, name = 'image'): Promise<{ path: string; rel: string }> {
+    if (getState().demo) return { path: `/demo/.ccc/uploads/${name}`, rel: `.ccc/uploads/${name}` };
+    const r = await fetch(`/api/agents/${enc(id)}/upload`, {
+      method: 'POST', credentials: 'same-origin', body: file,
+      headers: { 'content-type': file.type || 'application/octet-stream', 'x-filename': encodeURIComponent(name), 'x-ccc': '1' },
+    });
+    const data = await r.json().catch(() => ({}));
+    if (r.status === 401) { setState({ conn: 'login' }); throw new ApiError(401, 'login required'); }
+    if (!r.ok) { const e = new ApiError(r.status, data?.error ?? `HTTP ${r.status}`); toast(e.message, 'error'); throw e; }
+    return data;
+  },
+  /**
+   * Answer Claude's question form (an approval whose tool is 'AskUserQuestion'; questions in approval.input.questions).
+   * `answers`: { [question text]: chosen label, or labels joined with ", " for multiSelect, or free text for "Other" }.
+   */
+  answerQuestions: (approvalId: string, answers: Record<string, string>) =>
+    act(call('POST', `/api/approvals/${enc(approvalId)}`, { decision: 'allow', answers })),
   /**
    * File actions in an agent's folder, or in the whole work folder with id = WORKSPACE.
    * Nothing is ever overwritten (409); 'trash' moves to the box's CCC trash (recoverable), never a hard delete.
@@ -72,7 +92,7 @@ export const api = {
   fileOp: (id: string, op: { op: 'mkdir' | 'create'; path: string; content?: string } | { op: 'rename'; path: string; to: string } | { op: 'trash'; path: string }) =>
     act(call<{ path?: string; hash?: string; trashedTo?: string }>('POST', `${filesBase(id)}/fileop`, op)),
   writeFile: (id: string, path: string, content: string, hash: string) =>
-    call<{ hash: string }>('POST', `/api/agents/${enc(id)}/file`, { path, content, hash }),
+    call<{ hash: string }>('POST', `${filesBase(id)}/file`, { path, content, hash }),
   rules: (agent?: string) => call<Record<string, { allow: string[]; ask: string[]; deny: string[] } | null>>('GET', `/api/rules${agent ? `?agent=${enc(agent)}` : ''}`),
   audit: () => call<AuditRow[]>('GET', '/api/audit'),
   /** Slash commands this agent understands: built-ins + the user's and project's commands and skills. */
@@ -116,6 +136,12 @@ let focusId: string | null = null;
 
 export function onTerm(h: ((m: any) => void) | null) { termHandler = h; }
 export function wsSend(msg: unknown) { if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify(msg)); }
+/** Binary frame on the live socket (voice audio). False when the socket is not open. */
+export function wsSendBinary(data: ArrayBuffer): boolean { if (ws?.readyState !== WebSocket.OPEN) return false; ws.send(data); return true; }
+export const wsOpen = () => ws?.readyState === WebSocket.OPEN;
+/** Live voice progress from the server (see voice.ts). */
+const voiceListeners = new Set<(m: any) => void>();
+export function onVoiceState(fn: (m: any) => void): () => void { voiceListeners.add(fn); return () => voiceListeners.delete(fn); }
 export function setFocus(agentId: string | null) { focusId = agentId; wsSend({ type: 'focus', agentId }); }
 
 export async function loadState() {
@@ -186,6 +212,7 @@ async function open() {
     let m: any; try { m = JSON.parse(ev.data); } catch { return; }
     switch (m.type) {
       case 'tick': break; // server heartbeat
+      case 'voice.state': for (const fn of voiceListeners) fn(m); break;
       case 'agent': upsertAgent(m.agent); break;
       case 'agents': setState({ agents: m.agents }); break;
       case 'approvals': setState((s) => {
@@ -217,8 +244,8 @@ async function localNotify(p: any) {
   const opts: any = { body: p.body ?? '', tag: p.tag, renotify: !!p.urgent, requireInteraction: !!p.urgent, icon: '/icon-192.png', data: p, actions };
   try {
     const reg = await navigator.serviceWorker?.getRegistration('/');
-    if (reg) await reg.showNotification(p.title ?? 'Command Center', opts);
-    else new Notification(p.title ?? 'Command Center', { body: opts.body, tag: opts.tag });
+    if (reg) await reg.showNotification(p.title ?? 'CCC', opts);
+    else new Notification(p.title ?? 'CCC', { body: opts.body, tag: opts.tag });
   } catch { /* notifications blocked */ }
 }
 

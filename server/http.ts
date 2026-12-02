@@ -9,7 +9,7 @@ import type { Config, Secrets } from './config.ts';
 import { PERMISSION_MODES } from './config.ts';
 import type { Store } from './db.ts';
 import type { Pusher } from './push.ts';
-import { AgentManager, HttpError } from './agents.ts';
+import { AgentManager, HttpError, type VoiceTake } from './agents.ts';
 import { hostInfo, type HostInfo } from './host.ts';
 import * as files from './files.ts';
 import { slashCommands } from './commands.ts';
@@ -217,7 +217,7 @@ export function startServer(cfg: Config, secrets: Secrets, store: Store, mgr: Ag
       }
       const kind = r[3];
       if (m === 'GET' && kind === 'files') return json(res, 200, files.list(root, url.searchParams.get('path'), url.searchParams.get('all') === '1'));
-      if (m === 'GET' && kind === 'file') return files.read(root, url.searchParams.get('path'), res);
+      if (m === 'GET' && kind === 'file') return files.read(root, url.searchParams.get('path'), res, url.searchParams.get('view') === '1');
       if (m === 'POST' && kind === 'file') {
         const b = await readBody(req, 3_000_000);
         try {
@@ -245,6 +245,17 @@ export function startServer(cfg: Config, secrets: Secrets, store: Store, mgr: Ag
         store.audit('owner', `file:${b.op}`, agentId, { path: target, to: b.to });
         return json(res, 200, out);
       }
+    }
+    r = /^\/api\/agents\/([^/]+)\/upload$/.exec(p);
+    if (m === 'POST' && r) {
+      // An image to attach to a message: raw body, content-type image/*, x-filename. Saved in the agent's
+      // folder under .ccc/uploads so Claude can read it by path.
+      const agent = mgr.views().find((v) => v.id === decodeURIComponent(r![1]) || v.name === decodeURIComponent(r![1]));
+      if (!agent) throw new HttpError(404, 'no such agent');
+      const body = await readRaw(req, 10 * 1024 * 1024);
+      const out = files.saveUpload(agent.cwd, decodeURIComponent(String(req.headers['x-filename'] ?? 'image')), String(req.headers['content-type'] ?? ''), body);
+      store.audit('owner', 'upload', agent.id, { path: out.rel, bytes: body.length });
+      return json(res, 200, out);
     }
     r = /^\/api\/agents\/([^/]+)\/voice$/.exec(p);
     if (m === 'POST' && r) {
@@ -279,7 +290,7 @@ export function startServer(cfg: Config, secrets: Secrets, store: Store, mgr: Ag
     if (m === 'POST' && r) {
       const b = await readBody(req);
       if (!['allow', 'always', 'deny'].includes(b.decision)) throw new HttpError(400, 'decision: allow | always | deny');
-      mgr.decide(r[1], b.decision, b.message, !!b.interrupt);
+      mgr.decide(r[1], b.decision, b.message, !!b.interrupt, 'owner', b.answers && typeof b.answers === 'object' ? b.answers : undefined);
       return json(res, 200, { ok: true });
     }
     if (m === 'POST' && p === '/api/push/subscribe') {
@@ -389,7 +400,7 @@ export function startServer(cfg: Config, secrets: Secrets, store: Store, mgr: Ag
 
   // ---------- WebSocket ----------
   const wss = new WebSocketServer({ noServer: true, maxPayload: 1_000_000 });
-  interface Client { ws: WebSocket; id: string; term: string | null }
+  interface Client { ws: WebSocket; id: string; term: string | null; voice: { rid: string; take: VoiceTake } | null }
   const clients = new Set<Client>();
   const send = (c: Client, msg: unknown) => { if (c.ws.readyState === c.ws.OPEN) c.ws.send(JSON.stringify(msg)); };
   const broadcast = (msg: unknown) => { const s = JSON.stringify(msg); for (const c of clients) if (c.ws.readyState === c.ws.OPEN) c.ws.send(s); };
@@ -398,13 +409,29 @@ export function startServer(cfg: Config, secrets: Secrets, store: Store, mgr: Ag
     const url = new URL(req.url ?? '/', 'http://local');
     if (url.pathname !== '/ws' || !hostOk(req, pub) || !authed(req, pub) || !originOk(req, pub)) { socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n'); return socket.destroy(); }
     wss.handleUpgrade(req, socket, head, (ws) => {
-      const c: Client = { ws, id: crypto.randomBytes(6).toString('hex'), term: null };
+      const c: Client = { ws, id: crypto.randomBytes(6).toString('hex'), term: null, voice: null };
       clients.add(c);
       send(c, { type: 'hello', clientId: c.id });
-      ws.on('message', (raw) => {
+      ws.on('message', (raw, isBinary) => {
+        // Live voice: binary frames are 16 kHz mono s16le PCM for the take this client started.
+        if (isBinary) { c.voice?.take.push(Buffer.isBuffer(raw) ? raw : Buffer.from(raw as ArrayBuffer)); return; }
         let m: any;
         try { m = JSON.parse(String(raw)); } catch { return; }
         switch (m.type) {
+          case 'voice.start': {
+            const rid = String(m.rid ?? '').slice(0, 40), agentId = String(m.agentId ?? '');
+            c.voice?.take.cancel();
+            try {
+              const take = mgr.startVoice(agentId, (s) => send(c, { type: 'voice.state', rid, agentId, ...s }));
+              c.voice = { rid, take };
+              void take.result.finally(() => { if (c.voice?.take === take) c.voice = null; }).catch(() => {});
+            } catch (e: any) {
+              send(c, { type: 'voice.state', rid, agentId, state: 'error', error: e?.message ?? String(e) });
+            }
+            break;
+          }
+          case 'voice.end': if (c.voice && c.voice.rid === m.rid) c.voice.take.end(); break;
+          case 'voice.cancel': if (c.voice && c.voice.rid === m.rid) c.voice.take.cancel(); break;
           case 'focus': mgr.setFocus(c.id, typeof m.agentId === 'string' ? m.agentId : null); break;
           case 'term.sub': {
             c.term = m.id;
@@ -417,7 +444,7 @@ export function startServer(cfg: Config, secrets: Secrets, store: Store, mgr: Ag
           case 'term.resize': if (m.id === c.term) mgr.resize(m.id, Number(m.cols), Number(m.rows)); break;
         }
       });
-      ws.on('close', () => { clients.delete(c); mgr.setFocus(c.id, null); });
+      ws.on('close', () => { clients.delete(c); mgr.setFocus(c.id, null); c.voice?.take.cancel(); });
     });
   };
   server.on('upgrade', upgrade(false));
