@@ -994,3 +994,8 @@ textarea:focus, input:not([type="checkbox"]):focus { border-color: var(--border-
 .count-row .row-name { flex: 1 1 auto; min-width: 96px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .count-row .pill { min-width: 0; overflow: hidden; text-overflow: ellipsis; flex: 0 1 auto; }
 .ah-status .st-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+
+/* Usage levels: green under 50%, amber 50–70%, red from 70%. */
+.ring-mini.cool .rm-val { stroke: var(--done); }
+.agent-stats.cool .num { color: var(--done); }
+.limit.cool .lim-bar span { background: var(--done); } .limit.cool .lim-v { color: var(--done); }

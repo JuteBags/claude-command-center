@@ -1,9 +1,9 @@
 // Usage, kept quiet: the model and how full the context is (per agent), and the account's 5-hour and weekly
-// limits. Neutral until it matters: amber from 70%, red from 90%.
+// limits. Green under 50%, amber from 50%, red from 70% (Shaurya's thresholds).
 import { useStore } from '../store.ts';
 import type { AgentView, Limits } from '../types.ts';
 
-const tone = (p: number) => (p >= 90 ? 'hot' : p >= 70 ? 'warm' : '');
+const tone = (p: number) => (p >= 70 ? 'hot' : p >= 50 ? 'warm' : 'cool');
 const fmtTokens = (n?: number) => (!n ? '' : n >= 1e6 ? `${n / 1e6}M` : `${Math.round(n / 1e3)}k`);
 
 function resetLabel(t: number | null | undefined) {
