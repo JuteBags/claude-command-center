@@ -1,0 +1,92 @@
+# Setting up a box
+
+Everything a CCC box needs is in this repo. If something had to be done by hand, it belongs in
+`scripts/box-install.sh`, a `ccc doctor` check, or this page: fix the repo first, never just the box.
+
+## One command
+
+On the box, as your normal user, with Claude Code already installed and logged in:
+
+```sh
+git clone https://github.com/JuteBags/claude-command-center ~/claude-command-center
+cd ~/claude-command-center && scripts/box-install.sh
+```
+
+It stops for four human steps, each with a link or a question:
+
+1. **Tailscale login**: open the printed link and sign in with your personal account.
+2. **Funnel/HTTPS**: the first time for a tailnet, open the printed link to allow Funnel.
+3. **Linger** (asks): lets the service keep running after you log out of SSH.
+4. **Sign-in codes**: scan the QR with Google Authenticator, type a code, and keep the recovery codes.
+
+Then open `https://ccc-box.<tailnet>.ts.net` on the phone, sign in with a code, and tap **Add fingerprint**.
+
+Re-run the script any time (after `git pull`, or to repair things). `ccc doctor` shows what is missing
+and how to fix it. `scripts/box-uninstall.sh` undoes what install recorded (see `--help`).
+
+## Moving to a new box (boxes last about a month)
+
+1. On the old box, run `scripts/box-uninstall.sh --tailscale`. Or delete the old `ccc-box` at
+   https://login.tailscale.com/admin/machines. The new box must get the same name, `ccc-box`, because
+   passkeys are tied to it. If the name is taken, install warns that it became `ccc-box-1`.
+2. On the new box: log in to Claude Code, then run the one command above.
+3. Sign-in codes are per box, so scan the new QR (`ccc totp`). Passkeys from before keep working
+   (same name), but the new box doesn't know them yet: sign in with a code, then add the fingerprint again.
+
+## Fresh box acceptance checklist
+
+- [ ] `ccc doctor` is all ✓.
+- [ ] `https://ccc-box.<tailnet>.ts.net` loads on the phone over mobile data (not Wi-Fi).
+- [ ] Sign in with a code, then add a fingerprint, sign out, and sign in with the fingerprint.
+- [ ] 5 wrong codes from the phone → "too many wrong codes from here"; another network still works.
+- [ ] New agent (Ask mode) → a permission card on the phone → Allow → the reply shows.
+- [ ] Push notification arrives with the screen off, and Allow works from the notification.
+- [ ] A voice note of 3+ words is heard and sent; a 2-word one is sent too; a silent one says "Didn't catch that".
+- [ ] `systemctl --user restart ccc` → the agents are still there (tmux), and the phone reconnects.
+- [ ] Log out of SSH, wait 5 minutes → still reachable (linger).
+- [ ] Reboot → the service is back; agents are asleep and wake with `--resume`.
+- [ ] Nothing else on the box changed: other services healthy, DNS and routes as before.
+
+## What install does, and why (inventory)
+
+Each line maps something learned on the first box to where it now lives.
+
+| # | Item | Where |
+|---|---|---|
+| A1 | apt `--no-install-recommends`: tmux sox pulseaudio pulseaudio-utils libsox-fmt-pulse (+curl, git, ca-certificates). No espeak-ng. | install step 1; doctor "voice: …", "tmux" |
+| A2 | Tailscale from its signed apt repo (keyring in /usr/share/keyrings, list from pkgs.tailscale.com) | install step 6 |
+| A3 | `tailscale up --hostname=ccc-box --accept-dns=false --accept-routes=false --ssh=false`; login URL for the human; never `--force-reauth` | install step 6 |
+| A4 | Funnel off → `tailscale funnel` prints an enable link: show it, wait, retry | install step 8 |
+| A5 | Public DNS for the ts.net name takes 1–2 min the first time: poll | install step 8 |
+| A6 | Name taken → `ccc-box-1` breaks passkeys: detect and say how to fix | install step 6; doctor "machine name is ccc-box"; this page |
+| A7 | Node ≥ 22.18: nodejs.org tarball checked against SHASUMS256, user-level in ~/.local/share/ccc/node; `npm ci` (node-pty is prebuilt) | install step 2–3; doctor "Node.js" |
+| A8 | Linger is off by default: ask, record, and uninstall reverts it only if install set it | install step 5; uninstall "Linger"; doctor "linger on" |
+| A9 | The systemd unit PATH includes the Node bin and ~/.local/bin (claude); `KillMode=process` so a restart keeps agents and PulseAudio | install step 5; doctor "KillMode=process" |
+| B10 | CCC's own PulseAudio in the agents' tmux server, its own socket under `$CCC_HOME/pulse` (0700), stopped by pidfile | `server/voice.ts` (VoiceRig); uninstall "Agents and voice" |
+| B11 | Mic = null-sink `.monitor`, not module-pipe-source (that one stalls `rec` when idle) | `server/voice.ts`; `scripts/voice-pipe-test.mjs` (CI) |
+| B12 | Per agent `PULSE_SERVER` + `PULSE_SOURCE=ccc_<id>.monitor`; Claude records with `rec … -r 16000 -b 16 -c 1` | `server/voice.ts` env(), tmux backend passes `PULSE_*`; voice-pipe-test uses the same `rec` command |
+| B13 | Tap voice per process: `--settings {"voiceEnabled":true,"voice":{"enabled":true,"mode":"tap"}}`; never `/voice tap` (it writes the global settings) | `server/agents.ts` hookSettings() |
+| B14 | C-u, Space (REC), play + 0.3 s pause, Space; wait for "Transcribing…" to clear; Enter for < 3 words; no tone pre-roll | `server/agents.ts` dictate() |
+| B15 | Screen states: "● REC", "Transcribing…", "dictation stopped: lost the microphone", the "Auto will now compact" menu | `server/screen.ts` recording/transcribing/micLost; fixtures + tests |
+| C16 | Claude Code login (claude.ai account; /voice needs it) is manual | this page; doctor "claude is logged in" |
+| C17 | Tailscale login and Funnel enable: one click each | install steps 6 and 8 print the links |
+| C18 | Sign-in: TOTP QR + key shown once, confirmed with a code, recovery codes; passkeys added from a code session | `ccc totp` (install step 7); web sign-in screen |
+| C19 | Claude's trust prompt for a new folder | answered by CCC on agent creation (auto-trust) |
+| D20 | Never `pkill -f`: pidfiles or exact names only | uninstall stops PulseAudio by pidfile + `ps -o comm=` check |
+| D21 | Non-interactive SSH lacks ~/.local/bin on PATH | cccd resolves claude in ~/.local/bin itself; the unit sets PATH |
+| D22 | Some mirrors hang: apt timeouts (`Acquire::http::Timeout`); the mirror choice itself is box-specific | install APT_OPTS; Tailscale's list is refreshed on its own |
+| D23 | Funnel overwrites X-Forwarded-For/-Proto; X-Real-IP is client-controlled | `server/http.ts` clientIp() (XFF only); `scripts/public-test.mjs` |
+| D24 | Production safety: no apt upgrade, no other services touched, idempotent, `--dry-run`, state file | install/uninstall headers; CI runs install twice |
+| E | Already done on a box (packages, Tailscale login) is detected, not redone | install checks dpkg / `tailscale status` first |
+
+## Security model, in short
+
+- **Private listener** `127.0.0.1:7700`: the owner token (CLI, `ccc url` link), Claude's hooks. Reach it
+  from a laptop with `ssh -L 7700:127.0.0.1:7700 <box>`. This is the break-glass path.
+- **Public listener** `127.0.0.1:7701`, published by Tailscale Funnel: only signed-in sessions.
+  - Sign in with a passkey, or a 6-digit code, or a recovery code.
+  - Five wrong codes in a row block that IP for an hour. Twenty wrong codes a day (all IPs together)
+    pause code sign-in until `ccc unlock`; passkeys still work.
+  - Sessions last 12 h after a code and 7 days after a passkey (24 h idle). `ccc sessions --revoke`
+    signs everyone out.
+- It never turns on until sign-in is set up.

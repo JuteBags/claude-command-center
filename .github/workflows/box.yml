@@ -1,0 +1,57 @@
+name: box
+
+# A fresh Ubuntu box, every change: run the installer (without the human/Tailscale parts), the unit tests,
+# the public sign-in test, `ccc doctor`, and the voice plumbing test with a real WAV.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  fresh-box:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Claude Code CLI (not logged in; only needs to run)
+        run: curl -fsSL https://claude.ai/install.sh | bash
+
+      - name: Dry run
+        run: scripts/box-install.sh --ci --dry-run
+
+      - name: Install (CI mode: packages, user-level Node, app, config)
+        run: |
+          # Use the Node the installer downloads, not the runner's.
+          export PATH="$(echo "$PATH" | tr ':' '\n' | grep -v hostedtoolcache | paste -sd:)"
+          scripts/box-install.sh --ci
+
+      - name: Install again (must be a no-op)
+        run: scripts/box-install.sh --ci
+
+      - name: Unit tests
+        run: PATH="$HOME/.local/share/ccc/node/bin:$PATH" npm test
+
+      - name: Public sign-in test (real daemon)
+        run: PATH="$HOME/.local/share/ccc/node/bin:$PATH" node scripts/public-test.mjs
+
+      - name: Voice plumbing (PulseAudio null sink → rec, as Claude records)
+        run: PATH="$HOME/.local/share/ccc/node/bin:$PATH" node scripts/voice-pipe-test.mjs
+
+      - name: Doctor (with the daemon running)
+        run: |
+          export PATH="$HOME/.local/bin:$HOME/.local/share/ccc/node/bin:$PATH"
+          ccc serve > /tmp/cccd.log 2>&1 &
+          sleep 3
+          ccc doctor --ci
+          kill %1 || true
+
+      - name: Uninstall
+        run: |
+          scripts/box-uninstall.sh
+          test ! -e "$HOME/.local/bin/ccc"
+          test ! -d "$HOME/.local/share/ccc/node"

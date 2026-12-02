@@ -14,6 +14,7 @@ import { Inbox } from './components/Inbox.tsx';
 import { NewAgent } from './components/NewAgent.tsx';
 import { Palette } from './components/Palette.tsx';
 import { plain } from './components/Md.tsx';
+import { PasskeyNudge, SignInGate } from './components/SignIn.tsx';
 
 export function App() {
   const route = useRoute();
@@ -65,7 +66,8 @@ export function App() {
     return () => window.removeEventListener('keydown', k);
   }, [sheet, route.agent, desktop, approvals]);
 
-  if (conn === 'login') return <Login />;
+  // ?demo&signin previews the public sign-in page.
+  if (conn === 'login' || (demo && new URLSearchParams(location.search).has('signin'))) return <SignInGate tokenScreen={<Login />} />;
 
   const tabs = (
     <nav className="tabbar" aria-label="Sections">
@@ -125,6 +127,7 @@ export function App() {
       )}
       {sheet === 'new' ? <NewAgent onClose={closeSheet} /> : null}
       {sheet === 'palette' ? <Palette onClose={closeSheet} onNew={openNew} current={route.agent} /> : null}
+      <PasskeyNudge />
       <Toasts />
     </div>
   );

@@ -535,6 +535,7 @@ export class AgentManager extends EventEmitter {
       const end = Date.now() + ms;
       while (!ok()) {
         if (this.live.get(row.id) !== l) throw new HttpError(409, 'the agent stopped');
+        if (recording && l.screen.micLost()) { this.voice.stopDaemon(); throw new HttpError(502, 'Claude lost the microphone; try again'); }
         if (Date.now() > end) return false;
         await wait(150);
       }

@@ -94,13 +94,32 @@ export class VoiceRig {
     return this.starting;
   }
 
+  /** pid of our PulseAudio (from its pidfile), if that process is alive. */
+  pid(): number | null {
+    try {
+      const pid = Number(fs.readFileSync(path.join(this.dir, 'pulse.pid'), 'utf8').trim());
+      if (!pid) return null;
+      process.kill(pid, 0);
+      return pid;
+    } catch { return null; }
+  }
+
+  /** Stop our PulseAudio (by pidfile, never by pattern). */
+  stopDaemon() {
+    const pid = this.pid();
+    if (pid) try { process.kill(pid, 'SIGTERM'); } catch { /* gone */ }
+    try { fs.rmSync(path.join(this.dir, 'pulse.pid'), { force: true }); } catch { /* none */ }
+  }
+
   private async startDaemon() {
     if (this.running()) return;
+    // A PulseAudio of ours that is alive but not answering (orphaned by a dead tmux server): replace it.
+    this.stopDaemon();
     fs.mkdirSync(this.dir, { recursive: true, mode: 0o700 });
     fs.chmodSync(this.dir, 0o700);
     try { fs.rmSync(this.sock, { force: true }); } catch { /* stale socket */ }
     const q = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
-    const cmd = `XDG_RUNTIME_DIR=${q(this.dir)} exec pulseaudio -n --daemonize=no --exit-idle-time=-1 --use-pid-file=no --disallow-exit `
+    const cmd = `echo $$ > ${q(path.join(this.dir, 'pulse.pid'))}; XDG_RUNTIME_DIR=${q(this.dir)} exec pulseaudio -n --daemonize=no --exit-idle-time=-1 --use-pid-file=no --disallow-exit `
       + `-L ${q(`module-native-protocol-unix socket=${this.sock} auth-anonymous=1`)}`;
     try { execFileSync('tmux', ['-L', 'ccc', 'kill-session', '-t', PULSE_SESSION], { stdio: 'ignore' }); } catch { /* none */ }
     execFileSync('tmux', ['-L', 'ccc', 'new-session', '-d', '-s', PULSE_SESSION, 'sh', '-c', cmd]);

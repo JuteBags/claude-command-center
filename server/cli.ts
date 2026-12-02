@@ -17,6 +17,8 @@ const HELP = `ccc: Claude Command Center
   ccc allow <id> [--always]          answer one
   ccc deny <id> [reason...]
 
+  ccc doctor [--ci]                  check everything a CCC box needs, with the fix for each problem
+
   Public login (Tailscale Funnel):
   ccc totp [--label EMAIL]          set up sign-in codes: QR for Google Authenticator + recovery codes (shown once)
   ccc unlock                         clear the wrong-code counters
@@ -65,7 +67,7 @@ function args(argv: string[]) {
     if (a.startsWith('--')) {
       const k = a.slice(2);
       const next = argv[i + 1];
-      if (next !== undefined && !next.startsWith('--') && !['mkdir', 'kill', 'always', 'dev', 'revoke'].includes(k)) { flags[k] = next; i++; } else flags[k] = true;
+      if (next !== undefined && !next.startsWith('--') && !['mkdir', 'kill', 'always', 'dev', 'revoke', 'ci'].includes(k)) { flags[k] = next; i++; } else flags[k] = true;
     } else if (a === '-n') { flags.n = argv[++i]; } else pos.push(a);
   }
   return { pos, flags };
@@ -135,6 +137,7 @@ export async function cli(argv: string[]) {
     }
     case 'allow': await call('POST', `/api/approvals/${pos[0]}`, { decision: flags.always ? 'always' : 'allow' }); return console.log('allowed');
     case 'deny': await call('POST', `/api/approvals/${pos[0]}`, { decision: 'deny', message: pos.slice(1).join(' ') || undefined }); return console.log('denied');
+    case 'doctor': { const { printDoctor } = await import('./doctor.ts'); process.exitCode = (await printDoctor({ ci: !!flags.ci })) ? 1 : 0; return; }
     case 'totp': return totpSetup(typeof flags.label === 'string' ? flags.label : undefined);
     case 'unlock': { (await import('./auth.ts')).unlockGuard(); return console.log('wrong-code counters cleared (restart cccd to apply)'); }
     case 'sessions': {

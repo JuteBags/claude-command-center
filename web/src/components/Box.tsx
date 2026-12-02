@@ -6,6 +6,7 @@ import { useStore } from '../store.ts';
 import type { AuditRow } from '../types.ts';
 import { ago, bytes, setVerbosity, shortPath, useVerbosity } from '../util.ts';
 import { Icon } from './Icon.tsx';
+import { SecuritySection } from './SignIn.tsx';
 
 function Meter({ label, value, max, text, sub }: { label: string; value: number; max: number; text: string; sub?: string }) {
   const pct = max > 0 ? Math.min(100, (value / max) * 100) : 0;
@@ -97,6 +98,8 @@ export function Box() {
           ) : push === 'off' ? <button className="btn small primary" onClick={() => void enablePush().then(() => pushStatus().then(setPush))}>Turn on</button> : null}
         </div>
       </section>
+
+      <SecuritySection />
 
       <section aria-labelledby="h-rules">
         <h2 id="h-rules" className="sec-h">Rules<span className="faint small"> · your Claude settings</span></h2>

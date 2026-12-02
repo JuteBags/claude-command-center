@@ -94,6 +94,11 @@ export class Screen {
     return lines.some((l) => /●\s*REC\b/.test(l));
   }
 
+  /** Claude lost its microphone (our PulseAudio died mid-recording). */
+  micLost(lines = this.lines()): boolean {
+    return lines.some((l) => /dictation stopped: lost the microphone/i.test(l));
+  }
+
   /** Claude is turning a recording into text (the input box holds interim text until this goes away). */
   transcribing(lines = this.lines()): boolean {
     return lines.some((l) => /^\s{20,}Transcribing…\s*$/.test(l));

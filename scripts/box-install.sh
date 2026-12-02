@@ -1,0 +1,262 @@
+#!/usr/bin/env bash
+# Install / update Claude Command Center on a Linux box (Ubuntu/Debian, x86_64 or arm64).
+# Idempotent: run it again any time, after `git pull`, or on a fresh box. It records what it changed in
+# $CCC_HOME/install-state so scripts/box-uninstall.sh can undo exactly that and nothing else.
+#
+#   git clone https://github.com/JuteBags/claude-command-center ~/claude-command-center
+#   cd ~/claude-command-center && scripts/box-install.sh
+#
+# Human steps it stops for (each printed with what to do): Tailscale login, enabling Funnel/HTTPS in the
+# Tailscale admin page, linger (asks), and the sign-in QR (`ccc totp`). Claude Code itself must already be
+# installed and logged in with a claude.ai account (voice needs it): `ccc doctor` checks.
+#
+# Flags:
+#   --dry-run        print what would be done, change nothing
+#   --ci             no Tailscale, no Funnel, no linger, no sign-in, no service (GitHub Actions)
+#   --no-public      skip Tailscale + Funnel (private use over an SSH tunnel only)
+#   --linger=yes|no  answer the linger question up front
+#   --hostname=NAME  Tailscale machine name (default ccc-box; passkeys are tied to it)
+#
+# Production-box safety: installs only the packages listed below with --no-install-recommends, never runs
+# apt upgrade, never touches other services (nginx, docker, vLLM…), never changes DNS or routes
+# (tailscale up --accept-dns=false --accept-routes=false).
+set -euo pipefail
+
+DRY=0 CI=0 PUBLIC=1 LINGER=ask TS_HOST=ccc-box
+for a in "$@"; do
+  case "$a" in
+    --dry-run) DRY=1 ;;
+    --ci) CI=1; PUBLIC=0; LINGER=no ;;
+    --no-public) PUBLIC=0 ;;
+    --linger=yes) LINGER=yes ;;
+    --linger=no) LINGER=no ;;
+    --hostname=*) TS_HOST="${a#--hostname=}" ;;
+    -h|--help) sed -n '2,25p' "$0"; exit 0 ;;
+    *) echo "unknown flag $a" >&2; exit 2 ;;
+  esac
+done
+
+REPO="$(cd "$(dirname "$0")/.." && pwd)"
+CCC_HOME="${CCC_HOME:-$HOME/.config/ccc}"
+STATE="$CCC_HOME/install-state"
+NODE_VERSION="${CCC_NODE_VERSION:-24.15.0}"
+NODE_ROOT="$HOME/.local/share/ccc/node"
+PRIVATE_PORT=7700
+PUBLIC_PORT=7701
+APT_PKGS=(tmux sox pulseaudio pulseaudio-utils libsox-fmt-pulse curl ca-certificates git)
+# Some mirrors hang (seen on NeevCloud): fail fast instead of waiting forever.
+APT_OPTS=(-o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o Acquire::Retries=2 -o DPkg::Lock::Timeout=120)
+
+say()  { printf '\n\033[1m==> %s\033[0m\n' "$*"; }
+note() { printf '    %s\n' "$*"; }
+warn() { printf '\033[33m    ! %s\033[0m\n' "$*"; }
+run()  { if [ "$DRY" = 1 ]; then printf '    [dry-run] %s\n' "$*"; else "$@"; fi; }
+sudo_() { if [ "$(id -u)" = 0 ]; then run "$@"; else run sudo "$@"; fi; }
+record() { [ "$DRY" = 1 ] && return 0; mkdir -p "$CCC_HOME"; touch "$STATE"; grep -qxF "$1" "$STATE" || echo "$1" >> "$STATE"; }
+recorded() { [ -f "$STATE" ] && grep -qxF "$1" "$STATE"; }
+ask_yes() { # ask_yes "question" -> 0 for yes
+  [ -t 0 ] || return 1
+  local r; read -r -p "    $1 [y/N] " r; [[ "$r" =~ ^[Yy] ]]
+}
+
+[ "$(id -u)" = 0 ] && { echo "Run this as your normal user (it uses sudo where needed), not as root." >&2; exit 1; }
+[ -f /etc/os-release ] && . /etc/os-release
+case "${ID:-}${ID_LIKE:-}" in *debian*|*ubuntu*) ;; *) echo "Only Ubuntu/Debian are supported (found ${PRETTY_NAME:-unknown})." >&2; exit 1 ;; esac
+CODENAME="${VERSION_CODENAME:-$(lsb_release -cs 2>/dev/null || true)}"
+[ "$DRY" = 1 ] && say "DRY RUN: nothing will be changed"
+mkdir -p "$CCC_HOME" && chmod 700 "$CCC_HOME"
+
+# ---------------------------------------------------------------- 1. packages
+say "1/8 System packages: ${APT_PKGS[*]}"
+missing=()
+for p in "${APT_PKGS[@]}"; do dpkg-query -W -f='${Status}' "$p" 2>/dev/null | grep -q 'install ok installed' || missing+=("$p"); done
+if [ ${#missing[@]} -eq 0 ]; then note "all present"
+else
+  note "installing: ${missing[*]}"
+  sudo_ apt-get "${APT_OPTS[@]}" update -q || warn "apt-get update had errors (a slow mirror?); trying the install anyway"
+  sudo_ env DEBIAN_FRONTEND=noninteractive apt-get "${APT_OPTS[@]}" install -y -q --no-install-recommends "${missing[@]}"
+  for p in "${missing[@]}"; do record "apt:$p"; done
+fi
+
+# ---------------------------------------------------------------- 2. node
+say "2/8 Node.js (user-level, no apt)"
+node_ok() { "$1" -e 'const [a,b]=process.versions.node.split(".").map(Number);process.exit(a>22||(a===22&&b>=18)?0:1)' 2>/dev/null; }
+NODE=""
+if command -v node >/dev/null && node_ok node; then NODE="$(command -v node)"; note "using $(node -v) at $NODE"
+elif [ -x "$NODE_ROOT/bin/node" ] && node_ok "$NODE_ROOT/bin/node"; then NODE="$NODE_ROOT/bin/node"; note "using $($NODE -v) at $NODE"
+else
+  case "$(uname -m)" in x86_64) ARCH=x64 ;; aarch64|arm64) ARCH=arm64 ;; *) echo "unsupported CPU $(uname -m)" >&2; exit 1 ;; esac
+  TAR="node-v$NODE_VERSION-linux-$ARCH.tar.xz"
+  note "downloading $TAR from nodejs.org (checked against SHASUMS256)"
+  if [ "$DRY" = 0 ]; then
+    tmp="$(mktemp -d)"
+    curl -fsSL --max-time 300 "https://nodejs.org/dist/v$NODE_VERSION/$TAR" -o "$tmp/$TAR"
+    curl -fsSL --max-time 60 "https://nodejs.org/dist/v$NODE_VERSION/SHASUMS256.txt" -o "$tmp/SHASUMS256.txt"
+    (cd "$tmp" && grep " $TAR\$" SHASUMS256.txt | sha256sum -c -) || { echo "Node checksum mismatch" >&2; exit 1; }
+    mkdir -p "$(dirname "$NODE_ROOT")"
+    rm -rf "$NODE_ROOT.new" && mkdir -p "$NODE_ROOT.new"
+    tar -xJf "$tmp/$TAR" -C "$NODE_ROOT.new" --strip-components=1
+    rm -rf "$NODE_ROOT" && mv "$NODE_ROOT.new" "$NODE_ROOT"
+    rm -rf "$tmp"
+  fi
+  NODE="$NODE_ROOT/bin/node"
+  record "node:$NODE_ROOT"
+fi
+NODE_BIN="$(dirname "$NODE")"
+export PATH="$NODE_BIN:$HOME/.local/bin:$PATH"
+
+# ---------------------------------------------------------------- 3. app
+say "3/8 CCC itself ($REPO)"
+run bash -c "cd '$REPO' && npm ci --no-audit --no-fund --loglevel=error && npm run build --silent"
+mkdir -p "$HOME/.local/bin"
+if [ "$DRY" = 0 ]; then
+  cat > "$HOME/.local/bin/ccc" <<EOF
+#!/bin/sh
+# Installed by claude-command-center/scripts/box-install.sh
+exec "$NODE" "$REPO/bin/ccc.mjs" "\$@"
+EOF
+  chmod +x "$HOME/.local/bin/ccc"
+fi
+record "file:$HOME/.local/bin/ccc"
+note "command: ~/.local/bin/ccc"
+
+# config: tmux backend + public listener port (the Funnel name is filled in at step 6)
+cfg_set() { # cfg_set key json-value
+  run "$NODE" -e '
+    const fs=require("fs"),p=process.argv[1];let c={};try{c=JSON.parse(fs.readFileSync(p,"utf8"))}catch{}
+    c[process.argv[2]]=JSON.parse(process.argv[3]);fs.writeFileSync(p,JSON.stringify(c,null,2)+"\n",{mode:0o600});' \
+    "$CCC_HOME/config.json" "$1" "$2"
+}
+cfg_set backend '"tmux"'
+cfg_set port "$PRIVATE_PORT"
+[ "$PUBLIC" = 1 ] && cfg_set publicPort "$PUBLIC_PORT"
+
+# ---------------------------------------------------------------- 4. claude
+say "4/8 Claude Code"
+if command -v claude >/dev/null; then note "$(claude --version 2>/dev/null | head -1) at $(command -v claude)"
+else warn "claude is not installed. Install it and log in with your claude.ai account, then run this again:"
+     note "curl -fsSL https://claude.ai/install.sh | bash && claude"
+     [ "$CI" = 1 ] || exit 1
+fi
+
+# ---------------------------------------------------------------- 5. linger + service
+if [ "$CI" = 1 ]; then say "5/8 service: skipped (--ci)"
+else
+  say "5/8 Background service (systemd --user)"
+  if loginctl show-user "$USER" -p Linger 2>/dev/null | grep -q 'Linger=yes'; then note "linger already on"
+  else
+    note "Without 'linger', your user services stop when your last SSH session ends."
+    if [ "$LINGER" = yes ] || { [ "$LINGER" = ask ] && ask_yes "Turn on linger for $USER (sudo loginctl enable-linger $USER)?"; }; then
+      sudo_ loginctl enable-linger "$USER"; record "linger:$USER"
+    else warn "linger stays off: CCC stops when you log out of the box. Run it in tmux instead, or re-run with --linger=yes."
+    fi
+  fi
+  UNIT="$HOME/.config/systemd/user/ccc.service"
+  mkdir -p "$(dirname "$UNIT")"
+  if [ "$DRY" = 0 ]; then
+    cat > "$UNIT" <<EOF
+# Installed by claude-command-center/scripts/box-install.sh
+[Unit]
+Description=Claude Command Center
+After=network-online.target
+
+[Service]
+ExecStart=$NODE $REPO/bin/ccc.mjs serve
+Environment=PATH=$NODE_BIN:$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin
+Environment=CCC_HOME=$CCC_HOME
+# Only the daemon: the agents' tmux server and PulseAudio keep running across restarts and upgrades.
+KillMode=process
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=default.target
+EOF
+  fi
+  record "file:$UNIT"
+  run systemctl --user daemon-reload
+  run systemctl --user enable ccc.service
+  run systemctl --user restart ccc.service
+  note "ccc.service (re)started"
+fi
+
+# ---------------------------------------------------------------- 6. tailscale
+if [ "$PUBLIC" = 0 ]; then say "6/8 Tailscale: skipped"; else
+  say "6/8 Tailscale (public HTTPS without opening a port)"
+  if ! command -v tailscale >/dev/null; then
+    note "installing from pkgs.tailscale.com (signed apt repo)"
+    sudo_ install -d -m 0755 /usr/share/keyrings
+    run bash -c "curl -fsSL --max-time 60 https://pkgs.tailscale.com/stable/ubuntu/$CODENAME.noarmor.gpg | sudo tee /usr/share/keyrings/tailscale-archive-keyring.gpg >/dev/null"
+    run bash -c "curl -fsSL --max-time 60 https://pkgs.tailscale.com/stable/ubuntu/$CODENAME.tailscale-keyring.list | sudo tee /etc/apt/sources.list.d/tailscale.list >/dev/null"
+    record "file:/etc/apt/sources.list.d/tailscale.list"; record "file:/usr/share/keyrings/tailscale-archive-keyring.gpg"
+    # Refresh only the Tailscale list, so a slow distro mirror can't block this.
+    sudo_ apt-get "${APT_OPTS[@]}" update -q -o Dir::Etc::sourcelist=sources.list.d/tailscale.list -o Dir::Etc::sourceparts=- -o APT::Get::List-Cleanup=0
+    sudo_ env DEBIAN_FRONTEND=noninteractive apt-get "${APT_OPTS[@]}" install -y -q --no-install-recommends tailscale
+    record "apt:tailscale"
+  fi
+  ts_dns() { tailscale status --json 2>/dev/null | "$NODE" -e 'let d="";process.stdin.on("data",c=>d+=c).on("end",()=>{try{process.stdout.write((JSON.parse(d).Self?.DNSName??"").replace(/\.$/,""))}catch{}})'; }
+  DNS="$(ts_dns || true)"
+  if [ -z "$DNS" ] && [ "$DRY" = 0 ]; then
+    note "Log this box in to YOUR Tailscale account: open the link it prints (one click)."
+    note "(Use a personal account: CCC follows you from box to box.)"
+    sudo tailscale up --hostname="$TS_HOST" --accept-dns=false --accept-routes=false --ssh=false
+    record "tailscale-up"
+    DNS="$(ts_dns || true)"
+  fi
+  note "machine: ${DNS:-unknown}"
+  case "$DNS" in
+    "$TS_HOST".*) ;;
+    "") warn "not logged in to Tailscale yet" ;;
+    *) warn "this machine is '$DNS', not '$TS_HOST.*': another machine already has that name."
+       warn "Passkeys are tied to the name. Remove the old one at https://login.tailscale.com/admin/machines,"
+       warn "then run: sudo tailscale set --hostname=$TS_HOST   and this script again." ;;
+  esac
+  [ -n "$DNS" ] && cfg_set publicHosts "[\"$DNS\"]"
+fi
+
+# ---------------------------------------------------------------- 7. sign-in
+if [ "$CI" = 1 ]; then say "7/8 sign-in: skipped (--ci)"
+elif [ "$PUBLIC" = 0 ]; then say "7/8 sign-in: not needed (private only; use \`ccc url\` over an SSH tunnel)"
+elif [ -f "$CCC_HOME/auth.json" ]; then say "7/8 Sign-in codes: already set up"
+else
+  say "7/8 Sign-in codes (Google Authenticator) for the public address"
+  if [ -t 0 ] && [ "$DRY" = 0 ]; then "$NODE" "$REPO/bin/ccc.mjs" totp
+  else warn "run \`ccc totp\` in a terminal to set up sign-in, then this script again"; fi
+fi
+
+# ---------------------------------------------------------------- 8. funnel
+if [ "$PUBLIC" = 0 ]; then say "8/8 Funnel: skipped"
+elif [ ! -f "$CCC_HOME/auth.json" ] && [ "$DRY" = 0 ]; then say "8/8 Funnel: NOT turned on until sign-in is set up (ccc totp)"
+elif [ -z "${DNS:-}" ]; then say "8/8 Funnel: waiting for the Tailscale login"
+else
+  say "8/8 Funnel: https://$DNS → 127.0.0.1:$PUBLIC_PORT"
+  run systemctl --user restart ccc.service   # picks up publicHosts + sign-in → starts the public listener
+  for i in 1 2 3 4 5 6 7 8 9 10; do
+    [ "$DRY" = 1 ] && { note "[dry-run] sudo tailscale funnel --bg $PUBLIC_PORT"; break; }
+    out="$(sudo tailscale funnel --bg "$PUBLIC_PORT" 2>&1 || true)"
+    if echo "$out" | grep -q 'https://login.tailscale.com'; then
+      warn "Funnel/HTTPS is off for this tailnet. Open this link and enable it, then press Enter:"
+      echo "$out" | grep -o 'https://login.tailscale.com[^ ]*' | head -1 | sed 's/^/      /'
+      [ -t 0 ] && read -r _ || sleep 30
+      continue
+    fi
+    record "funnel:$PUBLIC_PORT"; break
+  done
+  note "waiting for public DNS of $DNS (can take a minute or two the first time)…"
+  if [ "$DRY" = 0 ]; then
+    for i in $(seq 1 36); do
+      code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 "https://$DNS/api/auth/status" || true)"
+      [ "$code" = 200 ] && { note "reachable: https://$DNS"; break; }
+      sleep 5
+    done
+    [ "${code:-}" = 200 ] || warn "not reachable yet; try https://$DNS in a few minutes (ccc doctor checks it)"
+  fi
+fi
+
+say "Checks"
+[ "$DRY" = 1 ] || "$NODE" "$REPO/bin/ccc.mjs" doctor $([ "$CI" = 1 ] && echo --ci) || true
+if [ "$PUBLIC" = 1 ] && [ -n "${DNS:-}" ]; then
+  say "Done. Open https://$DNS on your phone, sign in with a code, then tap \"Add fingerprint\"."
+else
+  say "Done. From your laptop: ssh -L $PRIVATE_PORT:127.0.0.1:$PRIVATE_PORT <box>, then run \`ccc url\` on the box and open the link."
+fi
