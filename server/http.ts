@@ -193,7 +193,7 @@ export function startServer(cfg: Config, secrets: Secrets, store: Store, mgr: Ag
     }
     if (m === 'GET' && p === '/api/state') {
       return json(res, 200, {
-        agents: mgr.views(), approvals: mgr.approvalViews(), host,
+        agents: mgr.views(), approvals: mgr.approvalViews(), host, limits: mgr.limits,
         config: { voice: mgr.voice.available, voiceReason: mgr.voice.reason, hostLabel: cfg.hostLabel, workRoot: cfg.workRoot, defaultMode: cfg.defaultMode, modes: cfg.allowedModes, backend: cfg.backend, approvalTimeoutSec: cfg.approvalTimeoutSec },
         // Shown when Bypass is picked: these "ask first" rules are skipped in bypass (deny rules still apply).
         bypassSkips: rulesFrom(path.join(claudeConfigDir(), 'settings.json'))?.ask ?? [],
@@ -405,6 +405,13 @@ export function startServer(cfg: Config, secrets: Secrets, store: Store, mgr: Ag
       // Claude Code's HTTP hooks. Token-checked; no cookie. Never on the public side.
       const hook = /^\/hook\/([a-f0-9]+)$/.exec(url.pathname);
       if (hook && pub) return json(res, 404, { error: 'not found' });
+      // The agents' status line: model, context, 5-hour / weekly limits.
+      const stat = /^\/hook\/([a-f0-9]+)\/status$/.exec(url.pathname);
+      if (stat && !pub && req.method === 'POST') {
+        if (!eq(req.headers['x-ccc-token'] as string | undefined, secrets.hookToken)) return json(res, 401, { error: 'bad hook token' });
+        mgr.statusLine(stat[1], await readBody(req, 200_000));
+        res.writeHead(204); return res.end();
+      }
       if (hook && req.method === 'POST') {
         if (!eq(req.headers['x-ccc-token'] as string | undefined, secrets.hookToken)) return json(res, 401, { error: 'bad hook token' });
         const payload = await readBody(req, 5_000_000);
@@ -511,6 +518,7 @@ export function startServer(cfg: Config, secrets: Secrets, store: Store, mgr: Ag
   mgr.on('approvals', () => broadcast({ type: 'approvals', approvals: mgr.approvalViews() }));
   mgr.on('chat', (id, added, updated) => broadcast({ type: 'chat', id, added, updated }));
   mgr.on('toast', (t) => broadcast({ type: 'toast', ...t }));
+  mgr.on('limits', (limits) => broadcast({ type: 'limits', limits }));
   mgr.on('notify', (p) => broadcast({ type: 'notify', payload: p }));
   mgr.on('term', (id: string, data: string) => {
     for (const c of clients) if (c.term === id) send(c, { type: 'term', id, data });

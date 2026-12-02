@@ -112,6 +112,10 @@ interface Approval extends ApprovalView {
 
 export interface Subagent { id: string; type: string; startedAt: number }
 
+export interface AgentStats { model: string | null; modelId: string | null; contextPct: number | null; contextSize: number | null; costUsd: number | null; at: number }
+/** Account-wide plan limits (the same for every agent), from Claude's status line. */
+export interface Limits { fiveHour: { pct: number; resetsAt: number | null } | null; week: { pct: number; resetsAt: number | null } | null; at: number }
+
 export interface AgentView {
   id: string;
   name: string;
@@ -128,6 +132,8 @@ export interface AgentView {
   dialog: Dialog | null;
   footer: string[];
   usage: Usage;
+  /** From Claude's status line: model, context used, session cost. Null until the first update. */
+  stats: AgentStats | null;
   subagents: Subagent[];
   needsSince: number | null;
   queued: number;
@@ -239,6 +245,7 @@ export class AgentManager extends EventEmitter {
       status: this.status(row.id), running: !!l, activity: l?.activity ?? null,
       dialog: l && !this.hasApproval(row.id) ? shownDialog(l) : null, footer: l?.footer ?? [],
       usage: reader?.usage ?? { contextTokens: 0, outputTokens: 0 },
+      stats: this.stats.get(row.id) ?? null,
       subagents: l ? [...l.subagents.values()] : [], needsSince: l?.needsSince ?? null, queued: l?.queue.length ?? 0,
       background: l ? backgroundFrom(l.footer) : null, pinned: !!row.pinned, notify: !!row.notify, label: row.label, seenAt: row.seen_at,
       look: this.ensureLook(row),
@@ -383,7 +390,11 @@ export class AgentManager extends EventEmitter {
     }
     // Tap-to-talk dictation for this process only (the same keys /voice tap would write to the user's settings).
     const voice = this.voice.available ? { voiceEnabled: true, voice: { enabled: true, mode: 'tap' } } : {};
-    return JSON.stringify({ hooks, ...voice });
+    // Our status line reports model / context / 5-hour and weekly limits to the daemon, then prints the owner's
+    // own status line, so the terminal looks the same.
+    const q = (s: string) => `"${s.replace(/"/g, '\\"')}"`;
+    const statusLine = { type: 'command', command: `${q(process.execPath)} ${q(path.join(import.meta.dirname, 'statusline.mjs'))} ${row.id} ${this.cfg.port}`, padding: 0 };
+    return JSON.stringify({ hooks, statusLine, ...voice });
   }
 
   private spawn(row: AgentRow, resume: boolean, autoTrust: boolean, forkFrom?: string) {
@@ -497,6 +508,34 @@ export class AgentManager extends EventEmitter {
     if (agentId) this.markSeen(agentId);
   }
   private isWatched(agentId: string) { for (const v of this.focused.values()) if (v === agentId) return true; return false; }
+
+  private stats = new Map<string, AgentStats>();
+  limits: Limits | null = null;
+
+  /** Claude's status line JSON for an agent (see statusline.mjs). */
+  statusLine(id: string, d: Record<string, any>) {
+    if (!this.store.agent(id)) return;
+    const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
+    const resets = (v: unknown) => { const n = typeof v === 'string' ? Date.parse(v) : num(v); return n === null || Number.isNaN(n) ? null : n < 1e12 ? n * 1000 : n; };
+    const next: AgentStats = {
+      model: typeof d?.model?.display_name === 'string' ? d.model.display_name : null,
+      modelId: typeof d?.model?.id === 'string' ? d.model.id : null,
+      contextPct: num(d?.context_window?.used_percentage),
+      contextSize: num(d?.context_window?.context_window_size) ?? num(d?.context_window?.size),
+      costUsd: num(d?.cost?.total_cost_usd), at: Date.now(),
+    };
+    const prev = this.stats.get(id);
+    this.stats.set(id, next);
+    const rl = d?.rate_limits;
+    if (rl && typeof rl === 'object') {
+      const win = (w: any) => (w && num(w.used_percentage) !== null ? { pct: num(w.used_percentage)!, resetsAt: resets(w.resets_at ?? w.reset_at ?? w.resets) } : null);
+      const lim: Limits = { fiveHour: win(rl.five_hour), week: win(rl.seven_day ?? rl.weekly), at: Date.now() };
+      const changed = JSON.stringify([lim.fiveHour, lim.week]) !== JSON.stringify([this.limits?.fiveHour, this.limits?.week]);
+      this.limits = lim;
+      if (changed) this.emit('limits', lim);
+    }
+    if (!prev || prev.contextPct !== next.contextPct || prev.model !== next.model || prev.costUsd !== next.costUsd) this.emitAgent(id);
+  }
 
   notifyPrefs(): NotifyPrefs { return this.store.setting('notify', DEFAULT_NOTIFY); }
   setNotifyPrefs(p: Partial<NotifyPrefs>) {
