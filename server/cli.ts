@@ -81,6 +81,8 @@ export async function cli(argv: string[]) {
       const items = await call('GET', `/api/agents/${pos[0]}/chat`);
       const n = Number(flags.n ?? 20);
       for (const i of items.slice(-n)) {
+        if (i.kind === 'turn') { console.log(`  — turn ${Math.round(i.ms / 1000)}s`); continue; }
+        if (i.kind === 'notice') { console.log(`  ! ${i.text}`); continue; }
         if (i.kind === 'tool') console.log(`  [${i.name}] ${i.summary}${i.result !== undefined ? (i.error ? '  ✗' : '  ✓') : '  …'}`);
         else console.log(`${i.kind === 'user' ? '>' : i.kind === 'assistant' ? '●' : '·'} ${i.text}`);
       }
