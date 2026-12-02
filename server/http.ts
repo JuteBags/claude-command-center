@@ -11,6 +11,16 @@ import type { Store } from './db.ts';
 import type { Pusher } from './push.ts';
 import { AgentManager, HttpError } from './agents.ts';
 import { hostInfo, type HostInfo } from './host.ts';
+import { claudeConfigDir } from './config.ts';
+
+/** The user's own "ask" permission rules from ~/.claude/settings.json (read-only). */
+function askRules(): string[] {
+  try {
+    const j = JSON.parse(fs.readFileSync(path.join(claudeConfigDir(), 'settings.json'), 'utf8'));
+    const ask = j?.permissions?.ask;
+    return Array.isArray(ask) ? ask.filter((r: unknown) => typeof r === 'string').slice(0, 50) : [];
+  } catch { return []; }
+}
 
 const WEB_DIST = path.resolve(import.meta.dirname, '..', 'web', 'dist');
 const MIME: Record<string, string> = {
@@ -77,6 +87,8 @@ export function startServer(cfg: Config, secrets: Secrets, store: Store, mgr: Ag
       return json(res, 200, {
         agents: mgr.views(), approvals: mgr.approvalViews(), host,
         config: { hostLabel: cfg.hostLabel, workRoot: cfg.workRoot, defaultMode: cfg.defaultMode, modes: cfg.allowedModes, backend: cfg.backend, approvalTimeoutSec: cfg.approvalTimeoutSec },
+        // Shown when Bypass is picked: these "ask first" rules are skipped in bypass (deny rules still apply).
+        bypassSkips: askRules(),
         vapidPublicKey: secrets.vapidPublicKey, pushSubscriptions: pusher.count(),
       });
     }
