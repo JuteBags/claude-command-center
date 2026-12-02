@@ -1,0 +1,105 @@
+# CCC: interaction design (web UI)
+
+Owner of this file: the UI/UX session. It builds on [UX.md](UX.md), which covers what the product does.
+This file covers where each thing sits, how deep you go to reach it, and how it looks and feels.
+
+## The one question
+
+**Who is waiting on me, and what do they want?** Every screen answers this first.
+
+## Colour and identity
+
+- **Ground: warm charcoal, never black.** The main canvas is `#262523`, the list column `#1f1e1c`, cards
+  `#2f2e2b`. Elevation is one tone step; there are no borders on cards.
+- **One accent:** clay `#d97757`. It marks the primary action, focus, and the active tab.
+- **One colour per state.** These colours mean these states and nothing else:
+
+  | Colour | Hex | Meaning |
+  |---|---|---|
+  | Amber | `#f2b445` | waiting on you: a pulsing ring, card edges, the badge |
+  | Blue | `#6ea8ff` | working: a rotating arc |
+  | Green | `#6fcf8e` | a new result, and additions in diffs |
+  | Red | `#f27373` | risky actions, failures, deletions |
+
+- **Every agent has a face:** its own pictogram on its own coloured tile, from a set of 24 pictograms and
+  12 hues. Faces are handed out in creation order, so no two agents share a pictogram, and a face survives
+  a rename. The status ring sits around the tile.
+- **Where to change it:** all tokens are on `:root` in `web/src/styles.css`.
+
+## Depth budget
+
+The rule: **the frequent jobs live at depth 0, reading lives at depth 1, configuration lives in sheets.**
+Nothing is deeper than that.
+
+| Depth | Where | What you do there |
+|---|---|---|
+| **0: Inbox** (phone home) / **Board** (desktop home) | The first screen | Allow / Always / Deny an approval, pick an option in a mirrored Claude menu, reply to a finished agent, stop a working one (Esc). The desktop board shows every agent as a tile: its face, what it's doing, its last reply. |
+| **1: Agent** | One tap from any row, card or tile | Chat · Changes · Terminal tabs, the composer, and what waits on you docked above the composer. |
+| **Sheet** | Slides over depth 0 or 1, never replaces it | New agent, the agent's ⋯ menu (pin, mute, rename, label, fork, change mode, copy resume command, sleep, kill, hide), folder picker, ⌘K palette. Closed by swipe-down, Esc or a tap outside; you land where you were. |
+
+There is no depth 2. Details open **in place** (vertical drill-down):
+
+- **Tool steps:** consecutive tool calls fold into one line ("5 steps · Ran ×3 · Edited ×2 · +6 −1"). Tap
+  it to list the steps; tap a step to see its command, diff or output.
+- **Changes:** every file the conversation touched, with +/− counts. Tap a file to see its diffs.
+- **Approvals:** *Deny* denies at once. The *…* next to it opens a reason field inside the card, with
+  *Deny* and *Deny and stop*.
+- **Results:** the last reply is clamped to 4 lines. Tap to expand; the reply box is already there.
+
+**Horizontal moves** are only between peers:
+
+- the sections: Inbox · Agents · Box;
+- Chat · Changes · Terminal inside an agent;
+- ‹ › (or `[` `]`) to step to the previous or next agent, waiting ones first. This is on desktop only. On
+  a phone, Back returns to the list at the same place.
+
+## Placement
+
+**Phone (< 900 px).** One region at a time.
+
+- The top bar holds the section title, the live / reconnecting dot, and **+ New**.
+- The bottom tabs carry a count only on Inbox: how many things wait on you.
+- In an agent, approvals and menus dock *above the composer*, never inside the scrolling log, so the
+  thumb finds them in the same place every time.
+- The terminal keeps the box's size and scrolls sideways. A phone never shrinks the shared session.
+  A key bar gives Esc, Tab, ⇧Tab, arrows, ⏎, ^C, ^O and ^R.
+
+**Desktop (≥ 900 px).** The list (380 px) sits beside the open agent, or beside the board when nothing is
+open.
+
+- Switching Inbox / Agents / Box changes only the list; the open agent stays.
+- From 1360 px, Terminal opens as a third pane beside the chat.
+
+## Keys (desktop)
+
+| Key | Action |
+|---|---|
+| `⌘K` / `Ctrl K` | Palette: jump to an agent, run an action, new agent |
+| `N` | New agent |
+| `1` `2` | Allow / Always on the top approval, **only if it has no risk tag**, so a stray key never allows `git push` or `rm` |
+| `3` | Deny the top approval |
+| `[` `]` | Previous / next agent |
+| `T` | Toggle the terminal |
+| `Esc` | Close the sheet; on a phone, go back |
+
+In the composer, Enter sends and Shift+Enter adds a new line; `/` suggests slash commands. On a phone,
+Enter adds a new line and the send button sends. Drafts are kept per agent.
+
+## Feel
+
+- **Optimistic.** An answered approval leaves at once. If the server refuses, the card comes back with a
+  toast giving the reason.
+- **Little motion, all of it meaningful.**
+  - The working ring is a rotating arc; the waiting ring pulses.
+  - Approval and menu cards rise 6 px when they arrive, because they are new work for you.
+  - Presses scale to .97; sheets slide in over 240 ms.
+  - Nothing else animates in. `prefers-reduced-motion` keeps the content and drops the travel.
+- **Never stuck.** Every menu Claude draws is mirrored as buttons, and the live terminal is one tap away.
+- **Phone-safe.** Targets are at least 44 px; the layout uses `100dvh` and safe-area insets; the app is
+  installable (manifest with PNG icons and a "New agent" shortcut, service worker for push).
+
+## Demo
+
+Open the app with `?demo` to run it on sample data with no daemon: every button works against a local
+simulation. Use it for design review and screenshots. Deep links: `#/inbox`, `#/agents`, `#/box`, `#/new`,
+`#/agent/<id>[/changes|/terminal]`.

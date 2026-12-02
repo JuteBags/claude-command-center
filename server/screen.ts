@@ -131,6 +131,8 @@ export class Screen {
     const title = [...body].reverse().find((l) => l.trim().endsWith('?')) ?? body.find((l) => l.trim()) ?? 'Claude is asking';
     const multi = options.some((o) => o.checkbox);
     const key = `${title}|${options.map((o) => o.label).join('|')}`.slice(0, 400);
-    return { key, title: title.trim(), body, options, cursor, multi, footer: lines[footerIdx].trim() };
+    const rest = body.filter((l) => l.trim() !== title.trim());
+    while (rest.length && !rest[0].trim()) rest.shift();
+    return { key, title: title.trim(), body: rest, options, cursor, multi, footer: lines[footerIdx].trim() };
   }
 }

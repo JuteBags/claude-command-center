@@ -103,6 +103,9 @@ interface Live {
   closeTimer: NodeJS.Timeout | null;
   needsSince: number | null;
   turnStart: number | null;
+  /** First time the current on-screen menu was seen (to let a PermissionRequest hook claim it first). */
+  dialogKey: string | null;
+  dialogAt: number;
 }
 
 const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$/;
@@ -294,7 +297,7 @@ export class AgentManager extends EventEmitter {
     const l: Live = {
       handle, screen: new Screen(cols, rows), reader, everReady: false, ready: false, hookBusy: false, screenBusy: false,
       idleChecks: 0, dialog: null, footer: [], activity: null, queue: [], closing: false, killed: false, autoTrust,
-      subagents: new Map(), analyzeTimer: null, closeTimer: null, needsSince: null, turnStart: null,
+      subagents: new Map(), analyzeTimer: null, closeTimer: null, needsSince: null, turnStart: null, dialogKey: null, dialogAt: 0,
     };
     this.live.set(row.id, l);
     reader.start();
@@ -418,6 +421,12 @@ export class AgentManager extends EventEmitter {
   private async typeText(id: string, text: string) {
     const l = this.live.get(id);
     if (!l) return;
+    // Working from the moment we type, not from when Claude's hook fires, so nobody sees a false "idle".
+    l.hookBusy = true;
+    l.idleChecks = 0;
+    l.turnStart = Date.now();
+    l.activity = 'Sending…';
+    this.emitAgent(id);
     if (/^\/[\w:-]+(\s.*)?$/.test(text) && !text.includes('\n')) {
       l.handle.write(text);
       await wait(350);
@@ -457,12 +466,23 @@ export class AgentManager extends EventEmitter {
     if (l.dialog.key !== dialogKey) throw new HttpError(409, 'the question changed, look again');
     const d = l.dialog;
     this.store.audit(actor, 'choose', row.id, { title: d.title, option: d.options[index]?.label, action });
+    // A menu that has only just been drawn may not be taking keys yet: give it a moment.
+    const age = Date.now() - l.dialogAt;
+    if (age < 700) await wait(700 - age);
     if (action === 'cancel') { l.handle.write('\x1b'); return; }
     if (action === 'submit') { l.handle.write('\r'); return; }
     if (index < 0 || index >= d.options.length) throw new HttpError(400, 'bad option');
-    const delta = index - d.cursor;
-    l.handle.write((delta > 0 ? KEYS.down : KEYS.up).repeat(Math.abs(delta)));
-    await wait(150);
+    // Move the cursor, then confirm on screen that it really moved before pressing Enter/Space:
+    // a lost arrow key would otherwise pick the wrong option ("No, exit" on the trust prompt).
+    for (let attempt = 0; ; attempt++) {
+      const now = l.screen.dialog();
+      if (!now || now.key !== dialogKey) throw new HttpError(409, 'the question changed, look again');
+      const delta = index - now.cursor;
+      if (delta === 0) break;
+      if (attempt >= 4) throw new HttpError(409, 'could not move the cursor; use the terminal');
+      l.handle.write((delta > 0 ? KEYS.down : KEYS.up).repeat(Math.abs(delta)));
+      await wait(300);
+    }
     l.handle.write(action === 'toggle' ? ' ' : '\r');
   }
 
@@ -514,7 +534,14 @@ export class AgentManager extends EventEmitter {
     if (!l || !row) return;
     const lines = l.screen.lines();
     const before = `${this.status(id)}|${l.dialog?.key}|${l.footer.join('/')}`;
-    const dialog = l.screen.dialog(lines);
+    const seen = l.screen.dialog(lines);
+    if (seen && seen.key !== l.dialogKey) { l.dialogKey = seen.key; l.dialogAt = Date.now(); }
+    if (!seen) l.dialogKey = null;
+    // A menu drawn mid-turn is usually a permission prompt whose PermissionRequest hook is a moment behind:
+    // hold it back briefly so the structured approval card claims it. If no hook comes, the menu shows anyway.
+    const young = seen && l.hookBusy && Date.now() - l.dialogAt < 1500;
+    const dialog = young ? null : seen;
+    if (young) setTimeout(() => this.scheduleAnalyze(id), 1600);
     l.dialog = dialog;
     l.ready = l.screen.ready(lines);
     l.screenBusy = l.screen.busy(lines);
@@ -525,7 +552,7 @@ export class AgentManager extends EventEmitter {
 
     if (dialog && l.autoTrust && /trust this folder/i.test(dialog.body.join(' ') + dialog.options.map((o) => o.label).join(' '))) {
       const yes = dialog.options.findIndex((o) => /^yes,? i trust/i.test(o.label));
-      if (yes >= 0) { l.autoTrust = false; void this.choose(id, dialog.key, yes, 'select', 'system'); }
+      if (yes >= 0) { l.autoTrust = false; void this.choose(id, dialog.key, yes, 'select', 'system').catch((e) => console.warn('[ccc] auto-trust failed:', e.message)); }
     }
     if (l.ready && !l.dialog && !l.closing && l.queue.length) {
       const next = l.queue.shift()!;
@@ -646,6 +673,8 @@ export class AgentManager extends EventEmitter {
       d = { behavior: 'allow', updatedPermissions: a.suggestions };
     }
     else d = { behavior: 'allow' };
+    const l = this.live.get(a.agentId);
+    if (l) l.activity = decision === 'deny' ? null : `${a.tool} ${a.summary}`.slice(0, 200);
     a.resolve({ hookSpecificOutput: { hookEventName: 'PermissionRequest', decision: d } });
   }
 
