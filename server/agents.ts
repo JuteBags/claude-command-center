@@ -14,7 +14,7 @@ import { TranscriptReader, summarizeTool, type ChatItem, type Usage } from './tr
 import type { Pusher, PushPayload } from './push.ts';
 import { plainText } from './push.ts';
 import { riskTags, isDangerous, type RiskTag } from './risk.ts';
-import { VoiceRig, leadIn, silence, RATE } from './voice.ts';
+import { VoiceRig, silence, RATE } from './voice.ts';
 
 /** The menu the UI should show: not one we are already answering, nor the trust prompt we auto-answer. */
 function shownDialog(l: Live): Dialog | null {
@@ -340,7 +340,13 @@ export class AgentManager extends EventEmitter {
     if (this.cfg.appendSystemPrompt) args.push('--append-system-prompt', this.cfg.appendSystemPrompt);
     if (row.model) args.push('--model', row.model);
     const { cols, rows } = this.cfg.terminal;
-    const handle = this.backend.spawn({ id: row.id, cwd: row.cwd, file: this.cfg.claudeBin, args, env: this.childEnv(row), cols, rows });
+    let handle: SessionHandle;
+    try { handle = this.backend.spawn({ id: row.id, cwd: row.cwd, file: this.cfg.claudeBin, args, env: this.childEnv(row), cols, rows }); }
+    catch (e: any) {
+      this.store.updateAgent(row.id, { want_open: 0 });
+      this.store.audit('system', 'spawn-failed', row.id, { error: String(e?.message ?? e).slice(0, 300) });
+      throw new HttpError(502, `could not start claude: ${e?.message ?? e}`);
+    }
     this.attachLive(row, handle, autoTrust);
   }
 
@@ -525,7 +531,15 @@ export class AgentManager extends EventEmitter {
     if (l.voiceBusy) throw new HttpError(409, 'already taking a voice note for this agent');
     l.voiceBusy = true;
     const calm = () => l.ready && !l.dialog && !l.hookBusy && !l.screenBusy && !l.closing && Date.now() - l.lastOutputAt > 600;
-    const until = async (ok: () => boolean, ms: number) => { const end = Date.now() + ms; while (!ok()) { if (Date.now() > end) return false; await wait(150); } return true; };
+    const until = async (ok: () => boolean, ms: number) => {
+      const end = Date.now() + ms;
+      while (!ok()) {
+        if (this.live.get(row.id) !== l) throw new HttpError(409, 'the agent stopped');
+        if (Date.now() > end) return false;
+        await wait(150);
+      }
+      return true;
+    };
     const setActivity = (a: string | null) => { l.activity = a; this.emitAgent(row.id); };
     let recording = false;
     try {
@@ -537,10 +551,13 @@ export class AgentManager extends EventEmitter {
       setActivity('Listening…');
       l.handle.write('\x15'); // clear the input line: Space only starts recording on an empty prompt
       await wait(250);
+      // Whatever shows in an empty box (a greyed suggestion) is not speech: never submit it.
+      const baseline = l.screen.inputText() ?? '';
       l.handle.write(' ');
       if (!(await until(() => l.screen.recording(), 4000))) throw new HttpError(502, 'Claude did not start recording');
       recording = true;
-      await this.voice.play(row.id, Buffer.concat([leadIn(), pcm, silence(0.6)]));
+      // Real speech keeps its first word without the tone lead-in (ih-pm, box test); a short pause is enough.
+      await this.voice.play(row.id, Buffer.concat([silence(0.3), pcm, silence(0.6)]));
       const before = l.submits;
       l.handle.write(' ');
       recording = false;
@@ -550,16 +567,19 @@ export class AgentManager extends EventEmitter {
       await wait(300);
       await until(() => l.submits > before || (!l.screen.recording() && !l.screen.transcribing()), 20_000);
       await until(() => l.submits > before, 1200);
+      // An empty box may still be about to submit (the hook is a moment behind): give it longer.
+      if (l.submits === before && !(l.screen.inputText() ?? '')) await until(() => l.submits > before, 3000);
       if (l.submits === before) {
         const text = l.screen.inputText() ?? '';
-        if (!text || l.screen.recording() || l.screen.transcribing()) { setActivity(null); return { heard: '', submitted: false }; }
+        if (!text || text === baseline || l.screen.recording() || l.screen.transcribing()) { setActivity(null); return { heard: '', submitted: false }; }
         l.handle.write('\r');
         await until(() => l.submits > before, 5000);
         if (l.submits === before) { setActivity(null); return { heard: text, submitted: false }; }
       }
       return { heard: l.lastPrompt, submitted: true };
     } catch (e) {
-      if (recording) { l.handle.write(' '); await wait(1500); l.handle.write('\x15'); }
+      // Esc abandons a recording; Space would send the half-played clip.
+      if (recording) { l.handle.write('\x1b'); await wait(800); l.handle.write('\x15'); }
       if (l.activity === 'Listening…' || l.activity === 'Transcribing…') setActivity(null);
       throw e;
     } finally {
@@ -696,7 +716,7 @@ export class AgentManager extends EventEmitter {
     }
     const quiet = Date.now() - l.lastOutputAt > 600;
     if (l.queue.length && !quiet) setTimeout(() => this.scheduleAnalyze(id), 700);
-    if (l.ready && quiet && !l.dialog && !l.closing && !l.voiceBusy && l.queue.length) {
+    if (l.ready && quiet && !l.dialog && !l.closing && !l.voiceBusy && l.queue.length && !l.screen.recording(lines) && !l.screen.transcribing(lines)) {
       const next = l.queue.shift()!;
       void this.typeText(id, next);
     }

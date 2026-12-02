@@ -82,6 +82,21 @@ function writePrivate(file: string, data: string) {
   fs.writeFileSync(file, data, { mode: 0o600 });
 }
 
+/** Find the claude executable: as configured, on PATH, or in the usual install places (a systemd unit or a
+ *  non-interactive ssh shell often lacks ~/.local/bin on PATH). Null when it can't be found. */
+export function resolveClaude(bin: string): string | null {
+  const exe = process.platform === 'win32';
+  if (path.isAbsolute(bin)) return fs.existsSync(bin) ? bin : null;
+  const dirs = (process.env.PATH ?? '').split(path.delimiter).filter(Boolean);
+  dirs.push(path.join(os.homedir(), '.local', 'bin'), path.join(os.homedir(), '.claude', 'local'), '/usr/local/bin');
+  const names = exe && !/\.\w+$/.test(bin) ? [bin + '.exe', bin + '.cmd', bin] : [bin];
+  for (const d of dirs) for (const n of names) {
+    const f = path.join(d, n);
+    try { if (fs.statSync(f).isFile()) return f; } catch { /* next */ }
+  }
+  return null;
+}
+
 export function loadConfig(): Config {
   const file = path.join(CCC_HOME, 'config.json');
   const base = defaultConfig();

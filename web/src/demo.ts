@@ -84,7 +84,7 @@ const HOST: HostInfo = {
 export function startDemo() {
   setState({
     conn: 'live', agents: AGENTS, approvals: APPROVALS, host: HOST, pushSubscriptions: 0, vapidPublicKey: null,
-    config: { hostLabel: 'gpu-box', workRoot: '/home/me/work', defaultMode: 'manual', modes: ['manual', 'acceptEdits', 'plan', 'auto', 'bypassPermissions'], backend: 'tmux', approvalTimeoutSec: 600 },
+    config: { hostLabel: 'gpu-box', workRoot: '/home/me/work', defaultMode: 'manual', modes: ['manual', 'acceptEdits', 'plan', 'auto', 'bypassPermissions'], backend: 'tmux', approvalTimeoutSec: 600, voice: true },
     bypassSkips: ['Bash(git push:*)', 'Bash(rm -rf:*)', 'mcp__slack__send_message'],
   });
   // A little life: the working agents change what they are doing.

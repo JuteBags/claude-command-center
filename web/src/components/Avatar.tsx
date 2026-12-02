@@ -67,7 +67,12 @@ function registry() {
   }
   return looks;
 }
-export function agentLook(id: string) { return registry().get(id) ?? hashLook(id); }
+/** The server stores each agent's look at creation (stable for life); older daemons fall back to the client's. */
+export function agentLook(id: string) {
+  const look = getState().agents.find((a) => a.id === id)?.look;
+  if (look) return { icon: NAMES[look.icon % NAMES.length], hue: HUES[look.hue % HUES.length] };
+  return registry().get(id) ?? hashLook(id);
+}
 
 export function Avatar({ agent, size = 40, waiting }: { agent: Pick<AgentView, 'id' | 'status' | 'unread'>; size?: number; waiting?: boolean }) {
   const { icon, hue } = agentLook(agent.id);

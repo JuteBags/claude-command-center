@@ -5,7 +5,7 @@
 // into the sink is the same as speaking into the agent's microphone. Recipe tested on the box by ih-pm:
 //  - module-null-sink, not module-pipe-source: a null sink streams silence when idle, so `rec` never stalls;
 //  - the daemon lives in the agents' tmux server (survives SSH logout; systemd-user units don't without linger);
-//  - Claude drops the first ~1 s of speech, so every clip starts with a quiet 1.2 s tone.
+//  - espeak lost its first word; real speech did not, so clips get only a short pause first (leadIn() is kept for tests).
 // Linux + tmux only. Elsewhere `available` is false and the UI hides the mic.
 import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
@@ -79,15 +79,22 @@ export class VoiceRig {
   }
 
   private pactl(args: string[]): string {
-    return execFileSync('pactl', args, { encoding: 'utf8', env: { ...process.env, PULSE_SERVER: `unix:${this.sock}` }, timeout: 5000 });
+    return execFileSync('pactl', args, { encoding: 'utf8', env: { ...process.env, PULSE_SERVER: `unix:${this.sock}` }, timeout: 5000, stdio: ['ignore', 'pipe', 'pipe'] });
   }
 
   private running(): boolean {
     try { this.pactl(['info']); return true; } catch { return false; }
   }
 
-  /** Start the private PulseAudio daemon (in the agents' tmux server) if it isn't up. */
-  async ensureDaemon() {
+  private starting: Promise<void> | null = null;
+
+  /** Start the private PulseAudio daemon (in the agents' tmux server) if it isn't up. One start at a time. */
+  ensureDaemon(): Promise<void> {
+    if (!this.starting) this.starting = this.startDaemon().finally(() => { this.starting = null; });
+    return this.starting;
+  }
+
+  private async startDaemon() {
     if (this.running()) return;
     fs.mkdirSync(this.dir, { recursive: true, mode: 0o700 });
     fs.chmodSync(this.dir, 0o700);

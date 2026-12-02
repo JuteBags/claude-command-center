@@ -24,6 +24,9 @@ export class TmuxBackend implements Backend {
       .filter(([k]) => k.startsWith('CCC_') || k.startsWith('PULSE_') || k === 'TERM' || k === 'COLORTERM')
       .flatMap(([k, v]) => ['-e', `${k}=${v}`]);
     tmux(['new-session', '-d', '-s', name, '-x', String(o.cols), '-y', String(o.rows), '-c', o.cwd, ...envArgs, '--', o.file, ...o.args], o.env);
+    // A claude that dies at once (not found, bad flag) takes its session with it: say so instead of "created".
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 400);
+    if (!this.exists(o.id)) throw new Error(`claude exited immediately (${o.file}); run it by hand in ${o.cwd} to see why`);
     this.configure(name);
     return this.attach(o.id, o.cols, o.rows);
   }

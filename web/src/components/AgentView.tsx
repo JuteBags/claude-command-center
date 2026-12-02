@@ -11,6 +11,7 @@ import { Icon } from './Icon.tsx';
 import { Md } from './Md.tsx';
 import { Sheet } from './Sheet.tsx';
 import { Files } from './Files.tsx';
+import { startRecording, voiceSupported, type Recorder } from '../voice.ts';
 const TerminalLazy = lazy(() => import('./Terminal.tsx').then((m) => ({ default: m.Terminal })));
 const Terminal = (p: { id: string; running: boolean; onWake: () => void }) => <Suspense fallback={<div className="term-wrap" />}><TerminalLazy {...p} /></Suspense>;
 
@@ -450,6 +451,9 @@ function Composer({ agent, desktop }: { agent: A; desktop: boolean }) {
   const listRef = useRef<HTMLDivElement>(null);
   const coarse = useMedia('(pointer: coarse)');
   const cmds = useCommands(agent.id);
+  const voiceOn = useStore((st) => !!st.config?.voice) && voiceSupported();
+  const [rec, setRec] = useState<Recorder | null>(null);
+  const [sending, setSending] = useState(false);
   useEffect(() => { try { sessionStorage.setItem(key, text); } catch { /* ignore */ } }, [key, text]);
   useEffect(() => { setText(() => { try { return sessionStorage.getItem(key) ?? ''; } catch { return ''; } }); }, [key]);
   useLayoutEffect(() => {
@@ -477,6 +481,24 @@ function Composer({ agent, desktop }: { agent: A; desktop: boolean }) {
     try { await api.send(agent.id, t); if (busy) toast(`Queued for ${agent.name}`); } catch { setText(t); }
     ta.current?.focus();
   };
+
+  const startVoice = async () => {
+    try { setRec(await startRecording()); navigator.vibrate?.(15); }
+    catch (e: any) { toast(e?.name === 'NotAllowedError' ? 'Microphone blocked. Allow it in the browser to send voice notes.' : 'Could not start the microphone', 'warn'); }
+  };
+  const sendVoice = async () => {
+    if (!rec) return;
+    const r = rec; setRec(null); setSending(true);
+    try {
+      const wav = await r.stop();
+      const res = await api.voice(agent.id, wav);
+      if (!res.heard) toast("Didn't catch that");
+      else if (!res.submitted) toast(`Heard: “${res.heard.slice(0, 80)}” · it's in the input box; finish it in Terminal`);
+      else toast(`Heard: “${res.heard.slice(0, 80)}”`);
+    } catch { /* errors are toasted by the data layer */ } finally { setSending(false); }
+  };
+
+  if (rec) return <VoiceBar rec={rec} onCancel={() => { rec.cancel(); setRec(null); }} onSend={() => void sendVoice()} busy={busy} />;
 
   return (
     <div className="composer-wrap">
@@ -513,9 +535,47 @@ function Composer({ agent, desktop }: { agent: A; desktop: boolean }) {
             {agent.queued ? <span className="faint small">{agent.queued} queued</span> : null}
             {desktop && !text ? <span className="faint small hint">Enter sends · Shift+Enter new line · / for commands</span> : null}
           </div>
-          <button className="send" disabled={!text.trim()} aria-label="Send"><Icon name="send" size={18} /></button>
+          {sending ? <span className="send sending" aria-label="Sending voice note"><span className="spin" /></span>
+            : voiceOn && !text.trim() ? <button type="button" className="send mic" onClick={() => void startVoice()} aria-label="Record a voice note" title="Voice note"><Icon name="mic" size={19} /></button>
+            : <button className="send" disabled={!text.trim()} aria-label="Send"><Icon name="send" size={18} /></button>}
         </div>
       </form>
+    </div>
+  );
+}
+
+// ---------- voice note: one thumb — tap the mic, talk, tap send ----------
+
+const MAX_VOICE_MS = 3 * 60_000;
+function VoiceBar({ rec, onCancel, onSend, busy }: { rec: Recorder; onCancel: () => void; onSend: () => void; busy: boolean }) {
+  const [lv, setLv] = useState<number[]>(() => new Array(24).fill(0));
+  const [ms, setMs] = useState(0);
+  useEffect(() => {
+    let raf = 0, last = 0;
+    const tick = (t: number) => {
+      if (t - last > 70) {
+        last = t;
+        setLv((l) => [...l.slice(1), rec.level()]);
+        const el = Date.now() - rec.startedAt;
+        setMs(el);
+        if (el >= MAX_VOICE_MS) { onSend(); return; }
+      }
+      raf = requestAnimationFrame(tick);
+    };
+    raf = requestAnimationFrame(tick);
+    const k = (e: KeyboardEvent) => { if (e.key === 'Escape') onCancel(); if (e.key === 'Enter') onSend(); };
+    window.addEventListener('keydown', k);
+    return () => { cancelAnimationFrame(raf); window.removeEventListener('keydown', k); };
+  }, [rec]); // eslint-disable-line react-hooks/exhaustive-deps
+  const s = Math.floor(ms / 1000);
+  return (
+    <div className="voicebar" role="group" aria-label="Recording a voice note">
+      <button className="icon-btn" onClick={onCancel} aria-label="Cancel voice note"><Icon name="x" size={20} /></button>
+      <span className="rec-dot" aria-hidden="true" />
+      <span className="rec-time num">{Math.floor(s / 60)}:{String(s % 60).padStart(2, '0')}</span>
+      <span className="meter-wave" aria-hidden="true">{lv.map((v, i) => <span key={i} style={{ transform: `scaleY(${0.12 + v * 0.88})` }} />)}</span>
+      {busy ? <span className="faint small rec-note">sends when it's idle</span> : null}
+      <button className="send" onClick={onSend} aria-label="Send voice note"><Icon name="send" size={18} /></button>
     </div>
   );
 }

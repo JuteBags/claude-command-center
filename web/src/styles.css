@@ -669,3 +669,15 @@ textarea:focus, input:not([type="checkbox"]):focus { border-color: var(--border-
 
 .topbar .conn { margin-left: 6px; }
 .fx-crumbs { padding-left: 12px; padding-right: 10px; }
+
+/* voice note */
+.send.mic { background: var(--raised); color: var(--text); }
+.send.mic:hover { background: #444139; }
+.send.sending { background: var(--raised); color: var(--muted); }
+.voicebar { display: flex; align-items: center; gap: 10px; padding: 8px 8px 8px 6px; border-radius: 22px; background: var(--surface); border: 1px solid var(--border-strong); min-height: 56px; }
+.rec-dot { width: 10px; height: 10px; border-radius: 50%; background: var(--bad); animation: pulse 1.2s infinite; flex: none; }
+.rec-time { font-weight: 650; min-width: 38px; }
+.meter-wave { flex: 1; display: flex; align-items: center; gap: 3px; height: 28px; min-width: 0; overflow: hidden; }
+.meter-wave span { flex: 1; max-width: 5px; height: 100%; border-radius: 3px; background: var(--accent); transform-origin: center; transition: transform .07s linear; }
+.rec-note { white-space: nowrap; }
+@media (max-width: 899px) { .rec-note { display: none; } }
