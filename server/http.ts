@@ -87,7 +87,7 @@ export function startServer(cfg: Config, secrets: Secrets, store: Store, mgr: Ag
   const hostOk = (req: http.IncomingMessage, pub: boolean) => (pub ? publicHosts : allowedHosts).has(hostOf(req));
   const sessionIdle = cfg.sessionIdleHours * 3600_000;
   const authed = (req: http.IncomingMessage, pub: boolean) => {
-    if (pub) return sessionHow(req) !== null;
+    if (pub) return session(req) !== null;
     const bearer = /^Bearer (.+)$/.exec(req.headers.authorization ?? '')?.[1];
     return eq(bearer, secrets.token) || eq(cookie(req, 'ccc'), secrets.token);
   };
@@ -100,11 +100,15 @@ export function startServer(cfg: Config, secrets: Secrets, store: Store, mgr: Ag
       return u.host.toLowerCase() === (req.headers.host ?? '').toLowerCase();
     } catch { return false; }
   };
-  /** How this public session was opened ('code' | 'passkey'), or null when there is none. */
-  function sessionHow(req: http.IncomingMessage) {
+  /** This request's public session, or null. */
+  function session(req: http.IncomingMessage) {
     const sid = cookie(req, SESSION_COOKIE);
     return sid ? store.checkSession(sessionHash(sid), sessionIdle) : null;
   }
+  const sessionHow = (req: http.IncomingMessage) => session(req)?.how ?? null;
+  /** Sensitive actions (passkeys, sessions) need the session to have proved itself in the last 5 minutes. */
+  const REAUTH_MS = 5 * 60_000;
+  const fresh = (req: http.IncomingMessage) => { const s = session(req); return !!s && Date.now() - s.reauth_at < REAUTH_MS; };
   // Codes are fenced by a Guard (per-IP, global delay, daily budget). Passkeys can't be guessed, so they
   // get a separate, looser guard that only stops floods.
   const codeGuard = new Guard({ ipBlockMinutes: cfg.ipBlockMinutes });
@@ -119,11 +123,11 @@ export function startServer(cfg: Config, secrets: Secrets, store: Store, mgr: Ag
   const clientIp = (req: http.IncomingMessage) => String(req.headers['x-forwarded-for'] ?? req.socket.remoteAddress ?? '').split(',')[0].trim().slice(0, 64);
 
   /** Start a public session after a sign-in. Code sessions are short; passkey sessions last longer. */
-  function startSession(req: http.IncomingMessage, res: http.ServerResponse, how: 'code' | 'passkey', detail?: string) {
+  function startSession(req: http.IncomingMessage, res: http.ServerResponse, how: 'code' | 'passkey', detail?: string, passkeyId: string | null = null) {
     const sid = newSessionId();
     const ua = String(req.headers['user-agent'] ?? '').slice(0, 200);
     const hours = how === 'passkey' ? cfg.passkeySessionHours : cfg.sessionHours;
-    store.addSession(sessionHash(sid), Date.now() + hours * 3600_000, ua, how);
+    store.addSession(sessionHash(sid), Date.now() + hours * 3600_000, ua, how, passkeyId, clientIp(req));
     store.audit('owner', 'login', null, { via: `public:${how}`, detail, ip: clientIp(req), ua });
     res.writeHead(200, {
       'content-type': 'application/json', 'cache-control': 'no-store',
@@ -132,15 +136,15 @@ export function startServer(cfg: Config, secrets: Secrets, store: Store, mgr: Ag
     res.end(JSON.stringify({ ok: true, how }));
   }
 
-  const passkeyRoutes = passkeyHandler({ store, guard: passkeyGuard, readBody, json, hostOf, clientIp, sessionHow, startSession });
+  const passkeyRoutes = passkeyHandler({
+    store, guard: passkeyGuard, readBody, json, hostOf, clientIp, session, fresh, startSession,
+    notify: (title, body) => { void pusher.send({ title, body, tag: 'ccc-security', url: '/#/settings' }); mgr.emit('toast', { level: 'warn', text: `${title}: ${body}` }); },
+  });
 
-  /** POST /api/login {code}: a 6-digit authenticator code, or a recovery code. */
-  async function login(req: http.IncomingMessage, res: http.ServerResponse) {
-    const b = await readBody(req, 4096);
-    if (!readAuth()) return json(res, 503, { error: 'code sign-in is not set up; run `ccc totp` on the box' });
-    const code = String(b.code ?? '').replace(/\s/g, '').slice(0, 20);
-    const ip = clientIp(req);
-    const r = await codeGuard.run(ip, () => {
+  /** A 6-digit authenticator code or a recovery code, checked through the guard. */
+  function checkCode(req: http.IncomingMessage, raw: unknown) {
+    const code = String(raw ?? '').replace(/\s/g, '').slice(0, 20);
+    return codeGuard.run(clientIp(req), () => {
       const a = readAuth()!;
       const step = matchTotp(a.totpSecret, code, Date.now(), a.period ?? 30);
       if (step >= 0) {
@@ -150,12 +154,31 @@ export function startServer(cfg: Config, secrets: Secrets, store: Store, mgr: Ag
       if (useRecoveryCode(a, code)) { writeAuth(a); store.audit('owner', 'recovery-code-used', null, { left: a.recoveryHashes.length }); return true; }
       return false;
     }, (ok) => ok);
+  }
+
+  /** POST /api/login {code}: sign in with a 6-digit authenticator code, or a recovery code. */
+  async function login(req: http.IncomingMessage, res: http.ServerResponse) {
+    const b = await readBody(req, 4096);
+    if (!readAuth()) return json(res, 503, { error: 'code sign-in is not set up; run `ccc totp` on the box' });
+    const r = await checkCode(req, b.code);
     if (!r.ok) return json(res, r.status, { error: r.error });
     if (!r.value) {
-      store.audit('public', 'login-failed', null, { ip, ua: String(req.headers['user-agent'] ?? '').slice(0, 200) });
+      store.audit('public', 'login-failed', null, { ip: clientIp(req), ua: String(req.headers['user-agent'] ?? '').slice(0, 200) });
       return json(res, 401, { error: 'that code did not work' });
     }
     return startSession(req, res, 'code');
+  }
+
+  /** POST /api/auth/reauth {code}: a signed-in session proves itself again, for sensitive actions. */
+  async function reauthCode(req: http.IncomingMessage, res: http.ServerResponse) {
+    const s = session(req);
+    if (!s) return json(res, 401, { error: 'login required' });
+    const b = await readBody(req, 4096);
+    const r = await checkCode(req, b.code);
+    if (!r.ok) return json(res, r.status, { error: r.error });
+    if (!r.value) { store.audit('public', 'reauth-failed', null, { ip: clientIp(req) }); return json(res, 401, { error: 'that code did not work' }); }
+    store.reauthSession(s.id_hash);
+    return json(res, 200, { ok: true, freshUntil: Date.now() + REAUTH_MS });
   }
 
   let host: HostInfo | null = null;
@@ -378,6 +401,7 @@ export function startServer(cfg: Config, secrets: Secrets, store: Store, mgr: Ag
       if (pub && url.pathname.startsWith('/api/auth/') || pub && url.pathname === '/api/login' || pub && url.pathname === '/api/logout') {
         if (req.method !== 'GET' && (!originOk(req, true) || req.headers['x-ccc'] !== '1')) return json(res, 403, { error: 'bad origin' });
         if (url.pathname === '/api/login' && req.method === 'POST') return await login(req, res);
+        if (url.pathname === '/api/auth/reauth' && req.method === 'POST') return await reauthCode(req, res);
         if (url.pathname === '/api/logout' && req.method === 'POST') {
           const sid = cookie(req, SESSION_COOKIE);
           const how = sessionHow(req);

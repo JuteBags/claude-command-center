@@ -26,7 +26,9 @@ const HELP = `ccc: Claude Command Center
                                      set up sign-in codes: QR for an authenticator app + recovery codes (shown once)
                                      (codes are accepted ±1 period, so 30 s codes stay valid ~90 s)
   ccc unlock                         clear the wrong-code counters
-  ccc sessions --revoke              sign out every browser
+  ccc passkeys [rm <name|id>]        list passkeys, or remove one (signs out its sessions); works with a lost phone
+  ccc sessions [rm <id>] [--revoke]  list public sessions, sign one out, or all
+  ccc totp --reset                   new QR and recovery codes; the old app entry stops working
 `;
 
 async function ask(prompt: string): Promise<string> {
@@ -35,11 +37,11 @@ async function ask(prompt: string): Promise<string> {
 }
 
 /** Set up code sign-in: a TOTP secret shown once as a QR, confirmed with a first code; recovery codes shown once. */
-async function totpSetup(label: string | undefined, period = 30) {
+async function totpSetup(label: string | undefined, period = 30, reset = false) {
   if (![30, 60].includes(period)) throw new Error('--period must be 30 or 60');
   if (!process.stdin.isTTY) throw new Error('run `ccc totp` in a terminal (it shows secrets once)');
   const auth = await import('./auth.ts');
-  if (auth.readAuth() && (await ask('Code sign-in is already set up. Replace it (old app entry and recovery codes stop working)? [y/N] ')).toLowerCase() !== 'y') return;
+  if (auth.readAuth() && !reset && (await ask('Code sign-in is already set up. Replace it (old app entry and recovery codes stop working)? [y/N] ')).toLowerCase() !== 'y') return;
   const QR = (await import('qrcode')).default;
   const name = (label ?? (await ask('Label for the authenticator app (e.g. your email) [owner]: '))) || 'owner';
   const secret = auth.newTotpSecret();
@@ -130,7 +132,7 @@ function args(argv: string[]) {
     if (a.startsWith('--')) {
       const k = a.slice(2);
       const next = argv[i + 1];
-      if (next !== undefined && !next.startsWith('--') && !['mkdir', 'kill', 'always', 'dev', 'revoke', 'ci', 'run'].includes(k)) { flags[k] = next; i++; } else flags[k] = true;
+      if (next !== undefined && !next.startsWith('--') && !['mkdir', 'kill', 'always', 'dev', 'revoke', 'ci', 'run', 'reset'].includes(k)) { flags[k] = next; i++; } else flags[k] = true;
     } else if (a === '-n') { flags.n = argv[++i]; } else pos.push(a);
   }
   return { pos, flags };
@@ -215,13 +217,34 @@ export async function cli(argv: string[]) {
     }
     case 'deploy': return deploy(pos[0], !!flags.run);
     case 'doctor': { const { printDoctor } = await import('./doctor.ts'); process.exitCode = (await printDoctor({ ci: !!flags.ci })) ? 1 : 0; return; }
-    case 'totp': return totpSetup(typeof flags.label === 'string' ? flags.label : undefined, flags.period ? Number(flags.period) : 30);
+    case 'totp': return totpSetup(typeof flags.label === 'string' ? flags.label : undefined, flags.period ? Number(flags.period) : 30, !!flags.reset);
     case 'unlock': { (await import('./auth.ts')).unlockGuard(); return console.log('wrong-code counters cleared (restart cccd to apply)'); }
     case 'sessions': {
-      if (!flags.revoke) throw new Error('usage: ccc sessions --revoke');
+      // Box-side, so it is the trust anchor: works even when the phone is lost.
       const { Store } = await import('./db.ts');
-      new Store().dropAllSessions();
-      return console.log('every public session is signed out');
+      const { sessionView } = await import('./passkeys.ts');
+      const store = new Store();
+      if (flags.revoke === true && !pos[0]) { store.dropAllSessions(); store.audit('owner', 'sessions:revoke-all', null, { via: 'cli' }); return console.log('every public session is signed out'); }
+      if (pos[0] === 'rm' && pos[1]) { const n = store.dropSessionByPrefix(pos[1]); store.audit('owner', 'session:revoke', null, { id: pos[1], via: 'cli' }); return console.log(n ? 'signed out' : 'no such session'); }
+      const rows = store.sessions().map((s) => sessionView(s, null, (id) => store.passkey(id)?.name ?? null));
+      if (!rows.length) return console.log('no public sessions');
+      for (const r of rows) console.log(`${r.id}  ${r.how.padEnd(7)} ${(r.passkey ?? '').padEnd(18)} ${r.device.padEnd(17)} ${String(r.ip ?? '').padEnd(16)} last seen ${ago(r.lastSeen)} ago`);
+      return console.log('\nccc sessions rm <id>  signs one out;  ccc sessions --revoke  signs out all');
+    }
+    case 'passkeys': {
+      const { Store } = await import('./db.ts');
+      const store = new Store();
+      if (pos[0] === 'rm' && pos[1]) {
+        const k = store.passkeys().find((x) => x.id === pos[1] || x.name.toLowerCase() === pos.slice(1).join(' ').toLowerCase());
+        if (!k) throw new Error('no such passkey (use its name or id from `ccc passkeys`)');
+        const n = store.dropPasskey(k.id);
+        store.audit('owner', 'passkey:delete', null, { name: k.name, sessionsEnded: n, via: 'cli' });
+        return console.log(`removed "${k.name}" and signed out ${n} session(s) that used it`);
+      }
+      const ks = store.passkeys();
+      if (!ks.length) return console.log('no passkeys');
+      for (const k of ks) console.log(`${k.name.padEnd(22)} ${(k.device ?? '').padEnd(17)} ${k.backed_up ? 'synced ' : 'device '} added ${ago(k.created_at)} ago, last used ${k.last_used ? `${ago(k.last_used)} ago from ${k.last_ip ?? '?'}` : 'never'}\n  id ${k.id}`);
+      return console.log('\nccc passkeys rm <name|id>  removes one (and signs out its sessions)');
     }
     case undefined: case 'help': case '--help': case '-h': return console.log(HELP);
     default: throw new Error(`unknown command "${cmd}"\n\n${HELP}`);

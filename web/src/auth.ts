@@ -10,11 +10,13 @@ export interface AuthStatus {
   passkeys: number;
   /** Code sign-in is set up (`ccc totp`). */
   code: boolean;
-  /** Only a session opened with a code may add a passkey. */
+  /** Signed in: may add a passkey (after a fresh proof). */
   canAddPasskey: boolean;
+  /** Until when sensitive actions are allowed without re-confirming (ms epoch), or null. */
+  freshUntil?: number | null;
 }
 
-export interface Passkey { id: string; name: string; createdAt: number; lastUsed: number | null; synced: boolean }
+export interface Passkey { id: string; name: string; device?: string | null; createdAt: number; lastUsed: number | null; lastIp?: string | null; synced: boolean; current?: boolean }
 
 export class AuthError extends Error { status: number; constructor(s: number, m: string) { super(m); this.status = s; } }
 
@@ -75,3 +77,37 @@ export function deviceName(): string {
   if (/Mac OS/i.test(ua)) return 'Mac';
   return 'This device';
 }
+
+// ---------- sensitive actions: devices, sessions ----------
+// Adding / renaming / removing a passkey and ending sessions need a FRESH proof: this session signed in, or
+// re-confirmed, within 5 minutes (AuthStatus.freshUntil). Otherwise these calls fail with AuthError 403 and
+// `reauth: true`: ask for a fingerprint (reauthWithPasskey) or a code (reauthWithCode), then retry.
+
+export interface SessionInfo {
+  id: string; current: boolean; how: 'code' | 'passkey'; passkey: string | null; device: string; ua: string | null;
+  ip: string | null; createdAt: number; lastSeen: number; expiresAt: number;
+}
+
+export async function reauthWithPasskey(): Promise<void> {
+  const options = await post('/api/auth/passkey/login-options');
+  const response = await startAuthentication({ optionsJSON: options });
+  await post('/api/auth/passkey/reauth', { response });
+}
+
+export async function reauthWithCode(code: string): Promise<void> {
+  await post('/api/auth/reauth', { code: code.trim() });
+}
+
+export const renamePasskey = (id: string, name: string) => post('/api/auth/passkeys', { action: 'rename', id, name });
+
+export async function listSessions(): Promise<SessionInfo[]> {
+  const r = await fetch('/api/auth/sessions', { credentials: 'same-origin' });
+  if (!r.ok) throw new AuthError(r.status, 'could not list sessions');
+  return r.json();
+}
+
+export const revokeSession = (id: string) => post<{ ended: number }>('/api/auth/sessions', { action: 'revoke', id });
+export const revokeOtherSessions = () => post<{ ended: number }>('/api/auth/sessions', { action: 'revoke-others' });
+
+/** True when a failed call only needs a fresh proof (then retry). */
+export const needsReauth = (e: unknown) => e instanceof AuthError && e.status === 403 && /confirm it is you/.test(e.message);

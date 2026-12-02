@@ -83,7 +83,15 @@ try {
   r = await req(PUB, 'POST', '/api/auth/passkey/register-options', { headers: { ...browser('9.9.9.1'), cookie: sess }, body: {} });
   check('passkey enrolment options for a code session (rpID = public host)', r.s === 200 && r.j?.rp?.id === HOST && r.j?.authenticatorSelection?.userVerification === 'required', JSON.stringify(r.j)?.slice(0, 200));
   r = await req(PUB, 'POST', '/api/auth/passkey/register-options', { headers: browser('9.9.9.1'), body: {} });
-  check('passkey enrolment refused without a code session (403)', r.s === 403, r.s);
+  check('passkey enrolment refused when signed out (401)', r.s === 401, r.s);
+  r = await req(PUB, 'GET', '/api/auth/sessions', { headers: { ...browser('9.9.9.1'), cookie: sess } });
+  check('sessions list shows this one as current, with ip and how', r.s === 200 && r.j?.some?.((x) => x.current && x.how === 'code' && x.ip === '9.9.9.1'), JSON.stringify(r.j)?.slice(0, 200));
+  r = await req(PUB, 'POST', '/api/auth/reauth', { headers: { ...browser('9.9.9.1'), cookie: sess }, body: { code: rec.codes[1] } });
+  check('re-confirm with a code (fresh for sensitive actions)', r.s === 200 && r.j?.freshUntil > Date.now(), `${r.s} ${r.b}`);
+  r = await req(PUB, 'POST', '/api/auth/passkeys', { headers: { ...browser('9.9.9.1'), cookie: sess }, body: { action: 'delete', id: 'nope' } });
+  check('deleting an unknown passkey is a 404 (after the fresh check)', r.s === 404, r.s);
+  r = await req(PUB, 'POST', '/api/auth/sessions', { headers: { ...browser('9.9.9.1'), cookie: sess }, body: { action: 'revoke-others' } });
+  check('sign out all other sessions', r.s === 200 && typeof r.j?.ended === 'number', `${r.s} ${r.b}`);
   r = await req(PUB, 'POST', '/api/auth/passkey/login-options', { headers: browser('9.9.9.1'), body: {} });
   check('passkey sign-in options are offered', r.s === 200 && r.j?.rpId === HOST && r.j?.userVerification === 'required', JSON.stringify(r.j));
 
