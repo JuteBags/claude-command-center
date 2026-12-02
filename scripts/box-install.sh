@@ -278,3 +278,4 @@ if [ "$PUBLIC" = 1 ] && [ -n "${DNS:-}" ]; then
 else
   say "Done. From your laptop: ssh -L $PRIVATE_PORT:127.0.0.1:$PRIVATE_PORT <box>, then run \`ccc url\` on the box and open the link."
 fi
+note "verify any time: ~/.local/bin/ccc doctor   (update: git -C $REPO pull && $REPO/scripts/box-install.sh)"

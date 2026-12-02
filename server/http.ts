@@ -141,7 +141,7 @@ export function startServer(cfg: Config, secrets: Secrets, store: Store, mgr: Ag
     const ip = clientIp(req);
     const r = await codeGuard.run(ip, () => {
       const a = readAuth()!;
-      const step = matchTotp(a.totpSecret, code);
+      const step = matchTotp(a.totpSecret, code, Date.now(), a.period ?? 30);
       if (step >= 0) {
         if (step <= a.lastStep) return false; // each code works once
         a.lastStep = step; writeAuth(a); return true;

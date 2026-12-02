@@ -17,10 +17,13 @@ const HELP = `ccc: Claude Command Center
   ccc allow <id> [--always]          answer one
   ccc deny <id> [reason...]
 
+  ccc deploy [name] [--run]          the SSH command that installs/updates CCC on a box (from $CCC_HOME/deploy.toml)
   ccc doctor [--ci]                  check everything a CCC box needs, with the fix for each problem
 
   Public login (Tailscale Funnel):
-  ccc totp [--label EMAIL]          set up sign-in codes: QR for Google Authenticator + recovery codes (shown once)
+  ccc totp [--label EMAIL] [--period 30|60]
+                                     set up sign-in codes: QR for an authenticator app + recovery codes (shown once)
+                                     (codes are accepted ±1 period, so 30 s codes stay valid ~90 s)
   ccc unlock                         clear the wrong-code counters
   ccc sessions --revoke              sign out every browser
 `;
@@ -31,23 +34,26 @@ async function ask(prompt: string): Promise<string> {
 }
 
 /** Set up code sign-in: a TOTP secret shown once as a QR, confirmed with a first code; recovery codes shown once. */
-async function totpSetup(label: string | undefined) {
+async function totpSetup(label: string | undefined, period = 30) {
+  if (![30, 60].includes(period)) throw new Error('--period must be 30 or 60');
   if (!process.stdin.isTTY) throw new Error('run `ccc totp` in a terminal (it shows secrets once)');
   const auth = await import('./auth.ts');
   if (auth.readAuth() && (await ask('Code sign-in is already set up. Replace it (old app entry and recovery codes stop working)? [y/N] ')).toLowerCase() !== 'y') return;
   const QR = (await import('qrcode')).default;
   const name = (label ?? (await ask('Label for the authenticator app (e.g. your email) [owner]: '))) || 'owner';
   const secret = auth.newTotpSecret();
-  const uri = auth.otpauthUri(secret, name);
+  const uri = auth.otpauthUri(secret, name, period);
+  if (period !== 30) console.log(`
+Note: ${period}-second codes. Google Authenticator ignores this and always makes 30-second codes, which will NOT work; use Aegis, 2FAS or another app that honours the period.`);
   console.log('\nScan this with Google Authenticator (or any authenticator app):\n');
   console.log(await QR.toString(uri, { type: 'terminal', small: true }));
   console.log(`Or enter the key by hand: ${secret.replace(/(.{4})/g, '$1 ').trim()}\n`);
   for (let tries = 0; ; tries++) {
     const code = await ask('Code from the app (to confirm): ');
-    const step = auth.matchTotp(secret, code.replace(/\s/g, ''));
+    const step = auth.matchTotp(secret, code.replace(/\s/g, ''), Date.now(), period);
     if (step >= 0) {
       const rec = auth.newRecoveryCodes();
-      auth.writeAuth({ label: name, totpSecret: secret, lastStep: step, recoveryHashes: rec.hashes });
+      auth.writeAuth({ label: name, totpSecret: secret, lastStep: step, recoveryHashes: rec.hashes, period });
       console.log('\nSaved. Recovery codes, shown ONCE (each works once in place of an app code). Keep them safe:\n');
       for (const c of rec.codes) console.log(`   ${c}`);
       console.log('\nSign in at the public URL with a code, then add your fingerprint (passkey) from there.');
@@ -59,6 +65,59 @@ async function totpSetup(label: string | undefined) {
   }
 }
 
+/**
+ * `ccc deploy [name] [--run]`: the one SSH command that installs or updates CCC on a box, from
+ * $CCC_HOME/deploy.toml (on the laptop; never in the repo):
+ *
+ *   address = "203.0.113.7"        # or a Host alias from ~/.ssh/config
+ *   user = "ubuntu"
+ *   ssh_key = "C:/Users/me/.ssh/box"   # optional
+ *   [other-box]                    # optional extra boxes: ccc deploy other-box
+ *   address = "…"
+ *
+ * Prints the command (works as-is in PowerShell, cmd and bash), or runs it with --run. Interactive (ssh -t):
+ * the installer asks about linger, shows the sign-in QR and the Tailscale/Funnel links.
+ */
+async function deploy(name: string | undefined, runIt: boolean) {
+  const fsm = await import('node:fs');
+  const pathm = await import('node:path');
+  const { CCC_HOME } = await import('./config.ts');
+  const file = pathm.join(CCC_HOME, 'deploy.toml');
+  if (!fsm.existsSync(file)) {
+    throw new Error(`no ${file}. Create it with:\n\naddress = "<box address or ssh alias>"\nuser = "ubuntu"\nssh_key = "<path to the key>"   # optional\n`);
+  }
+  const sections: Record<string, Record<string, string>> = { '': {} };
+  let cur = '';
+  for (const raw of fsm.readFileSync(file, 'utf8').split(/\r?\n/)) {
+    const line = raw.replace(/\s+#.*$/, '').trim();
+    if (!line || line.startsWith('#')) continue;
+    const sec = /^\[([^\]]+)\]$/.exec(line);
+    if (sec) { cur = sec[1].trim(); sections[cur] ??= {}; continue; }
+    const kv = /^([\w-]+)\s*=\s*"?(.*?)"?$/.exec(line);
+    if (kv) sections[cur][kv[1]] = kv[2];
+  }
+  const h = name ? sections[name] : sections[''];
+  if (!h) throw new Error(`no [${name}] in ${file}`);
+  if (!h.address) throw new Error(`address is missing${name ? ` in [${name}]` : ''} in ${file}`);
+  const repo = h.repo || 'https://github.com/JuteBags/claude-command-center';
+  const dir = h.dir || '~/claude-command-center';
+  const target = h.user ? `${h.user}@${h.address}` : h.address;
+  // No $, quotes or backslashes inside, so the same string is safe in PowerShell, cmd and POSIX shells.
+  const remote = `git clone -q ${repo} ${dir} 2>/dev/null || git -C ${dir} pull -q --ff-only; ${dir}/scripts/box-install.sh`;
+  const args = ['-t', ...(h.ssh_key ? ['-i', h.ssh_key] : []), target, remote];
+  const shown = ['ssh', ...args.map((a) => (/[\s;|&<>~]/.test(a) ? `"${a}"` : a))].join(' ');
+  if (!runIt) {
+    console.log('Run this from your laptop (PowerShell, cmd or bash); it installs or updates CCC on the box:\n');
+    console.log(`  ${shown}\n`);
+    console.log('Or: ccc deploy' + (name ? ` ${name}` : '') + ' --run');
+    return;
+  }
+  const { spawnSync } = await import('node:child_process');
+  console.log(`> ${shown}\n`);
+  const r = spawnSync('ssh', args, { stdio: 'inherit' });
+  process.exitCode = r.status ?? 1;
+}
+
 function args(argv: string[]) {
   const pos: string[] = [];
   const flags: Record<string, string | boolean> = {};
@@ -67,7 +126,7 @@ function args(argv: string[]) {
     if (a.startsWith('--')) {
       const k = a.slice(2);
       const next = argv[i + 1];
-      if (next !== undefined && !next.startsWith('--') && !['mkdir', 'kill', 'always', 'dev', 'revoke', 'ci'].includes(k)) { flags[k] = next; i++; } else flags[k] = true;
+      if (next !== undefined && !next.startsWith('--') && !['mkdir', 'kill', 'always', 'dev', 'revoke', 'ci', 'run'].includes(k)) { flags[k] = next; i++; } else flags[k] = true;
     } else if (a === '-n') { flags.n = argv[++i]; } else pos.push(a);
   }
   return { pos, flags };
@@ -137,8 +196,9 @@ export async function cli(argv: string[]) {
     }
     case 'allow': await call('POST', `/api/approvals/${pos[0]}`, { decision: flags.always ? 'always' : 'allow' }); return console.log('allowed');
     case 'deny': await call('POST', `/api/approvals/${pos[0]}`, { decision: 'deny', message: pos.slice(1).join(' ') || undefined }); return console.log('denied');
+    case 'deploy': return deploy(pos[0], !!flags.run);
     case 'doctor': { const { printDoctor } = await import('./doctor.ts'); process.exitCode = (await printDoctor({ ci: !!flags.ci })) ? 1 : 0; return; }
-    case 'totp': return totpSetup(typeof flags.label === 'string' ? flags.label : undefined);
+    case 'totp': return totpSetup(typeof flags.label === 'string' ? flags.label : undefined, flags.period ? Number(flags.period) : 30);
     case 'unlock': { (await import('./auth.ts')).unlockGuard(); return console.log('wrong-code counters cleared (restart cccd to apply)'); }
     case 'sessions': {
       if (!flags.revoke) throw new Error('usage: ccc sessions --revoke');

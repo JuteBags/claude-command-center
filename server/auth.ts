@@ -16,6 +16,8 @@ export interface AuthFile {
   totpSecret: string;
   /** Last accepted time step: each code works once. */
   lastStep: number;
+  /** Seconds per code (30 unless set up with --period; Google Authenticator only does 30). */
+  period?: number;
   /** SHA-256 of unused one-time recovery codes. */
   recoveryHashes: string[];
 }
@@ -102,10 +104,10 @@ export function hotp(key: Buffer, counter: number, digits = 6): string {
 }
 
 /** The time step this code matches (now, or ±1 step for clock drift), or -1. */
-export function matchTotp(secretB32: string, code: string, t = Date.now()): number {
+export function matchTotp(secretB32: string, code: string, t = Date.now(), period = 30): number {
   if (!/^\d{6}$/.test(code)) return -1;
   const key = base32Decode(secretB32);
-  const now = Math.floor(t / 1000 / 30);
+  const now = Math.floor(t / 1000 / period);
   let hit = -1;
   for (const s of [now - 1, now, now + 1]) {
     if (crypto.timingSafeEqual(Buffer.from(hotp(key, s)), Buffer.from(code))) hit = s;
@@ -113,8 +115,8 @@ export function matchTotp(secretB32: string, code: string, t = Date.now()): numb
   return hit;
 }
 
-export function otpauthUri(secretB32: string, label: string): string {
-  return `otpauth://totp/${encodeURIComponent(`CCC:${label}`)}?secret=${secretB32}&issuer=CCC&algorithm=SHA1&digits=6&period=30`;
+export function otpauthUri(secretB32: string, label: string, period = 30): string {
+  return `otpauth://totp/${encodeURIComponent(`CCC:${label}`)}?secret=${secretB32}&issuer=CCC&algorithm=SHA1&digits=6&period=${period}`;
 }
 
 // ---------- guessing fence ----------

@@ -5,7 +5,10 @@ Everything a CCC box needs is in this repo. If something had to be done by hand,
 
 ## One command
 
-On the box, as your normal user, with Claude Code already installed and logged in:
+From your laptop: put the box in `~/.config/ccc/deploy.toml` (`address = "…"`, `user = "ubuntu"`,
+`ssh_key = "…"`), then `ccc deploy` prints the SSH command (`ccc deploy --run` runs it). It works the same
+in PowerShell, cmd and bash, and does the same as this, on the box, as your normal user, with Claude Code
+already installed and logged in:
 
 ```sh
 git clone https://github.com/JuteBags/claude-command-center ~/claude-command-center
@@ -18,6 +21,8 @@ It stops for four human steps, each with a link or a question:
 2. **Funnel/HTTPS**: the first time for a tailnet, open the printed link to allow Funnel.
 3. **Linger** (asks): lets the service keep running after you log out of SSH.
 4. **Sign-in codes**: scan the QR with Google Authenticator, type a code, and keep the recovery codes.
+   Codes last 30 s and are accepted for about 90 s (±1 step). `ccc totp --period 60` makes 60 s codes,
+   but only for apps that honour it (Aegis, 2FAS); Google Authenticator always makes 30 s codes.
 
 Then open `https://ccc-box.<tailnet>.ts.net` on the phone, sign in with a code, and tap **Add fingerprint**.
 
