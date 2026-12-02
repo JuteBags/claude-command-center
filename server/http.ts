@@ -334,7 +334,10 @@ export function startServer(cfg: Config, secrets: Secrets, store: Store, mgr: Ag
       const wav = await readRaw(req, 44 + 180 * 16000 * 2 + 1024);
       let pcm: Buffer;
       try { pcm = parseWav(wav); } catch (e: any) { throw new HttpError(415, e.message); }
-      return json(res, 200, await mgr.dictate(decodeURIComponent(r[1]), pcm));
+      // The typed draft (and attachment lines) the note continues, if any: ?draft=<JSON {text, attach}>.
+      let draft: { text: string; attach: string[] } | undefined;
+      try { const d = JSON.parse(url.searchParams.get('draft') ?? 'null'); if (d) draft = { text: String(d.text ?? '').slice(0, 20_000), attach: Array.isArray(d.attach) ? d.attach : [] }; } catch { /* none */ }
+      return json(res, 200, await mgr.dictate(decodeURIComponent(r[1]), pcm, 'owner', draft));
     }
     r = /^\/api\/agents\/([^/]+)\/chat$/.exec(p);
     if (m === 'GET' && r) return json(res, 200, mgr.chat(decodeURIComponent(r[1])));
@@ -503,7 +506,8 @@ export function startServer(cfg: Config, secrets: Secrets, store: Store, mgr: Ag
       if (isBinary) { take.push(Buffer.isBuffer(raw) ? raw : Buffer.from(raw as ArrayBuffer)); return; }
       let m: any;
       try { m = JSON.parse(String(raw)); } catch { return; }
-      if (m.type === 'end') { ended = true; take.end(); } else if (m.type === 'cancel') take.cancel();
+      if (m.type === 'draft') take.draft({ text: String(m.text ?? '').slice(0, 20_000), attach: Array.isArray(m.attach) ? m.attach : [] });
+      else if (m.type === 'end') { ended = true; take.end(); } else if (m.type === 'cancel') take.cancel();
     });
     // A note the owner finished is written down even if the page goes away; one dropped mid-sentence is not.
     ws.on('close', () => { if (!ended) take.cancel(); });

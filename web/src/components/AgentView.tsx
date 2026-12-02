@@ -554,7 +554,12 @@ function Composer({ agent, desktop, onQueued, dropPending }: { agent: A; desktop
   const [liveDone, setLiveDone] = useState(false);
   // Files attached to the next message: uploaded at once (into the agent's folder) with progress, sent as
   // lines Claude knows how to use (attachmentText: images inline, PDFs via Read, video/audio via ffmpeg…).
-  const [files, setFiles] = useState<Att[]>([]);
+  // Uploaded attachments outlive a reload (sessionStorage, like the typed text); previews of blobs don't.
+  const filesKey = `${key}.files`, heldKey = `${key}.held`;
+  const [files, setFiles] = useState<Att[]>(() => { try { return JSON.parse(sessionStorage.getItem(filesKey) ?? '[]') as Att[]; } catch { return []; } });
+  useEffect(() => {
+    try { sessionStorage.setItem(filesKey, JSON.stringify(files.filter((f) => f.up).map(({ url: _u, ...f }) => f))); } catch { /* full or private */ }
+  }, [filesKey, files]);
   const [attachMenu, setAttachMenu] = useState(false);
   const imageInput = useRef<HTMLInputElement>(null);
   const pdfInput = useRef<HTMLInputElement>(null);
@@ -631,50 +636,85 @@ function Composer({ agent, desktop, onQueued, dropPending }: { agent: A; desktop
   }, [agent.id]);
   const onLive = (st: LiveVoiceState) => {
     setVs(st);
-    if (st.state === 'done') voiceDone(st.heard, st.submitted, st.queued);
-    if (st.state === 'error') voiceDone();
+    if (st.state === 'done') { voiceDone(st.heard, st.submitted, st.queued); settleDraft(!!st.merged); }
+    if (st.state === 'error') { voiceDone(); settleDraft(false); }
     if (st.state === 'done') {
       setLive(null); setLiveDone(false);
       toast(!st.heard ? "Didn't catch that" : st.queued ? `Queued: “${st.heard.slice(0, 80)}” · sends after this turn` : st.submitted ? `Sent: “${st.heard.slice(0, 80)}”` : `Heard: “${st.heard.slice(0, 80)}” · it's in the input box`);
     }
     if (st.state === 'error') { setLive(null); setLiveDone(false); toast(st.error || 'Voice note failed', 'error'); }
   };
+  // Voice continues the draft: what's typed and attached goes with the note, as one message. Once the note
+  // is sent the draft leaves the box but is held (in sessionStorage, so a reload keeps it) until the server
+  // says it went out; if nothing was heard, it comes back.
+  const voiceDraft = useRef<{ text: string; files: Att[] } | null>(null);
+  const draftOf = (d: { text: string; files: Att[] } | null) => (d ? { text: d.text, attach: d.files.filter((f) => f.up).map((f) => attachmentText(f.up!, f.name)) } : null);
+  const holdDraft = () => {
+    const d = voiceDraft.current;
+    if (!d) return;
+    try { sessionStorage.setItem(heldKey, JSON.stringify({ text: d.text, files: d.files.map(({ url: _u, ...f }) => f), at: Date.now() })); } catch { /* full */ }
+    setText(''); setFiles([]);
+  };
+  const settleDraft = (merged: boolean) => {
+    const d = voiceDraft.current;
+    voiceDraft.current = null;
+    try { sessionStorage.removeItem(heldKey); } catch { /* ignore */ }
+    if (d && !merged) { setText((t) => (t.trim() ? `${d.text} ${t}` : d.text)); setFiles((f) => [...d.files, ...f]); }
+  };
+  // After a reload mid-note: a held draft that never made it into the conversation comes back.
+  const chatNow = useStore((st) => st.chats[agent.id]);
+  useEffect(() => {
+    if (!chatNow || live || rec || voiceDraft.current) return;
+    let held: { text: string; files: Att[]; at: number } | null = null;
+    try { held = JSON.parse(sessionStorage.getItem(heldKey) ?? 'null'); } catch { /* none */ }
+    if (!held) return;
+    try { sessionStorage.removeItem(heldKey); } catch { /* ignore */ }
+    const probe = held.text.trim().slice(0, 60);
+    const landed = probe && chatNow.some((c) => (c.kind === 'user' || c.kind === 'command') && Date.parse(c.ts) >= held!.at - 5000 && c.text.includes(probe));
+    if (!landed) { setText((t) => (t.trim() ? `${held!.text} ${t}` : held!.text)); setFiles((f) => [...held!.files, ...f]); }
+  }, [!!chatNow]); // eslint-disable-line react-hooks/exhaustive-deps
   // Sustained silence after speech ends the note like tapping send (Settings → Voice notes; per device).
   const autoStop = useRef<(() => void) | null>(null);
   const voiceOpts = () => ({
+    draft: draftOf(voiceDraft.current),
     silenceMs: getVoiceSilence() * 1000,
     onSilence: () => { navigator.vibrate?.([10, 60, 10]); toast('Stopped after silence'); autoStop.current?.(); },
   });
   const startVoice = async () => {
+    if (uploading) { toast('Wait for the attachment to finish uploading', 'warn'); return; }
     navigator.vibrate?.(15);
+    const ready = files.filter((f) => f.up);
+    voiceDraft.current = text.trim() || ready.length ? { text: text.trim(), files: ready } : null;
     try { setVs({ state: 'preparing' }); setLive(await startLiveVoice(agent.id, onLive, voiceOpts())); return; }
     catch { setVs(null); /* no live connection: record, then upload */ }
     try { setRec(await startRecording(voiceOpts())); }
-    catch (e: any) { toast(e?.name === 'NotAllowedError' ? 'Microphone blocked. Allow it in the browser to send voice notes.' : 'Could not start the microphone', 'warn'); }
+    catch (e: any) { voiceDraft.current = null; toast(e?.name === 'NotAllowedError' ? 'Microphone blocked. Allow it in the browser to send voice notes.' : 'Could not start the microphone', 'warn'); }
   };
   const sendVoice = async () => {
     if (!rec) return;
     const r = rec; setRec(null); setSending(true);
     voiceQueued();
-    let res: { heard: string; submitted: boolean; queued?: boolean } | null = null;
+    const draft = draftOf(voiceDraft.current);
+    holdDraft();
+    let res: { heard: string; submitted: boolean; queued?: boolean; merged?: boolean } | null = null;
     try {
       const wav = await r.stop();
-      res = await api.voice(agent.id, wav);
+      res = await api.voice(agent.id, wav, draft);
       if (!res.heard) toast("Didn't catch that");
       else if (!res.submitted) toast(`Heard: “${res.heard.slice(0, 80)}” · it's in the input box; finish it in Terminal`);
       else toast(res.queued ? `Queued: “${res.heard.slice(0, 80)}” · sends after this turn` : `Heard: “${res.heard.slice(0, 80)}”`);
-    } catch { /* errors are toasted by the data layer */ } finally { setSending(false); voiceDone(res?.heard, res?.submitted, res?.queued); }
+    } catch { /* errors are toasted by the data layer */ } finally { setSending(false); voiceDone(res?.heard, res?.submitted, res?.queued); settleDraft(!!res?.merged); }
   };
 
-  const stopLive = () => { if (live && !liveDone) { live.stop(); setLiveDone(true); voiceQueued(); navigator.vibrate?.(10); } };
+  const stopLive = () => { if (live && !liveDone) { live.stop(); setLiveDone(true); voiceQueued(); holdDraft(); navigator.vibrate?.(10); } };
   autoStop.current = live ? stopLive : rec ? () => void sendVoice() : null;
 
   if (live) {
     return <VoiceBar rec={live} state={vs} sent={liveDone} busy={busy}
-      onCancel={() => { live.cancel(); setLive(null); setLiveDone(false); setVs(null); voiceDone(); }}
+      onCancel={() => { live.cancel(); setLive(null); setLiveDone(false); setVs(null); voiceDone(); settleDraft(false); }}
       onSend={stopLive} />;
   }
-  if (rec) return <VoiceBar rec={rec} onCancel={() => { rec.cancel(); setRec(null); }} onSend={() => void sendVoice()} busy={busy} />;
+  if (rec) return <VoiceBar rec={rec} onCancel={() => { rec.cancel(); setRec(null); settleDraft(false); }} onSend={() => void sendVoice()} busy={busy} />;
 
   return (
     <div className="composer-wrap">
@@ -738,8 +778,11 @@ function Composer({ agent, desktop, onQueued, dropPending }: { agent: A; desktop
             {desktop && !text ? <span className="faint small hint">Enter sends · / commands · @ another agent</span> : null}
           </div>
           {sending ? <span className="send sending" aria-label="Sending voice note"><span className="spin" /></span>
-            : voiceOn && !text.trim() && !files.length ? <button type="button" className="send mic" onClick={() => void startVoice()} aria-label="Record a voice note" title="Voice note"><Icon name="mic" size={19} /></button>
-            : <button className="send" disabled={(!text.trim() && !files.some((f) => f.up)) || uploading} aria-label="Send"><Icon name="send" size={18} /></button>}
+            : <>
+              {/* The mic is always there: a note continues whatever is typed and attached. */}
+              {voiceOn ? <button type="button" className="send mic" onClick={() => void startVoice()} disabled={uploading} aria-label={text.trim() || files.length ? 'Continue by voice' : 'Record a voice note'} title={text.trim() || files.length ? 'Continue by voice: your words are added to this message' : 'Voice note'}><Icon name="mic" size={19} /></button> : null}
+              {!voiceOn || text.trim() || files.length ? <button className="send" disabled={(!text.trim() && !files.some((f) => f.up)) || uploading} aria-label="Send"><Icon name="send" size={18} /></button> : null}
+            </>}
         </div>
       </form>
     </div>

@@ -15,7 +15,10 @@ export interface VoiceOpts {
   silenceMs?: number;
   /** Called once when that silence is reached: do what tapping send does. */
   onSilence?: () => void;
+  /** What the owner had typed and attached: the note continues it, and all of it goes as one message. */
+  draft?: VoiceDraft | null;
 }
+export interface VoiceDraft { text: string; attach: string[] }
 
 /**
  * Keep the screen on while recording: a phone that dims mid-sentence can suspend the page and the mic.
@@ -156,8 +159,9 @@ export async function toWav(audio: Blob): Promise<Blob> {
 export type LiveVoiceState =
   | { state: 'preparing' | 'listening' }
   | { state: 'transcribing'; partial?: string }
-  /** `queued`: it went into Claude's own queue behind the running turn (sent when the turn ends). */
-  | { state: 'done'; heard: string; submitted: boolean; queued?: boolean }
+  /** `queued`: it went into Claude's own queue behind the running turn (sent when the turn ends).
+   *  `merged`: sent as one message with the draft the note continued. */
+  | { state: 'done'; heard: string; submitted: boolean; queued?: boolean; merged?: boolean }
   | { state: 'error'; error: string };
 
 export interface LiveVoice {
@@ -207,6 +211,8 @@ export async function startLiveVoice(agentId: string, onState: (s: LiveVoiceStat
     throw streamR.status === 'rejected' ? streamR.reason : (sockR as PromiseRejectedResult).reason;
   }
   const sock = sockR.value, stream = streamR.value;
+  // First thing on the socket, so the server catches Claude's own submit and merges it with the draft.
+  if (opts.draft) sock.send(JSON.stringify({ type: 'draft', ...opts.draft }));
   const ctx = new AudioContext();
   try {
     const url = URL.createObjectURL(new Blob([WORKLET], { type: 'text/javascript' }));
