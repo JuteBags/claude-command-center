@@ -26,7 +26,7 @@ export async function serve() {
   const loopback = ['127.0.0.1', 'localhost', '::1'].includes(cfg.bind);
   server.on('listening', () => {
     console.log(`[ccc] claude: ${cfg.claudeBin}`);
-    console.log(`[ccc] Claude Command Center on http://${cfg.bind}:${cfg.port}  (backend: ${backend.kind}, data: ${CCC_HOME})`);
+    console.log(`[ccc] CCC on http://${cfg.bind}:${cfg.port}  (backend: ${backend.kind}, data: ${CCC_HOME})`);
     // The login URL carries the owner token: keep it out of journals and log files.
     if (process.stdout.isTTY) console.log(`[ccc] open: http://127.0.0.1:${cfg.port}/login?token=${secrets.token}`);
     else console.log('[ccc] login URL: run `ccc url`');

@@ -55,7 +55,7 @@ Requirements: Node ≥ 22.18 (runs the TypeScript server directly), Claude Code 
 - **Hooks authenticate with a separate token**, passed to Claude through an env var.
 - **Secrets live outside the repo** in `~/.config/ccc/` (`0600`).
 - **Audit log:** every prompt, approval, key, close and kill is recorded in SQLite.
-- **Approvals carry risk tags** (`can't undo`, `leaves this box`, `installs`, …). They only warn, and the full command is always shown. "Always allow" is never offered for risky commands.
+- **Approvals carry risk tags** (`can't undo`, `leaves this machine`, `installs`, …). They only warn, and the full command is always shown. "Always allow" is never offered for risky commands.
 
 ## Configuration
 

@@ -4,7 +4,7 @@ export type RiskTag = 'cant-undo' | 'leaves-box' | 'installs' | 'privileged' | '
 
 export const RISK_LABEL: Record<RiskTag, string> = {
   'cant-undo': "can't undo",
-  'leaves-box': 'leaves this box',
+  'leaves-box': 'leaves this machine',
   installs: 'installs software',
   privileged: 'needs root',
   secrets: 'touches secrets',

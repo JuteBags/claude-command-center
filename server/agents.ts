@@ -131,6 +131,8 @@ interface Live {
   lastPrompt: string;
 }
 
+/** Distinct agent icons the UI has (look.icon is 0..ICONS-1). */
+const ICONS = 14;
 const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$/;
 const KEYS: Record<string, string> = {
   esc: '\x1b', enter: '\r', tab: '\t', 'shift-tab': '\x1b[Z', up: '\x1b[A', down: '\x1b[B', left: '\x1b[D', right: '\x1b[C',
@@ -287,12 +289,12 @@ export class AgentManager extends EventEmitter {
       const free = count.map((c, i) => (c === min ? i : -1)).filter((i) => i >= 0);
       return free[s % free.length];
     };
-    return { icon: least(24, others.map((a) => a.icon), seed[0]), hue: least(12, others.map((a) => a.hue), seed[1]) };
+    return { icon: least(ICONS, others.map((a) => a.icon), seed[0]), hue: least(12, others.map((a) => a.hue), seed[1]) };
   }
 
   /** Agents made before looks existed get one now, once, and keep it. */
   private ensureLook(row: AgentRow): { icon: number; hue: number } {
-    if (row.icon < 0 || row.hue < 0) {
+    if (row.icon < 0 || row.icon >= ICONS || row.hue < 0) {
       const look = this.pickLook(row.id);
       this.store.updateAgent(row.id, look);
       Object.assign(row, look);
@@ -337,7 +339,7 @@ export class AgentManager extends EventEmitter {
     else if (resume) args.push('--resume', row.session_id);
     else args.push('--session-id', row.session_id);
     args.push('--name', row.name, '--permission-mode', row.mode, '--settings', this.hookSettings(row));
-    const teamNote = `You are the agent "${row.name}" in Claude Command Center. Other agents run as separate Claude sessions on this machine; reach one by its name with your SendMessage tool (ListAgents shows who is running). When the owner tags you with another agent, coordinate with it that way.`;
+    const teamNote = `You are the agent "${row.name}" in CCC (Claude Command Center). Other agents run as separate Claude sessions on this machine; reach one by its name with your SendMessage tool (ListAgents shows who is running). When the owner tags you with another agent, coordinate with it that way.`;
     args.push('--append-system-prompt', [this.cfg.appendSystemPrompt, teamNote].filter(Boolean).join('\n\n'));
     if (row.model) args.push('--model', row.model);
     const { cols, rows } = this.cfg.terminal;
@@ -857,7 +859,7 @@ export class AgentManager extends EventEmitter {
     if (!a) throw new HttpError(410, 'this request was already answered or expired');
     this.store.audit(actor, `approval:${decision}`, a.agentId, { tool: a.tool, summary: a.summary, message });
     let d: Record<string, unknown>;
-    if (decision === 'deny') d = { behavior: 'deny', message: message?.trim() || 'Denied from Command Center.', ...(interrupt ? { interrupt: true } : {}) };
+    if (decision === 'deny') d = { behavior: 'deny', message: message?.trim() || 'Denied from CCC.', ...(interrupt ? { interrupt: true } : {}) };
     else if (decision === 'always') {
       if (!a.canAlways) throw new HttpError(400, 'Always is not offered for this request');
       d = { behavior: 'allow', updatedPermissions: a.suggestions };

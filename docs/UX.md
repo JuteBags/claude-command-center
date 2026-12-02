@@ -56,7 +56,7 @@ Phone:   bottom tabs Inbox · Agents · Board · Box; agent = full screen; live 
 - **Agent avatar:** generated from the id (shape + colour), with a status ring: amber = needs you (pulsing),
   blue spinner = working, green dot = new result unread, grey = idle, hollow = asleep.
 - **Inbox card (approval):** agent avatar+name, *what* (tool + command / file + mini diff), **risk tag**
-  computed by us (`read-only`, `changes files`, `can't undo` for rm/force/reset/drop, `leaves this box` for
+  computed by us (`read-only`, `changes files`, `can't undo` for rm/force/reset/drop, `leaves this machine` for
   push/curl POST/ssh/deploy, `installs` for apt/pip/npm -g), buttons **Allow · Always ‹rule› · Deny**, long-press /
   expand for "Deny with reason" and "Deny and stop". Numeric keys 1–3 on desktop.
 - **Inbox card (question):** Claude's own menu mirrored: title, options as buttons (checkbox options toggle,

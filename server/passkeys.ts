@@ -88,7 +88,7 @@ export function passkeyHandler(ctx: Ctx) {
       if (ctx.sessionHow(req) !== 'code') return json(res, 403, { error: 'sign in with your authenticator code first, then add a passkey' });
       const existing = store.passkeys();
       const opts = await generateRegistrationOptions({
-        rpName: 'Claude Command Center', rpID, userName: 'owner', userDisplayName: 'CCC owner',
+        rpName: 'CCC', rpID, userName: 'owner', userDisplayName: 'CCC owner',
         userID: new TextEncoder().encode('ccc-owner'),
         attestationType: 'none', timeout: 120_000,
         excludeCredentials: existing.map((k) => ({ id: k.id, transports: k.transports ? JSON.parse(k.transports) : undefined })),

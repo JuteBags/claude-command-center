@@ -303,7 +303,7 @@ export function startServer(cfg: Config, secrets: Secrets, store: Store, mgr: Ag
       return json(res, 200, { ok: true });
     }
     if (m === 'POST' && p === '/api/push/test') {
-      const test = { title: 'Command Center', body: 'Notifications work.', tag: 'test', url: '/' };
+      const test = { title: 'CCC', body: 'Notifications work.', tag: 'test', url: '/' };
       broadcast({ type: 'notify', payload: test });
       await pusher.send(test);
       return json(res, 200, { ok: true, count: pusher.count() });
@@ -323,7 +323,7 @@ export function startServer(cfg: Config, secrets: Secrets, store: Store, mgr: Ag
     res.writeHead(200, {
       'content-type': MIME[ext] ?? 'application/octet-stream',
       'cache-control': immutable ? 'public, max-age=31536000, immutable' : 'no-cache',
-      'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer', 'x-frame-options': 'DENY',
+      'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer', 'x-frame-options': 'SAMEORIGIN', 'content-security-policy': "frame-ancestors 'self'",
     });
     fs.createReadStream(file).pipe(res);
   }
@@ -332,7 +332,7 @@ export function startServer(cfg: Config, secrets: Secrets, store: Store, mgr: Ag
     const url = new URL(req.url ?? '/', 'http://local');
     if (pub) {
       res.setHeader('strict-transport-security', 'max-age=31536000');
-      res.setHeader('x-frame-options', 'DENY');
+      res.setHeader('x-frame-options', 'SAMEORIGIN');
     }
     try {
       // Claude Code's HTTP hooks. Token-checked; no cookie. Never on the public side.
