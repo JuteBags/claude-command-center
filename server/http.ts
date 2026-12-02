@@ -487,9 +487,33 @@ export function startServer(cfg: Config, secrets: Secrets, store: Store, mgr: Ag
   const send = (c: Client, msg: unknown) => { if (c.ws.readyState === c.ws.OPEN) c.ws.send(JSON.stringify(msg)); };
   const broadcast = (msg: unknown) => { const s = JSON.stringify(msg); for (const c of clients) if (c.ws.readyState === c.ws.OPEN) c.ws.send(s); };
 
+  // Voice has its own socket, one per note: audio up, progress down. A busy agent's flood of screen and
+  // chat events on /ws never sits in front of a voice packet, and a slow main socket never stalls dictation.
+  const vss = new WebSocketServer({ noServer: true, maxPayload: 256_000 });
+  const voiceSocket = (ws: WebSocket, url: URL) => {
+    const agentId = url.searchParams.get('agent') ?? '';
+    const say = (m: unknown) => { if (ws.readyState === ws.OPEN) ws.send(JSON.stringify(m)); };
+    let take: VoiceTake;
+    let ended = false;
+    try { take = mgr.startVoice(agentId, (s) => say({ type: 'voice.state', agentId, ...s })); }
+    catch (e: any) { say({ type: 'voice.state', agentId, state: 'error', error: e?.message ?? String(e) }); ws.close(); return; }
+    // The page closes the socket once it has the result; close it ourselves a little later in case it doesn't.
+    void take.result.catch(() => {}).finally(() => setTimeout(() => ws.close(), 2000));
+    ws.on('message', (raw, isBinary) => {
+      if (isBinary) { take.push(Buffer.isBuffer(raw) ? raw : Buffer.from(raw as ArrayBuffer)); return; }
+      let m: any;
+      try { m = JSON.parse(String(raw)); } catch { return; }
+      if (m.type === 'end') { ended = true; take.end(); } else if (m.type === 'cancel') take.cancel();
+    });
+    // A note the owner finished is written down even if the page goes away; one dropped mid-sentence is not.
+    ws.on('close', () => { if (!ended) take.cancel(); });
+  };
+
   const upgrade = (pub: boolean) => (req: http.IncomingMessage, socket: Duplex, head: Buffer) => {
     const url = new URL(req.url ?? '/', 'http://local');
-    if (url.pathname !== '/ws' || !hostOk(req, pub) || !authed(req, pub) || !originOk(req, pub)) { socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n'); return socket.destroy(); }
+    const voice = url.pathname === '/ws/voice';
+    if ((url.pathname !== '/ws' && !voice) || !hostOk(req, pub) || !authed(req, pub) || !originOk(req, pub)) { socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n'); return socket.destroy(); }
+    if (voice) { vss.handleUpgrade(req, socket, head, (ws) => voiceSocket(ws, url)); return; }
     wss.handleUpgrade(req, socket, head, (ws) => {
       const c: Client = { ws, id: crypto.randomBytes(6).toString('hex'), term: null, voice: null };
       clients.add(c);

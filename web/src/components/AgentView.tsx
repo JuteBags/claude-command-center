@@ -616,8 +616,11 @@ function Composer({ agent, desktop, onQueued, dropPending }: { agent: A; desktop
   // A voice note finished while the agent works (or sleeps) shows in the chat at once, like typed text.
   const voiceWait = useRef<number | null>(null);
   const voiceQueued = () => { if (agent.status !== 'idle' && onQueued) voiceWait.current = onQueued('Voice note', true); };
-  const voiceDone = (heard?: string, submitted?: boolean) => {
-    if (voiceWait.current !== null) { dropPending?.(voiceWait.current); voiceWait.current = null; if (heard && submitted) onQueued?.(heard); }
+  const voiceDone = (heard?: string, submitted?: boolean, queued?: boolean) => {
+    const waited = voiceWait.current !== null;
+    if (waited) { dropPending?.(voiceWait.current!); voiceWait.current = null; }
+    // In Claude's queue (or sent to a working agent): show it until it lands in the conversation.
+    if (heard && submitted && (waited || queued)) onQueued?.(heard);
   };
   useEffect(() => {
     const f = (e: Event) => { const d = (e as CustomEvent<{ agentId: string; text: string }>).detail; if (d.agentId === agent.id) { setText(d.text); ta.current?.focus(); } };
@@ -626,11 +629,11 @@ function Composer({ agent, desktop, onQueued, dropPending }: { agent: A; desktop
   }, [agent.id]);
   const onLive = (st: LiveVoiceState) => {
     setVs(st);
-    if (st.state === 'done') voiceDone(st.heard, st.submitted);
+    if (st.state === 'done') voiceDone(st.heard, st.submitted, st.queued);
     if (st.state === 'error') voiceDone();
     if (st.state === 'done') {
       setLive(null); setLiveDone(false);
-      toast(!st.heard ? "Didn't catch that" : st.submitted ? `Sent: “${st.heard.slice(0, 80)}”` : `Heard: “${st.heard.slice(0, 80)}” · it's in the input box`);
+      toast(!st.heard ? "Didn't catch that" : st.queued ? `Queued: “${st.heard.slice(0, 80)}” · sends after this turn` : st.submitted ? `Sent: “${st.heard.slice(0, 80)}”` : `Heard: “${st.heard.slice(0, 80)}” · it's in the input box`);
     }
     if (st.state === 'error') { setLive(null); setLiveDone(false); toast(st.error || 'Voice note failed', 'error'); }
   };
@@ -651,14 +654,14 @@ function Composer({ agent, desktop, onQueued, dropPending }: { agent: A; desktop
     if (!rec) return;
     const r = rec; setRec(null); setSending(true);
     voiceQueued();
-    let res: { heard: string; submitted: boolean } | null = null;
+    let res: { heard: string; submitted: boolean; queued?: boolean } | null = null;
     try {
       const wav = await r.stop();
       res = await api.voice(agent.id, wav);
       if (!res.heard) toast("Didn't catch that");
       else if (!res.submitted) toast(`Heard: “${res.heard.slice(0, 80)}” · it's in the input box; finish it in Terminal`);
-      else toast(`Heard: “${res.heard.slice(0, 80)}”`);
-    } catch { /* errors are toasted by the data layer */ } finally { setSending(false); voiceDone(res?.heard, res?.submitted); }
+      else toast(res.queued ? `Queued: “${res.heard.slice(0, 80)}” · sends after this turn` : `Heard: “${res.heard.slice(0, 80)}”`);
+    } catch { /* errors are toasted by the data layer */ } finally { setSending(false); voiceDone(res?.heard, res?.submitted, res?.queued); }
   };
 
   const stopLive = () => { if (live && !liveDone) { live.stop(); setLiveDone(true); voiceQueued(); navigator.vibrate?.(10); } };

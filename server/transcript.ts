@@ -76,6 +76,9 @@ function userText(content: unknown): string {
 export class TranscriptReader {
   items: ChatItem[] = [];
   usage: Usage = { contextTokens: 0, outputTokens: 0 };
+  /** Prompts put in Claude's own queue (typed or dictated while a turn runs), and the last one's text. */
+  enqueued = 0;
+  lastEnqueued = '';
   private file: string | null = null;
   private offset = 0;
   private partial = '';
@@ -130,6 +133,12 @@ export class TranscriptReader {
 
   private ingest(rec: Record<string, any>, added: ChatItem[], updated: ChatItem[]) {
     if (rec.isSidechain) return;
+    // Claude's own queue: a prompt sent while a turn runs. Its UserPromptSubmit only comes when it is dequeued,
+    // so this is the first sign that a dictated note went in. Task notifications are queued too: not prompts.
+    if (rec.type === 'queue-operation') {
+      if (rec.operation === 'enqueue' && typeof rec.content === 'string' && !rec.content.trimStart().startsWith('<')) { this.enqueued++; this.lastEnqueued = rec.content; }
+      return;
+    }
     const ts: string = rec.timestamp ?? new Date().toISOString();
     const uuid: string = rec.uuid ?? `${ts}-${Math.random()}`;
     const msg = rec.message;

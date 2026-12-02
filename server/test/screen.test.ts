@@ -104,3 +104,16 @@ test('a tall input box (long prompt put back after Stop) is still the ready inpu
   assert.match(t, /^Please also check the voice bar/);
   assert.match(t, /line 12 of the long prompt/);
 });
+
+test('dictation mid-turn: interim text from the input box only, meter stripped', async () => {
+  const s = await load('dictating-busy.txt');
+  assert.equal(s.ready(), true);
+  assert.equal(s.recording(), true);
+  assert.equal(s.dictationText(), 'Status of this folder.');
+});
+
+test("Claude's greyed queue hint is not dictated text", async () => {
+  const s = await load('queued-hint.txt');
+  assert.equal(s.inputText(), 'Press up to edit queued messages');
+  assert.equal(s.dictationText(), '');
+});

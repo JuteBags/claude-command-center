@@ -120,7 +120,9 @@ export class VoiceRig {
     fs.chmodSync(this.dir, 0o700);
     try { fs.rmSync(this.sock, { force: true }); } catch { /* stale socket */ }
     const q = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
-    const cmd = `echo $$ > ${q(path.join(this.dir, 'pulse.pid'))}; XDG_RUNTIME_DIR=${q(this.dir)} exec pulseaudio -n --daemonize=no --exit-idle-time=-1 --use-pid-file=no --disallow-exit `
+    // No session D-Bus: the daemon needs none, and a second CCC (a test instance) could not start its own
+    // while another PulseAudio holds the bus name org.PulseAudio1.
+    const cmd = `echo $$ > ${q(path.join(this.dir, 'pulse.pid'))}; DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent XDG_RUNTIME_DIR=${q(this.dir)} exec pulseaudio -n --daemonize=no --exit-idle-time=-1 --use-pid-file=no --disallow-exit `
       + `-L ${q(`module-native-protocol-unix socket=${this.sock} auth-anonymous=1`)}`;
     try { execFileSync('tmux', [...TMUX_SOCKET, 'kill-session', '-t', PULSE_SESSION], { stdio: 'ignore' }); } catch { /* none */ }
     tmuxMaybeStartingServer(['new-session', '-d', '-s', PULSE_SESSION, 'sh', '-c', cmd]);

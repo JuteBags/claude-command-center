@@ -21,14 +21,16 @@ const MAX_VOICE_SECONDS = 180;
 export type VoiceState =
   | { state: 'preparing' | 'listening' }
   | { state: 'transcribing'; partial?: string }
-  | { state: 'done'; heard: string; submitted: boolean }
+  /** `queued`: it went into Claude's own queue behind the running turn (sent when that turn ends). */
+  | { state: 'done'; heard: string; submitted: boolean; queued?: boolean }
   | { state: 'error'; error: string };
 export interface VoiceTake {
   push(pcm: Buffer): void;
   end(): void;
   cancel(): void;
-  result: Promise<{ heard: string; submitted: boolean }>;
+  result: Promise<VoiceResult>;
 }
+export interface VoiceResult { heard: string; submitted: boolean; queued?: boolean }
 
 /** A short notification for a waiting approval. Claude's question form is shown as the question, with its
  *  options as buttons when there is one single-choice question with at most two options. */
@@ -754,7 +756,7 @@ export class AgentManager extends EventEmitter {
    * Dictate a whole recording at once (the upload path): the same as a live take that gets all its audio
    * up front. Returns what Claude heard ('' if nothing).
    */
-  async dictate(idOrName: string, pcm: Buffer, actor = 'owner'): Promise<{ heard: string; submitted: boolean }> {
+  async dictate(idOrName: string, pcm: Buffer, actor = 'owner'): Promise<VoiceResult> {
     const seconds = pcm.length / 2 / RATE;
     if (seconds < 0.3) throw new HttpError(400, 'that recording is empty');
     if (seconds > MAX_VOICE_SECONDS) throw new HttpError(413, 'keep voice notes under 3 minutes');
@@ -767,6 +769,8 @@ export class AgentManager extends EventEmitter {
   /**
    * A live voice note with Claude's own /voice (tap mode). Audio can be pushed while Claude is still getting
    * ready: it is buffered, then streamed into the agent's virtual mic in real time between the two Space taps.
+   * Busy or not: Claude's input box takes dictation mid-turn too, and a note finished while a turn runs goes
+   * into Claude's own queue (the transcript's queue-operation says so), exactly as on a laptop.
    * `onState` reports preparing → listening → transcribing (with the interim text Claude shows) → done | error.
    */
   startVoice(idOrName: string, onState: (s: VoiceState) => void, actor = 'owner'): VoiceTake {
@@ -791,10 +795,11 @@ export class AgentManager extends EventEmitter {
       },
       end: () => { ended = true; poke(); },
       cancel: () => { cancelled = true; poke(); },
-      result: null as unknown as Promise<{ heard: string; submitted: boolean }>,
+      result: null as unknown as Promise<VoiceResult>,
     };
 
-    const calm = () => l.ready && !l.dialog && !l.hookBusy && !l.screenBusy && !l.closing && Date.now() - l.lastOutputAt > 600;
+    // The input box must be there (it is during a turn too); no menu open; not closing.
+    const inputOk = () => l.ready && !l.dialog && !l.closing;
     let recording = false;
     const until = async (ok: () => boolean, ms: number) => {
       const end = Date.now() + ms;
@@ -812,18 +817,23 @@ export class AgentManager extends EventEmitter {
     take.result = (async () => {
       try {
         state({ state: 'preparing' });
-        // Waking from sleep can take a while; a busy agent must finish its turn first.
-        if (!(await until(() => calm() || cancelled, 90_000))) throw new HttpError(409, l.dialog ? 'answer the open question first' : 'the agent is busy; try when it is idle');
+        // Only waking from sleep (or an open menu) waits; a working agent takes dictation straight away.
+        if (!(await until(() => inputOk() || cancelled, 90_000))) throw new HttpError(409, l.dialog ? 'answer the open question first' : 'Claude is not ready for input');
         if (cancelled) { state({ state: 'done', heard: '', submitted: false }); return { heard: '', submitted: false }; }
+        // Text Claude put back after an interrupt sits in the box: clearing it for dictation would lose it.
+        if (l.draft !== null) throw new HttpError(409, 'Claude put text back in its input box: send or discard it first');
+        // While a turn runs, its own activity line stays; ours only shows on an idle agent.
+        const mine = !l.hookBusy && !l.screenBusy;
+        const setOwn = (a: string | null) => { if (mine) setActivity(a); };
         await this.voice.ensureSink(row.id);
         // Tap dictation is on per process through --settings (see hookSettings); nothing global changes.
         l.handle.write('\x15'); // clear the input line: Space only starts recording on an empty prompt
         await wait(200);
-        const baseline = l.screen.inputText() ?? ''; // a greyed suggestion is not speech: never submit it
+        const baseline = l.screen.dictationText(); // a greyed suggestion is not speech: never submit it
         l.handle.write(' ');
         if (!(await until(() => l.screen.recording(), 4000))) throw new HttpError(502, 'Claude did not start recording');
         recording = true;
-        setActivity('Listening…');
+        setOwn('Listening…');
         state({ state: 'listening' });
         line = this.voice.stream(row.id);
         line.write(silence(0.3));
@@ -835,32 +845,45 @@ export class AgentManager extends EventEmitter {
         line = null;
         if (bytes / 2 / RATE < 0.3) throw new HttpError(400, 'that recording is empty');
         this.store.audit(actor, 'voice', row.id, { seconds: Math.round((bytes / 2 / RATE) * 10) / 10 });
-        const before = l.submits;
+        // Submitted = Claude's prompt hook fired (idle agent) or the prompt joined Claude's queue (busy agent).
+        const before = l.submits, qBefore = l.reader.enqueued;
+        const busyAtSend = l.hookBusy || l.screenBusy; // then it goes into Claude's queue
+        const inQueue = () => { l.reader.poll(); return l.reader.enqueued > qBefore; };
+        const sent = () => { l.reader.poll(); return l.submits > before || l.reader.enqueued > qBefore; };
+        // Claude may fire the prompt hook at enqueue time too: the transcript's queue record decides "queued".
+        const result = async (fallback: string): Promise<VoiceResult> => {
+          if (busyAtSend) await until(inQueue, 1000); // its queue record may land just after the hook
+          return inQueue()
+            ? { heard: l.reader.lastEnqueued || fallback, submitted: true, queued: true }
+            : { heard: l.lastPrompt || fallback, submitted: true };
+        };
         l.handle.write(' ');
         recording = false;
-        setActivity('Transcribing…');
+        setOwn('Transcribing…');
         state({ state: 'transcribing' });
         // The input box shows interim text that gets revised: pass it on, and wait for "Transcribing…" to go.
         // Claude submits 3+ word transcripts itself; shorter ones are left in the input box.
         let lastPartial = '';
         await wait(250);
         await until(() => {
-          const partial = l.screen.inputText() ?? '';
+          const partial = l.screen.dictationText();
           if (partial && partial !== lastPartial && partial !== baseline) { lastPartial = partial; state({ state: 'transcribing', partial }); }
-          return l.submits > before || (!l.screen.recording() && !l.screen.transcribing());
+          return sent() || (!l.screen.recording() && !l.screen.transcribing());
         }, 20_000);
-        await until(() => l.submits > before, 1200);
-        if (l.submits === before && !(l.screen.inputText() ?? '')) await until(() => l.submits > before, 3000);
-        let out = { heard: l.lastPrompt, submitted: true };
-        if (l.submits === before) {
-          const text = l.screen.inputText() ?? '';
+        await until(sent, 1200);
+        if (!sent() && !l.screen.dictationText()) await until(sent, 3000);
+        let out: VoiceResult;
+        if (sent()) out = await result(lastPartial);
+        else {
+          const text = l.screen.dictationText();
           if (!text || text === baseline || l.screen.recording() || l.screen.transcribing()) out = { heard: '', submitted: false };
           else {
+            // Under 3 words Claude leaves it in the box: Enter sends it (or queues it, mid-turn).
             l.handle.write('\r');
-            await until(() => l.submits > before, 5000);
-            out = l.submits > before ? { heard: l.lastPrompt || text, submitted: true } : { heard: text, submitted: false };
+            await until(sent, 5000);
+            out = sent() ? await result(text) : { heard: text, submitted: false };
           }
-          if (!out.submitted) setActivity(null);
+          if (!out.submitted) setOwn(null);
         }
         state({ state: 'done', ...out });
         return out;
@@ -1003,7 +1026,8 @@ export class AgentManager extends EventEmitter {
     // Interrupts (Esc) don't fire Stop: if the screen is calm for a while, the turn is over.
     // Right after an interrupt from CCC we know why it went calm, so a short look is enough.
     const interrupted = l.interruptAt > 0 && Date.now() - l.interruptAt < 60_000;
-    if (l.hookBusy && l.ready && !l.screenBusy) {
+    // Recording mid-turn hides "esc to interrupt" too: that is not the turn ending.
+    if (l.hookBusy && l.ready && !l.screenBusy && !l.voiceBusy) {
       if (++l.idleChecks >= (interrupted ? 2 : 8)) { l.hookBusy = false; l.idleChecks = 0; l.activity = null; }
     } else l.idleChecks = 0;
     // After an interrupt Claude puts its queued prompts back into the input box. Never let them vanish

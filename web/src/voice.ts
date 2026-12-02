@@ -152,12 +152,12 @@ export async function toWav(audio: Blob): Promise<Blob> {
 }
 
 // ---------- live voice (streamed while you talk) ----------
-import { wsSend, wsSendBinary, wsOpen, onVoiceState } from './api.ts';
 
 export type LiveVoiceState =
   | { state: 'preparing' | 'listening' }
   | { state: 'transcribing'; partial?: string }
-  | { state: 'done'; heard: string; submitted: boolean }
+  /** `queued`: it went into Claude's own queue behind the running turn (sent when the turn ends). */
+  | { state: 'done'; heard: string; submitted: boolean; queued?: boolean }
   | { state: 'error'; error: string };
 
 export interface LiveVoice {
@@ -176,19 +176,43 @@ export interface LiveVoice {
 const WORKLET = `class Tap extends AudioWorkletProcessor { process(inputs) { const ch = inputs[0] && inputs[0][0]; if (ch) this.port.postMessage(ch.slice(0)); return true; } } registerProcessor('ccc-tap', Tap);`;
 
 /**
- * Talk to an agent live: audio goes to the server in ~100 ms packets over the WebSocket while you speak,
- * straight into Claude's /voice, so the words are ready right after you stop. `onState` gets the server's
- * progress (preparing → listening → transcribing with interim text → done | error).
- * Throws if the live connection is down: fall back to startRecording() + api.voice() then.
+ * Talk to an agent live: audio goes to the server in ~100 ms packets while you speak, straight into Claude's
+ * /voice, so the words are ready right after you stop. Each note has its own WebSocket (/ws/voice), apart
+ * from the main event socket, so a busy agent's traffic never delays it; busy or idle makes no difference.
+ * `onState` gets the server's progress (preparing → listening → transcribing with interim text → done | error).
+ * Throws if the voice socket can't open: fall back to startRecording() + api.voice() then.
  */
+/** Open this note's own voice socket; rejects if it can't connect quickly (then record and upload instead). */
+function openVoiceSocket(agentId: string, timeoutMs = 4000): Promise<WebSocket> {
+  return new Promise((resolve, reject) => {
+    const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+    const sock = new WebSocket(`${proto}://${location.host}/ws/voice?agent=${encodeURIComponent(agentId)}`);
+    sock.binaryType = 'arraybuffer';
+    const t = setTimeout(() => { sock.close(); reject(new Error('voice channel timed out')); }, timeoutMs);
+    sock.onopen = () => { clearTimeout(t); resolve(sock); };
+    sock.onerror = () => { clearTimeout(t); reject(new Error('voice channel failed')); };
+  });
+}
+
 export async function startLiveVoice(agentId: string, onState: (s: LiveVoiceState) => void, opts: VoiceOpts = {}): Promise<LiveVoice> {
-  if (!wsOpen()) throw new Error('not connected');
-  const stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+  if (!navigator.onLine) throw new Error('offline');
+  // The socket and the mic start together; either failing means no live note (the caller falls back).
+  const [sockR, streamR] = await Promise.allSettled([
+    openVoiceSocket(agentId),
+    navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true } }),
+  ]);
+  if (sockR.status === 'rejected' || streamR.status === 'rejected') {
+    if (sockR.status === 'fulfilled') sockR.value.close(); // closing before 'end' cancels the take
+    if (streamR.status === 'fulfilled') streamR.value.getTracks().forEach((t) => t.stop());
+    throw streamR.status === 'rejected' ? streamR.reason : (sockR as PromiseRejectedResult).reason;
+  }
+  const sock = sockR.value, stream = streamR.value;
   const ctx = new AudioContext();
   try {
     const url = URL.createObjectURL(new Blob([WORKLET], { type: 'text/javascript' }));
     try { await ctx.audioWorklet.addModule(url); } finally { URL.revokeObjectURL(url); }
   } catch (e) {
+    sock.close();
     stream.getTracks().forEach((t) => t.stop());
     void ctx.close().catch(() => {});
     throw e;
@@ -206,15 +230,19 @@ export async function startLiveVoice(agentId: string, onState: (s: LiveVoiceStat
   src.connect(quiet);
   const silence = watchSilence(quiet, opts);
   const awake = keepAwake();
-  const rid = Math.random().toString(36).slice(2, 10);
-  let done = false;
+  let done = false; // no more audio (sent, cancelled or failed)
+  let settled = false; // the server said done or error
   let lvl = 0;
 
   // Resample to 16 kHz by averaging (rates like 48 kHz / 44.1 kHz), send 100 ms Int16 frames.
   const ratio = ctx.sampleRate / VOICE_RATE;
   let acc = 0, accN = 0, pos = 0;
   let frame = new Int16Array(1600), fill = 0;
-  const flush = () => { if (fill) { wsSendBinary(frame.slice(0, fill).buffer); frame = new Int16Array(1600); fill = 0; } };
+  const flush = () => {
+    if (!fill) return;
+    if (sock.readyState === WebSocket.OPEN) sock.send(frame.slice(0, fill).buffer);
+    frame = new Int16Array(1600); fill = 0;
+  };
   tap.port.onmessage = (e: MessageEvent<Float32Array>) => {
     if (done) return;
     const x = e.data;
@@ -238,18 +266,31 @@ export async function startLiveVoice(agentId: string, onState: (s: LiveVoiceStat
     stream.getTracks().forEach((t) => t.stop());
     void ctx.close().catch(() => {});
   };
-  const off = onVoiceState((m) => {
-    if (m.rid !== rid) return;
-    const { type: _t, rid: _r, agentId: _a, ...s } = m;
-    onState(s as LiveVoiceState);
-    if (s.state === 'done' || s.state === 'error') { off(); if (!done) { done = true; release(); } }
-  });
-  wsSend({ type: 'voice.start', agentId, rid });
+  const sayCtl = (type: 'end' | 'cancel') => { if (sock.readyState === WebSocket.OPEN) sock.send(JSON.stringify({ type })); };
+  sock.onmessage = (e) => {
+    if (typeof e.data !== 'string') return;
+    let m: any;
+    try { m = JSON.parse(e.data); } catch { return; }
+    if (m.type !== 'voice.state') return;
+    const { type: _t, agentId: _a, ...st } = m;
+    onState(st as LiveVoiceState);
+    if (st.state === 'done' || st.state === 'error') {
+      settled = true;
+      if (!done) { done = true; release(); }
+      sock.close();
+    }
+  };
+  sock.onclose = () => {
+    if (settled) return;
+    if (!done) { done = true; release(); }
+    settled = true;
+    onState({ state: 'error', error: 'Lost the voice connection' });
+  };
   return {
     startedAt: Date.now(),
     level: () => lvl,
     silenceLeft: () => (done ? null : silence.hint()),
-    stop() { if (done) return; done = true; flush(); release(); wsSend({ type: 'voice.end', rid }); },
-    cancel() { if (done) return; done = true; release(); wsSend({ type: 'voice.cancel', rid }); off(); },
+    stop() { if (done) return; done = true; flush(); release(); sayCtl('end'); },
+    cancel() { if (done) return; done = true; release(); settled = true; sayCtl('cancel'); sock.close(); },
   };
 }

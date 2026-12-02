@@ -75,3 +75,16 @@ test('ordinary user text after a boundary stays a user message', () => {
   const { r } = read('s5');
   assert.deepEqual(r.items.map((i) => i.kind), ['system', 'user']);
 });
+
+test('prompts put in Claude\'s own queue are counted (task notifications are not)', () => {
+  write('s6', [
+    user('long task'),
+    rec({ type: 'queue-operation', operation: 'enqueue', content: 'Status of this folder.' }),
+    rec({ type: 'queue-operation', operation: 'enqueue', content: '<task-notification>\n<task-id>x</task-id>' }),
+    rec({ type: 'queue-operation', operation: 'dequeue' }),
+  ]);
+  const { r } = read('s6');
+  assert.equal(r.enqueued, 1);
+  assert.equal(r.lastEnqueued, 'Status of this folder.');
+  assert.deepEqual(r.items.map((i) => i.kind), ['user']);
+});
