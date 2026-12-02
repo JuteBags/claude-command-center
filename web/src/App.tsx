@@ -189,7 +189,7 @@ function Tile({ a, waiting, line, detail }: { a: AgentT; waiting: boolean; line:
     return (
       <button className={`tile mini ${waiting ? 'wait' : ''} st-${a.status}`} onClick={() => go(`agent/${a.id}`)} style={{ ['--h' as string]: agentLook(a.id).hue }}>
         <Avatar agent={a} size={48} waiting={waiting} />
-        <span className="row-name">{a.name}</span>
+        <span className="row-name">{a.name}{a.notify === false ? <span className="muted-glyph" title="Muted" aria-label="Muted"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round"><path d="M6 16V11a6 6 0 019.5-4.9M18 11v5l1.5 2H8M10 20.5h4M4 4l16 16" /></svg></span> : null}</span>
         {waiting ? <span className="pill p-need">{waitLabel(a) || 'needs you'}</span>
           : a.status === 'working' ? <span className="pill p-work">working</span>
           : a.unread ? <span className="pill p-done">new</span>

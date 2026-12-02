@@ -123,6 +123,8 @@ const hashOf = (t: string) => String([...t].reduce((h, c) => (Math.imul(h, 31) +
 export const demoFileUrl = (p: string) => (/\.(png|jpe?g|gif|webp|svg)$/i.test(p) ? '/icon-512.png' : '#');
 function rel(root: string, p: string) { return p.startsWith(root) ? p.slice(root.length).replace(/^\/+/, '') : p.replace(/^\/+/, ''); }
 
+const NOTIFY = { needs: true, done: true, problems: true };
+
 function demoFiles(method: string, path: string, body: any): unknown {
   const fm = /^\/api\/(?:agents\/([^/?]+)|workspace)\/(files|fileop|file)(?:\?path=(.*))?$/.exec(path);
   if (!fm) return undefined;
@@ -169,6 +171,10 @@ function demoFiles(method: string, path: string, body: any): unknown {
 export async function demoApi(method: string, path: string, body: any): Promise<unknown> {
   await wait(120);
   const files = demoFiles(method, path, body);
+  if (path === '/api/notify-prefs') { if (method === 'POST') Object.assign(NOTIFY, body); return { ...NOTIFY }; }
+  if (path === '/api/update') return method === 'POST' ? { ok: true, note: 'demo' } : { canUpdate: true, current: 'e9f00d3', latest: '7b1c2aa', running: false,
+    changes: [{ sha: '7b1c2aa', date: new Date(now - 2 * 3600e3).toISOString(), subject: 'Live voice: words appear as you talk' }, { sha: '5d0e911', date: new Date(now - 26 * 3600e3).toISOString(), subject: "Answer Claude's questions from the notification" }] };
+  if (path === '/api/update/log') return { log: ['git pull', 'npm ci', 'restarting ccc…'].join('\n') };
   if (files !== undefined) return files;
   const m = /^\/api\/agents\/([^/]+)\/([a-z]+)$/.exec(path);
   if (method === 'GET' && m?.[2] === 'chat') {

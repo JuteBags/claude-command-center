@@ -19,6 +19,7 @@ export function AgentRow({ a, approvals, selected }: { a: AgentView; approvals: 
           <span className="row-name">{a.name}</span>
           {a.label ? <span className="row-label">{a.label}</span> : null}
           {a.pinned ? <Icon name="pin" size={13} className="faint" /> : null}
+          {a.notify === false ? <span className="muted-glyph" title="Muted" aria-label="Muted"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round"><path d="M6 16V11a6 6 0 019.5-4.9M18 11v5l1.5 2H8M10 20.5h4M4 4l16 16" /></svg></span> : null}
           {v === 'minimal' && waiting ? <span className="pill p-need">{waitLabel(a) || 'needs you'}</span>
             : v === 'minimal' && a.unread ? <span className="pill p-done">New</span>
             : null}

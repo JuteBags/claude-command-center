@@ -79,7 +79,7 @@ export function AgentView({ id, pane, desktop }: { id: string; pane: Pane; deskt
         {!desktop ? <button className="icon-btn" onClick={() => (history.length > 1 ? history.back() : go('inbox'))} aria-label="Back"><Icon name="back" size={22} /></button> : null}
         <Avatar agent={agent} size={desktop ? 40 : 36} waiting={!!mine.length} />
         <div className="ah-text">
-          <h1 className="ah-name">{agent.name}{agent.label ? <span className="row-label">{agent.label}</span> : null}</h1>
+          <h1 className="ah-name">{agent.name}{agent.label ? <span className="row-label">{agent.label}</span> : null}{agent.notify === false ? <span className="muted-glyph" title="Muted" aria-label="Muted"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round"><path d="M6 16V11a6 6 0 019.5-4.9M18 11v5l1.5 2H8M10 20.5h4M4 4l16 16" /></svg></span> : null}</h1>
           <p className={`ah-status st-${mine.length || agent.dialog ? 'needs-you' : agent.status}`}>
             <span className="st-dot" />{v === 'minimal' && (mine.length || agent.dialog) ? `Waiting on you · ${waitLabel(agent)}` : statusLine(agent, approvals)}
           </p>
@@ -721,7 +721,7 @@ function AgentMenu({ agent, onClose }: { agent: A; onClose: () => void }) {
       <div className="menu">
         {asleep ? <button className="menu-item" onClick={() => void run(() => api.open(agent.id), `${agent.name} is waking`)}><Icon name="power" />Wake</button> : null}
         <button className="menu-item" onClick={() => void run(() => api.prefs(agent.id, { pinned: !agent.pinned }))}><Icon name="pin" />{agent.pinned ? 'Unpin' : 'Pin'}</button>
-        <button className="menu-item" onClick={() => void run(() => api.prefs(agent.id, { notify: !agent.notify }))}><Icon name={agent.notify ? 'bellOff' : 'bell'} />{agent.notify ? 'Mute notifications' : 'Notify me'}</button>
+        <button className="menu-item" onClick={() => void run(() => api.mute(agent.id, agent.notify !== false), agent.notify !== false ? `${agent.name} muted` : `${agent.name} unmuted`)}><Icon name={agent.notify !== false ? 'bellOff' : 'bell'} />{agent.notify !== false ? 'Mute' : 'Unmute'}<span className="faint small push">{agent.notify !== false ? 'no notifications from it' : 'muted now'}</span></button>
         <button className="menu-item" onClick={() => { setVal(agent.name); setEdit('rename'); }}><Icon name="edit" />Rename</button>
         <button className="menu-item" onClick={() => { setVal(agent.label ?? ''); setEdit('label'); }}><Icon name="key" />Label</button>
         <button className="menu-item" onClick={() => { setVal(`${agent.name}-2`); setEdit('fork'); }}><Icon name="fork" />Fork</button>

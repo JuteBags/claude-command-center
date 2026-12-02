@@ -2,7 +2,7 @@
 import { useEffect, useState } from 'react';
 import { api } from '../api.ts';
 import { disablePush, enablePush, pushStatus, type PushStatus } from '../push.ts';
-import { useStore } from '../store.ts';
+import { toast, useStore } from '../store.ts';
 import type { AuditRow } from '../types.ts';
 import { ago, bytes, setVerbosity, shortPath, useVerbosity } from '../util.ts';
 import { Icon } from './Icon.tsx';
@@ -36,6 +36,87 @@ function InstallSection() {
         <img src="/icon-192.png" alt="" width={40} height={40} className="install-icon" />
         <div className="grow"><p>Add CCC to your home screen</p><p className="faint small">{ios ? 'Tap Share, then “Add to Home Screen”. Needed for notifications on iPhone.' : 'Opens full screen, like an app.'}</p></div>
         {prompt ? <button className="btn small primary" onClick={async () => { prompt.prompt(); await prompt.userChoice.catch(() => null); (window as any).__cccInstall = null; setPrompt(null); }}>Install</button> : null}
+      </div>
+    </section>
+  );
+}
+
+
+/** An on/off switch with its label; the whole row is the target. */
+function Switch({ on, onChange, label, hint, disabled }: { on: boolean; onChange: (v: boolean) => void; label: string; hint?: string; disabled?: boolean }) {
+  return (
+    <button className="switch-row" role="switch" aria-checked={on} disabled={disabled} onClick={() => onChange(!on)}>
+      <span className="grow"><span className="sw-label">{label}</span>{hint ? <span className="faint small">{hint}</span> : null}</span>
+      <span className={`switch ${on ? 'on' : ''}`} aria-hidden="true"><span /></span>
+    </button>
+  );
+}
+
+/** Which kinds of notification to get. Shared by every device you use. */
+function NotifyKinds() {
+  const [p, setP] = useState<{ needs: boolean; done: boolean; problems: boolean } | null>(null);
+  useEffect(() => { void api.notifyPrefs().then(setP).catch(() => setP({ needs: true, done: true, problems: true })); }, []);
+  if (!p) return null;
+  const set = async (k: 'needs' | 'done' | 'problems', v: boolean) => {
+    const prev = p; setP({ ...p, [k]: v });
+    try { setP(await api.setNotifyPrefs({ [k]: v })); } catch { setP(prev); }
+  };
+  return (
+    <div className="switches">
+      <Switch on={p.needs} onChange={(v) => void set('needs', v)} label="An agent needs you" hint="Permissions, questions, menus" />
+      <Switch on={p.done} onChange={(v) => void set('done', v)} label="An agent is done" hint="With a short summary of what it did" />
+      <Switch on={p.problems} onChange={(v) => void set('problems', v)} label="Something went wrong" hint="Errors, blocked actions, crashes" />
+      <p className="faint small pad">Mute a single agent from its ⋯ menu.</p>
+    </div>
+  );
+}
+
+/** Settings → Updates: what's new, and one button to update the machine. */
+function UpdateSection() {
+  type U = Awaited<ReturnType<typeof api.checkUpdate>>;
+  const [u, setU] = useState<U | null>(null);
+  const [busy, setBusy] = useState<'check' | 'update' | null>(null);
+  const [log, setLog] = useState<string | null>(null);
+  const check = async () => {
+    setBusy('check');
+    try { setU(await api.checkUpdate()); } catch { setU({ canUpdate: false, reason: 'Could not check right now.', current: null, latest: null, changes: [], running: false }); }
+    finally { setBusy(null); }
+  };
+  useEffect(() => { void check(); }, []);
+  const update = async () => {
+    setBusy('update');
+    try { await api.startUpdate(); toast('Updating. CCC restarts and reconnects by itself.'); setU((x) => (x ? { ...x, running: true } : x)); }
+    catch { /* toasted */ } finally { setBusy(null); }
+  };
+  const sha = (s: string | null) => (s ? s.slice(0, 7) : '—');
+  const newer = u?.changes ?? [];
+  return (
+    <section aria-labelledby="h-update">
+      <h2 id="h-update" className="sec-h">Updates</h2>
+      <div className="card">
+        <div className="update-head">
+          <span className="grow">
+            <span className="sw-label">{u?.running ? 'Updating…' : newer.length ? `${newer.length} update${newer.length > 1 ? 's' : ''} available` : u ? 'CCC is up to date' : 'Checking…'}</span>
+            <span className="faint small num">Version {sha(u?.current ?? null)}{u?.latest && u.latest !== u.current ? ` → ${sha(u.latest)}` : ''}</span>
+          </span>
+          {u?.canUpdate && newer.length && !u.running
+            ? <button className="btn small primary" disabled={!!busy} onClick={() => void update()}>{busy === 'update' ? <span className="spin" /> : null}Update</button>
+            : <button className="btn small" disabled={!!busy} onClick={() => void check()}>{busy === 'check' ? <span className="spin" /> : null}Check</button>}
+        </div>
+        {u && !u.canUpdate && u.reason ? <p className="faint small">{u.reason}</p> : null}
+        {newer.length ? (
+          <div className="whatsnew">
+            <p className="faint small">What’s new</p>
+            <ul>{newer.slice(0, 8).map((c) => <li key={c.sha}><span>{c.subject}</span><span className="faint small num">{ago(Date.parse(c.date))}</span></li>)}</ul>
+            {newer.length > 8 ? <p className="faint small">and {newer.length - 8} more</p> : null}
+          </div>
+        ) : null}
+        {u?.running || log !== null ? (
+          <div>
+            <button className="link-btn" onClick={() => void api.updateLog().then((r) => setLog(r.log)).catch(() => setLog('No log yet.'))}>Show the update log</button>
+            {log !== null ? <pre className="out update-log"><code>{log || 'Empty.'}</code></pre> : null}
+          </div>
+        ) : null}
       </div>
     </section>
   );
@@ -106,7 +187,7 @@ export function Box() {
               : push === 'off' && typeof Notification !== 'undefined' && Notification.permission === 'granted' ? 'On while the app is open'
               : push === 'unsupported' ? 'Not available here' : 'Off for this device'}</p>
             <p className="faint small">
-              {push === 'unsupported' ? 'Needs https (or localhost); on iPhone, add to Home Screen first.' : 'Only when an agent needs you, finishes a long turn, or crashes. Never for the one you are looking at.'}
+              {push === 'unsupported' ? 'Needs https (or localhost); on iPhone, add to Home Screen first.' : 'Never for the agent you are looking at.'}
             </p>
           </div>
           {push === 'on' ? (
@@ -116,7 +197,10 @@ export function Box() {
             </div>
           ) : push === 'off' ? <button className="btn small primary" onClick={() => void enablePush().then(() => pushStatus().then(setPush))}>Turn on</button> : null}
         </div>
+        <div className="card switches-card"><NotifyKinds /></div>
       </section>
+
+      <UpdateSection />
 
       <InstallSection />
 

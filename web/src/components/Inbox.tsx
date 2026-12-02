@@ -83,7 +83,7 @@ function CountRow({ a, badge, tone }: { a: AgentView; badge: string; tone: 'need
   return (
     <button className="row-main count-row" onClick={() => go(`agent/${a.id}`)}>
       <Avatar agent={a} size={40} waiting={tone === 'need'} />
-      <span className="row-name">{a.name}</span>
+      <span className="row-name">{a.name}{a.notify === false ? <span className="muted-glyph" title="Muted" aria-label="Muted"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round"><path d="M6 16V11a6 6 0 019.5-4.9M18 11v5l1.5 2H8M10 20.5h4M4 4l16 16" /></svg></span> : null}</span>
       <span className={`pill p-${tone}`}>{badge}</span>
       <Icon name="next" size={16} className="faint" />
     </button>
