@@ -11,6 +11,7 @@ import type { Store } from './db.ts';
 import type { Pusher } from './push.ts';
 import { AgentManager, HttpError } from './agents.ts';
 import { hostInfo, type HostInfo } from './host.ts';
+import * as files from './files.ts';
 import { claudeConfigDir } from './config.ts';
 
 export interface RuleSet { allow: string[]; ask: string[]; deny: string[] }
@@ -118,7 +119,25 @@ export function startServer(cfg: Config, secrets: Secrets, store: Store, mgr: Ag
       const b = await readBody(req);
       return json(res, 201, mgr.create(b));
     }
-    let r = /^\/api\/agents\/([^/]+)\/chat$/.exec(p);
+    let r = /^\/api\/agents\/([^/]+)\/(files|file)$/.exec(p);
+    if (r) {
+      const agent = mgr.views().find((v) => v.id === decodeURIComponent(r![1]) || v.name === decodeURIComponent(r![1]));
+      if (!agent) throw new HttpError(404, 'no such agent');
+      if (m === 'GET' && r[2] === 'files') return json(res, 200, files.list(agent.cwd, url.searchParams.get('path'), url.searchParams.get('all') === '1'));
+      if (m === 'GET' && r[2] === 'file') return files.read(agent.cwd, url.searchParams.get('path'), res);
+      if (m === 'POST' && r[2] === 'file') {
+        const b = await readBody(req, 3_000_000);
+        try {
+          const out = files.write(agent.cwd, String(b.path ?? ''), b.content, typeof b.hash === 'string' ? b.hash : undefined);
+          store.audit('owner', 'file:write', agent.id, { path: out.path, bytes: Buffer.byteLength(b.content) });
+          return json(res, 200, { hash: out.hash });
+        } catch (e: any) {
+          if (e instanceof HttpError && e.status === 409) return json(res, 409, { error: e.message, hash: (e as HttpError & { hash?: string | null }).hash ?? null });
+          throw e;
+        }
+      }
+    }
+    r = /^\/api\/agents\/([^/]+)\/chat$/.exec(p);
     if (m === 'GET' && r) return json(res, 200, mgr.chat(decodeURIComponent(r[1])));
     r = /^\/api\/agents\/([^/]+)\/screen$/.exec(p);
     if (m === 'GET' && r) return json(res, 200, mgr.screenText(decodeURIComponent(r[1])));
@@ -131,7 +150,7 @@ export function startServer(cfg: Config, secrets: Secrets, store: Store, mgr: Ag
         case 'close': return json(res, 200, mgr.close(id, b.how === 'kill' ? 'kill' : 'graceful'));
         case 'send': mgr.send(id, String(b.text ?? '')); return json(res, 200, { ok: true });
         case 'key': mgr.key(id, String(b.key ?? '')); return json(res, 200, { ok: true });
-        case 'choose': await mgr.choose(id, String(b.dialogKey ?? ''), Number(b.index ?? -1), b.action ?? 'select'); return json(res, 200, { ok: true });
+        case 'choose': await mgr.choose(id, String(b.dialogKey ?? ''), Number(b.index ?? -1), b.action ?? 'select', 'owner', typeof b.label === 'string' ? b.label : undefined); return json(res, 200, { ok: true });
         case 'rename': mgr.rename(id, String(b.name ?? '')); return json(res, 200, { ok: true });
         case 'archive': mgr.archive(id); return json(res, 200, { ok: true });
         case 'seen': mgr.markSeen(id); return json(res, 200, { ok: true });

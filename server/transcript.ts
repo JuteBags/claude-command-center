@@ -9,7 +9,13 @@ export type ChatItem =
   | { kind: 'assistant'; id: string; ts: string; text: string }
   | { kind: 'command'; id: string; ts: string; text: string }
   | { kind: 'tool'; id: string; ts: string; name: string; summary: string; input: unknown; result?: string; error?: boolean; agentType?: string }
-  | { kind: 'system'; id: string; ts: string; text: string };
+  | { kind: 'system'; id: string; ts: string; text: string }
+  /** End of one turn (Claude's own turn_duration record). */
+  | { kind: 'turn'; id: string; ts: string; ms: number }
+  /** Something the owner should see inline: a blocked or denied tool call. */
+  | { kind: 'notice'; id: string; ts: string; level: 'block' | 'ask' | 'info'; text: string };
+
+const BLOCK_RE = /(permission.{0,40}denied|denied by|blocked by|was blocked|not allowed|has been denied|user doesn't want to proceed|rejected)/i;
 
 export interface Usage { contextTokens: number; outputTokens: number; model?: string }
 
@@ -146,6 +152,10 @@ export class TranscriptReader {
             t.result = clip(toolResultText(c.content), 4000);
             t.error = !!c.is_error;
             if (!added.includes(t)) updated.push(t);
+            if (t.error && BLOCK_RE.test(t.result)) {
+              const why = t.result.split(/\r?\n/).find((x) => x.trim())?.trim() ?? 'blocked';
+              this.push({ kind: 'notice', id: `${t.id}:block`, ts, level: 'block', text: `Blocked: ${t.name} ${t.summary}`.slice(0, 200) + ` · ${why}`.slice(0, 300) }, added);
+            }
           }
         } else if (c.type === 'text' && c.text?.trim()) {
           const cl = cleanUserText(c.text);
@@ -154,6 +164,8 @@ export class TranscriptReader {
           this.push({ kind: 'user', id: `${uuid}:${n}`, ts, text: '[image]' }, added);
         }
       });
+    } else if (rec.type === 'system' && rec.subtype === 'turn_duration') {
+      this.push({ kind: 'turn', id: uuid, ts, ms: Number(rec.durationMs) || 0 }, added);
     } else if (rec.type === 'system' && rec.subtype === 'compact_boundary') {
       this.push({ kind: 'system', id: uuid, ts, text: 'Conversation compacted' }, added);
     }

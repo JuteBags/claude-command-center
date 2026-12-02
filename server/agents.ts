@@ -14,6 +14,17 @@ import { TranscriptReader, summarizeTool, type ChatItem, type Usage } from './tr
 import type { Pusher, PushPayload } from './push.ts';
 import { riskTags, isDangerous, type RiskTag } from './risk.ts';
 
+/** The menu the UI should show: not one we are already answering, nor the trust prompt we auto-answer. */
+function shownDialog(l: Live): Dialog | null {
+  const d = l.dialog;
+  if (!d || l.answering === d.key || (l.autoTrust && isTrustPrompt(d))) return null;
+  return d;
+}
+
+function isTrustPrompt(d: Dialog): boolean {
+  return /trust this folder/i.test(d.body.join(' ') + ' ' + d.title + ' ' + d.options.map((o) => o.label).join(' '));
+}
+
 function backgroundFrom(footer: string[]): string | null {
   const parts: string[] = [];
   for (const l of footer) for (const m of l.matchAll(/(\d+)\s+(shells?|monitors?|loops?|background tasks?|agents? running)/gi)) parts.push(`${m[1]} ${m[2]}`);
@@ -106,6 +117,8 @@ interface Live {
   /** First time the current on-screen menu was seen (to let a PermissionRequest hook claim it first). */
   dialogKey: string | null;
   dialogAt: number;
+  /** Key of the menu we are sending keys to; a second answer to it is refused. */
+  answering: string | null;
 }
 
 const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$/;
@@ -113,7 +126,7 @@ const KEYS: Record<string, string> = {
   esc: '\x1b', enter: '\r', tab: '\t', 'shift-tab': '\x1b[Z', up: '\x1b[A', down: '\x1b[B', left: '\x1b[D', right: '\x1b[C',
   space: ' ', backspace: '\x7f', 'ctrl-c': '\x03', 'ctrl-d': '\x04', 'ctrl-o': '\x0f', 'ctrl-r': '\x12', 'ctrl-b': '\x02', 'ctrl-t': '\x14',
 };
-const HOOK_EVENTS = ['UserPromptSubmit', 'PreToolUse', 'PostToolUse', 'PostToolUseFailure', 'PermissionRequest', 'Notification', 'Stop', 'StopFailure', 'SubagentStart', 'SubagentStop', 'SessionEnd'];
+const HOOK_EVENTS = ['PermissionDenied', 'UserPromptSubmit', 'PreToolUse', 'PostToolUse', 'PostToolUseFailure', 'PermissionRequest', 'Notification', 'Stop', 'StopFailure', 'SubagentStart', 'SubagentStop', 'SessionEnd'];
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 export class HttpError extends Error {
@@ -157,7 +170,7 @@ export class AgentManager extends EventEmitter {
       id: row.id, name: row.name, cwd: row.cwd, sessionId: row.session_id, mode: row.mode, model: row.model,
       createdAt: row.created_at, lastActive: row.last_active, lastText: row.last_text,
       status: this.status(row.id), running: !!l, activity: l?.activity ?? null,
-      dialog: l && !this.hasApproval(row.id) ? l.dialog : null, footer: l?.footer ?? [],
+      dialog: l && !this.hasApproval(row.id) ? shownDialog(l) : null, footer: l?.footer ?? [],
       usage: reader?.usage ?? { contextTokens: 0, outputTokens: 0 },
       subagents: l ? [...l.subagents.values()] : [], needsSince: l?.needsSince ?? null, queued: l?.queue.length ?? 0,
       background: l ? backgroundFrom(l.footer) : null, pinned: !!row.pinned, notify: !!row.notify, label: row.label, seenAt: row.seen_at,
@@ -174,7 +187,7 @@ export class AgentManager extends EventEmitter {
   status(id: string): Status {
     const l = this.live.get(id);
     if (!l) return 'closed';
-    if (this.hasApproval(id) || l.dialog) return 'needs-you';
+    if (this.hasApproval(id) || shownDialog(l)) return 'needs-you';
     if (l.closing) return 'closing';
     if (!l.everReady) return 'starting';
     if (l.hookBusy || l.screenBusy) return 'working';
@@ -283,6 +296,7 @@ export class AgentManager extends EventEmitter {
     else if (resume) args.push('--resume', row.session_id);
     else args.push('--session-id', row.session_id);
     args.push('--name', row.name, '--permission-mode', row.mode, '--settings', this.hookSettings(row));
+    if (this.cfg.appendSystemPrompt) args.push('--append-system-prompt', this.cfg.appendSystemPrompt);
     if (row.model) args.push('--model', row.model);
     const { cols, rows } = this.cfg.terminal;
     const handle = this.backend.spawn({ id: row.id, cwd: row.cwd, file: this.cfg.claudeBin, args, env: this.childEnv(row), cols, rows });
@@ -297,7 +311,7 @@ export class AgentManager extends EventEmitter {
     const l: Live = {
       handle, screen: new Screen(cols, rows), reader, everReady: false, ready: false, hookBusy: false, screenBusy: false,
       idleChecks: 0, dialog: null, footer: [], activity: null, queue: [], closing: false, killed: false, autoTrust,
-      subagents: new Map(), analyzeTimer: null, closeTimer: null, needsSince: null, turnStart: null, dialogKey: null, dialogAt: 0,
+      subagents: new Map(), analyzeTimer: null, closeTimer: null, needsSince: null, turnStart: null, dialogKey: null, dialogAt: 0, answering: null,
     };
     this.live.set(row.id, l);
     reader.start();
@@ -459,13 +473,25 @@ export class AgentManager extends EventEmitter {
   }
 
   /** Pick an option in the menu Claude is showing (mirrors arrow keys + Enter / Space). */
-  async choose(idOrName: string, dialogKey: string, index: number, action: 'select' | 'toggle' | 'submit' | 'cancel' = 'select', actor = 'owner') {
+  async choose(idOrName: string, dialogKey: string, index: number, action: 'select' | 'toggle' | 'submit' | 'cancel' = 'select', actor = 'owner', label?: string) {
     const row = this.row(idOrName);
     const l = this.live.get(row.id);
-    if (!l?.dialog) throw new HttpError(409, 'no question is open');
-    if (l.dialog.key !== dialogKey) throw new HttpError(409, 'the question changed, look again');
-    const d = l.dialog;
+    // Use what is on screen right now (l.dialog may be held back from the UI for a moment).
+    const d = l ? l.screen.dialog() : null;
+    if (!l || !d) throw new HttpError(409, 'no question is open');
+    if (d.key !== dialogKey) throw new HttpError(409, 'the question changed, look again');
+    // One answer per menu: a second tap (or the owner racing the auto-trust) must not send more keys.
+    if (l.answering === dialogKey) throw new HttpError(409, 'already answered');
+    if (label !== undefined && action !== 'cancel' && action !== 'submit' && d.options[index]?.label !== label) {
+      throw new HttpError(409, 'the options changed, look again');
+    }
+    l.answering = dialogKey;
+    try { await this.answer(l, d, dialogKey, index, action); }
+    finally { setTimeout(() => { if (l.answering === dialogKey) l.answering = null; }, action === 'toggle' ? 0 : 1500); }
     this.store.audit(actor, 'choose', row.id, { title: d.title, option: d.options[index]?.label, action });
+  }
+
+  private async answer(l: Live, d: Dialog, dialogKey: string, index: number, action: 'select' | 'toggle' | 'submit' | 'cancel') {
     // A menu that has only just been drawn may not be taking keys yet: give it a moment.
     const age = Date.now() - l.dialogAt;
     if (age < 700) await wait(700 - age);
@@ -518,6 +544,14 @@ export class AgentManager extends EventEmitter {
     }
     this.emit('chat', id, added, updated);
     if (last) this.emitAgent(id);
+    const row = this.store.agent(id);
+    // Blocks show inline, as a toast, and as a push when nobody is looking. Skip history replays on wake.
+    for (const n of added) {
+      if (n.kind !== 'notice' || n.level !== 'block' || !row) continue;
+      if (Date.now() - (Date.parse(n.ts) || 0) > 60_000) continue;
+      this.emit('toast', { level: 'warn', text: `${row.name}: ${n.text}`.slice(0, 160) });
+      void this.notify(id, { title: `${row.name}: blocked`, body: n.text.slice(0, 180), tag: `agent-${id}`, url: `/#/agent/${id}` });
+    }
   }
 
   // ---------- screen analysis ----------
@@ -550,7 +584,7 @@ export class AgentManager extends EventEmitter {
     // Interrupts (Esc) don't fire Stop: if the screen is calm for a while, the turn is over.
     if (l.hookBusy && l.ready && !l.screenBusy) { if (++l.idleChecks >= 8) { l.hookBusy = false; l.idleChecks = 0; } } else l.idleChecks = 0;
 
-    if (dialog && l.autoTrust && /trust this folder/i.test(dialog.body.join(' ') + dialog.options.map((o) => o.label).join(' '))) {
+    if (dialog && l.autoTrust && isTrustPrompt(dialog)) {
       const yes = dialog.options.findIndex((o) => /^yes,? i trust/i.test(o.label));
       if (yes >= 0) { l.autoTrust = false; void this.choose(id, dialog.key, yes, 'select', 'system').catch((e) => console.warn('[ccc] auto-trust failed:', e.message)); }
     }
@@ -620,6 +654,12 @@ export class AgentManager extends EventEmitter {
         break;
       case 'PermissionRequest':
         return this.permission(row, p, signal);
+      case 'PermissionDenied': {
+        const text = `Denied: ${p.tool_name ?? 'tool'} ${summarizeTool(p.tool_name, p.tool_input)}`.slice(0, 200);
+        this.emit('toast', { level: 'warn', text: `${row.name}: ${text}` });
+        void this.notify(id, { title: `${row.name}: denied`, body: String(p.reason ?? text).slice(0, 180), tag: `agent-${id}`, url: `/#/agent/${id}` });
+        break;
+      }
     }
     this.scheduleAnalyze(id);
     this.emitAgent(id);
