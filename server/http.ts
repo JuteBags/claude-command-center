@@ -178,7 +178,9 @@ export function startServer(cfg: Config, secrets: Secrets, store: Store, mgr: Ag
       return json(res, 200, { ok: true });
     }
     if (m === 'POST' && p === '/api/push/test') {
-      await pusher.send({ title: 'Command Center', body: 'Notifications work.', tag: 'test', url: '/' });
+      const test = { title: 'Command Center', body: 'Notifications work.', tag: 'test', url: '/' };
+      broadcast({ type: 'notify', payload: test });
+      await pusher.send(test);
       return json(res, 200, { ok: true, count: pusher.count() });
     }
     throw new HttpError(404, 'not found');
@@ -278,6 +280,7 @@ export function startServer(cfg: Config, secrets: Secrets, store: Store, mgr: Ag
   mgr.on('approvals', () => broadcast({ type: 'approvals', approvals: mgr.approvalViews() }));
   mgr.on('chat', (id, added, updated) => broadcast({ type: 'chat', id, added, updated }));
   mgr.on('toast', (t) => broadcast({ type: 'toast', ...t }));
+  mgr.on('notify', (p) => broadcast({ type: 'notify', payload: p }));
   mgr.on('term', (id: string, data: string) => {
     for (const c of clients) if (c.term === id) send(c, { type: 'term', id, data });
   });

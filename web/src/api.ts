@@ -1,0 +1,185 @@
+// Talking to the daemon: REST for actions, one WebSocket for everything live.
+import { getState, setState, toast, upsertAgent, mergeChat } from './store.ts';
+import type { AgentView, AuditRow, ChatItem, PermissionMode } from './types.ts';
+import { demoApi, demoFileUrl, startDemo } from './demo.ts';
+
+export interface FileEntry { name: string; dir: boolean; size: number; mtime: number }
+export interface FileList { root: string; path: string; parent: string | null; entries: FileEntry[] }
+
+export class ApiError extends Error { status: number; constructor(s: number, m: string) { super(m); this.status = s; } }
+
+async function realCall<T = any>(method: 'GET' | 'POST', path: string, body?: unknown): Promise<T> {
+  const r = await fetch(path, {
+    method, credentials: 'same-origin',
+    headers: method === 'POST' ? { 'content-type': 'application/json', 'x-ccc': '1' } : undefined,
+    body: method === 'POST' ? JSON.stringify(body ?? {}) : undefined,
+  });
+  if (r.status === 401) { setState({ conn: 'login' }); throw new ApiError(401, 'login required'); }
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw new ApiError(r.status, data?.error ?? `HTTP ${r.status}`);
+  return data as T;
+}
+
+const call = <T = any>(method: 'GET' | 'POST', path: string, body?: unknown): Promise<T> =>
+  getState().demo ? demoApi(method, path, body) as Promise<T> : realCall<T>(method, path, body);
+
+const enc = encodeURIComponent;
+/** Run an action; on failure show the server's reason as a toast and rethrow. */
+async function act<T>(p: Promise<T>): Promise<T> {
+  try { return await p; } catch (e: any) { if (e?.status !== 401) toast(e?.message ?? 'Failed', 'error'); throw e; }
+}
+
+export const api = {
+  create: (b: { name: string; cwd?: string; mode?: PermissionMode; model?: string | null; prompt?: string; mkdir?: boolean }) =>
+    act(call<AgentView>('POST', '/api/agents', b)),
+  send: (id: string, text: string) => act(call('POST', `/api/agents/${enc(id)}/send`, { text })),
+  key: (id: string, key: string) => act(call('POST', `/api/agents/${enc(id)}/key`, { key })),
+  open: (id: string, mode?: PermissionMode) => act(call<AgentView>('POST', `/api/agents/${enc(id)}/open`, { mode })),
+  close: (id: string, how: 'graceful' | 'kill' = 'graceful') => act(call('POST', `/api/agents/${enc(id)}/close`, { how })),
+  /** `label` is what the user saw at `index`; the server refuses (409) if the menu changed underneath. */
+  choose: (id: string, dialogKey: string, index: number, action: 'select' | 'toggle' | 'submit' | 'cancel' = 'select', label?: string) =>
+    act(call('POST', `/api/agents/${enc(id)}/choose`, { dialogKey, index, action, label })),
+  rename: (id: string, name: string) => act(call('POST', `/api/agents/${enc(id)}/rename`, { name })),
+  archive: (id: string) => act(call('POST', `/api/agents/${enc(id)}/archive`, {})),
+  seen: (id: string) => call('POST', `/api/agents/${enc(id)}/seen`, {}).catch(() => {}),
+  prefs: (id: string, p: { pinned?: boolean; notify?: boolean; label?: string | null }) => act(call('POST', `/api/agents/${enc(id)}/prefs`, p)),
+  fork: (id: string, name: string) => act(call<AgentView>('POST', `/api/agents/${enc(id)}/fork`, { name })),
+  chat: (id: string) => call<ChatItem[]>('GET', `/api/agents/${enc(id)}/chat`),
+  fs: (path?: string) => call<{ path: string; parent: string | null; dirs: string[] }>('GET', `/api/fs${path ? `?path=${enc(path)}` : ''}`),
+  // ---- files (agent's folder). Endpoints agreed with main-ccc; simulated in demo mode. ----
+  files: (id: string, path?: string) =>
+    call<FileList>('GET', `/api/agents/${enc(id)}/files${path ? `?path=${enc(path)}` : ''}`),
+  /** URL for <img src> and downloads. Same-origin, so the owner cookie goes with it. */
+  fileUrl: (id: string, path: string) =>
+    getState().demo ? demoFileUrl(path) : `/api/agents/${enc(id)}/file?path=${enc(path)}`,
+  async readText(id: string, path: string): Promise<{ text: string; hash: string; type: string; size: number }> {
+    if (getState().demo) return demoApi('GET', `/api/agents/${enc(id)}/file?path=${enc(path)}`, undefined) as any;
+    const r = await fetch(`/api/agents/${enc(id)}/file?path=${enc(path)}`, { credentials: 'same-origin' });
+    if (r.status === 401) { setState({ conn: 'login' }); throw new ApiError(401, 'login required'); }
+    if (!r.ok) throw new ApiError(r.status, (await r.json().catch(() => ({})))?.error ?? `HTTP ${r.status}`);
+    const type = r.headers.get('content-type') ?? 'application/octet-stream';
+    const text = await r.text();
+    return { text, hash: r.headers.get('x-ccc-hash') ?? '', type, size: Number(r.headers.get('content-length') ?? text.length) };
+  },
+  /** Save a text file. 409 when it changed on disk since `hash` was read. */
+  writeFile: (id: string, path: string, content: string, hash: string) =>
+    call<{ hash: string }>('POST', `/api/agents/${enc(id)}/file`, { path, content, hash }),
+  rules: (agent?: string) => call<Record<string, { allow: string[]; ask: string[]; deny: string[] } | null>>('GET', `/api/rules${agent ? `?agent=${enc(agent)}` : ''}`),
+  audit: () => call<AuditRow[]>('GET', '/api/audit'),
+  pushSubscribe: (subscription: PushSubscriptionJSON) => act(call('POST', '/api/push/subscribe', { subscription })),
+  pushTest: () => act(call('POST', '/api/push/test', {})),
+
+  /** Answer an approval. Hidden at once; brought back if the server refuses. */
+  async decide(id: string, decision: 'allow' | 'always' | 'deny', message?: string, interrupt?: boolean) {
+    setState((s) => ({ answered: { ...s.answered, [id]: true } }));
+    navigator.vibrate?.(12);
+    try {
+      await act(call('POST', `/api/approvals/${enc(id)}`, { decision, message, interrupt }));
+    } catch {
+      setState((s) => { const a = { ...s.answered }; delete a[id]; return { answered: a }; });
+    }
+  },
+};
+
+// ---------- live connection ----------
+
+let ws: WebSocket | null = null;
+let retry = 0;
+let termHandler: ((m: any) => void) | null = null;
+let focusId: string | null = null;
+
+export function onTerm(h: ((m: any) => void) | null) { termHandler = h; }
+export function wsSend(msg: unknown) { if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify(msg)); }
+export function setFocus(agentId: string | null) { focusId = agentId; wsSend({ type: 'focus', agentId }); }
+
+export async function loadState() {
+  const s = await realCall<any>('GET', '/api/state');
+  setState({
+    agents: s.agents, approvals: s.approvals, host: s.host, config: s.config,
+    bypassSkips: s.bypassSkips ?? [], vapidPublicKey: s.vapidPublicKey ?? null, pushSubscriptions: s.pushSubscriptions ?? 0,
+  });
+}
+
+export async function loadChat(id: string) {
+  try {
+    const items = await call<ChatItem[]>('GET', `/api/agents/${enc(id)}/chat`);
+    setState((s) => ({ chats: { ...s.chats, [id]: items } }));
+  } catch { /* shown as an empty chat with an error line */ setState((s) => ({ chats: { ...s.chats, [id]: s.chats[id] ?? [] } })); }
+}
+
+export function connect() {
+  if (new URLSearchParams(location.search).has('demo')) { setState({ demo: true }); startDemo(); return; }
+  void open();
+}
+
+let timer: ReturnType<typeof setTimeout> | null = null;
+let opening = false;
+function later() { if (timer) clearTimeout(timer); timer = setTimeout(() => { timer = null; void open(); }, backoff()); }
+
+async function open() {
+  if (opening || ws) return;
+  opening = true;
+  try { await loadState(); } catch (e: any) {
+    if (e?.status === 401) return; // login screen
+    setState({ conn: 'offline' });
+    opening = false;
+    return later();
+  }
+  const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+  ws = new WebSocket(`${proto}://${location.host}/ws`);
+  opening = false;
+  ws.onopen = () => {
+    retry = 0;
+    setState({ conn: 'live' });
+    if (focusId) wsSend({ type: 'focus', agentId: focusId });
+    // Anything we missed while away: refresh the chats we hold.
+    for (const id of Object.keys(getState().chats)) void loadChat(id);
+    termHandler?.({ type: 'reconnected' });
+  };
+  ws.onmessage = (ev) => {
+    let m: any; try { m = JSON.parse(ev.data); } catch { return; }
+    switch (m.type) {
+      case 'agent': upsertAgent(m.agent); break;
+      case 'agents': setState({ agents: m.agents }); break;
+      case 'approvals': setState((s) => {
+        const ids = new Set((m.approvals as { id: string }[]).map((a) => a.id));
+        const answered = Object.fromEntries(Object.keys(s.answered).filter((k) => ids.has(k)).map((k) => [k, true as const]));
+        return { approvals: m.approvals, answered };
+      }); break;
+      case 'chat': mergeChat(m.id, m.added ?? [], m.updated ?? []); break;
+      case 'host': setState({ host: m.host }); break;
+      case 'toast': toast(m.text, m.level === 'warn' ? 'warn' : m.level === 'error' ? 'error' : 'info'); break;
+      case 'term': case 'term.snap': termHandler?.(m); break;
+      case 'notify': void localNotify(m.payload); break;
+    }
+  };
+  ws.onclose = () => {
+    ws = null;
+    if (getState().conn !== 'login') setState({ conn: 'offline' });
+    later();
+  };
+}
+/** Show a server notification from the open page (fallback for browsers with no push service).
+ *  Only when the app is not in front: in front, the UI itself shows it. The service worker handles clicks. */
+async function localNotify(p: any) {
+  if (getState().demo || typeof Notification === 'undefined' || Notification.permission !== 'granted') return;
+  if (document.visibilityState === 'visible' && document.hasFocus()) return;
+  const actions: { action: string; title: string }[] = [];
+  if (p.approvalId) actions.push({ action: 'allow', title: 'Allow' }, { action: 'deny', title: 'Deny' });
+  else if (p.choices) for (const c of p.choices.slice(0, 2)) actions.push({ action: 'choice:' + c.index, title: String(c.label).slice(0, 30) });
+  const opts: any = { body: p.body ?? '', tag: p.tag, renotify: !!p.urgent, requireInteraction: !!p.urgent, icon: '/icon-192.png', data: p, actions };
+  try {
+    const reg = await navigator.serviceWorker?.getRegistration('/');
+    if (reg) await reg.showNotification(p.title ?? 'Command Center', opts);
+    else new Notification(p.title ?? 'Command Center', { body: opts.body, tag: opts.tag });
+  } catch { /* notifications blocked */ }
+}
+
+const backoff = () => Math.min(15000, 500 * 2 ** retry++);
+
+document.addEventListener('visibilitychange', () => {
+  if (getState().demo) return;
+  // Phones freeze background tabs: when we come back, reconnect at once instead of waiting out the backoff.
+  if (document.visibilityState === 'visible' && !ws && getState().conn !== 'login') { retry = 0; if (timer) clearTimeout(timer); timer = null; void open(); }
+  wsSend({ type: 'focus', agentId: document.visibilityState === 'visible' ? focusId : null });
+});

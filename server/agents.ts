@@ -379,6 +379,9 @@ export class AgentManager extends EventEmitter {
   private async notify(agentId: string, p: PushPayload) {
     const row = this.store.agent(agentId);
     if (!row || !row.notify || this.isWatched(agentId)) return;
+    // Also to open pages: browsers without a push service (e.g. Chromium forks such as Comet) can still
+    // show it as a system notification while the app is open in a background tab.
+    this.emit('notify', p);
     await this.push.send(p);
   }
 
