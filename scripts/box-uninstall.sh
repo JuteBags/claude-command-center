@@ -3,7 +3,7 @@
 #
 #   scripts/box-uninstall.sh            stop CCC, turn Funnel off, remove the service, ccc command, Node,
 #                                       and linger (if install turned it on). Keeps your data and packages.
-#   --packages     also apt-remove the packages install added (sox, pulseaudio…, tailscale)
+#   --packages     also apt-remove the packages install added (sox, pulseaudio…, gh; tailscale needs --tailscale too)
 #   --tailscale    also log this machine out of Tailscale (and with --packages, remove it)
 #   --purge        also delete $CCC_HOME: secrets, sign-in codes, passkeys, agent list, audit log
 #   --dry-run      print what would be done
@@ -55,8 +55,13 @@ fi
 
 say "Files"
 for f in $(items file); do
-  # /etc and /usr entries are Tailscale's apt repo files: removed only with the Tailscale package.
-  case "$f" in /etc/*|/usr/*) if [ "$PKGS" = 1 ] && [ "$TS" = 1 ]; then run sudo rm -f "$f"; fi ;; *) if [ -e "$f" ]; then run rm -f "$f"; fi ;; esac
+  # /etc and /usr entries are apt repo files (Tailscale's, GitHub CLI's): removed only with --packages,
+  # and Tailscale's only with --tailscale too.
+  case "$f" in
+    *tailscale*) if [ "$PKGS" = 1 ] && [ "$TS" = 1 ]; then run sudo rm -f "$f"; fi ;;
+    /etc/*|/usr/*) if [ "$PKGS" = 1 ]; then run sudo rm -f "$f"; fi ;;
+    *) if [ -e "$f" ]; then run rm -f "$f"; fi ;;
+  esac
 done
 for d in $(items node) $(items dir); do if [ -d "$d" ]; then run rm -rf "$d"; note "removed $d"; fi; done
 

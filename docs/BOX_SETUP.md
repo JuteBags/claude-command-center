@@ -36,6 +36,21 @@ scan the QR. Then run the install again: it goes straight to Funnel.
 Re-run the script any time (after `git pull`, or to repair things). `ccc doctor` shows what is missing
 and how to fix it. `scripts/box-uninstall.sh` undoes what install recorded (see `--help`).
 
+## GitHub (gh)
+
+Install puts in the GitHub CLI from GitHub's own signed apt repo (skip with `--no-gh`). Logging in is
+always yours, and install prints how at the end if `gh auth status` says you're not logged in:
+
+- **Full login:** `gh auth login --hostname github.com --git-protocol https --web && gh auth setup-git`.
+  It shows a code to enter at https://github.com/login/device.
+- **Scoped (safer):** create a fine-grained token for just the repos the agents need at
+  https://github.com/settings/personal-access-tokens. Then run `gh auth login --with-token`, paste the token,
+  then `gh auth setup-git`.
+- Set your git identity if it isn't set: `git config --global user.name "…"` and `user.email …`.
+
+Whatever you log in with can be used by **every agent on the box** (Bypass ones included) and by anyone who
+can use CCC. Prefer the fine-grained token. `ccc doctor` shows whether gh is installed and logged in.
+
 ## Moving to a new box (boxes last about a month)
 
 1. On the old box, run `scripts/box-uninstall.sh --tailscale`. Or delete the old `ccc-box` at
@@ -66,6 +81,7 @@ Each line maps something learned on the first box to where it now lives.
 | # | Item | Where |
 |---|---|---|
 | A1 | apt `--no-install-recommends`: tmux sox pulseaudio pulseaudio-utils libsox-fmt-pulse (+curl, git, ca-certificates). No espeak-ng. | install step 1; doctor "voice: …", "tmux" |
+| A11 | GitHub CLI from cli.github.com's signed repo (only that list refreshed), default on, `--no-gh` to skip; login never automated, printed at the end with the risk note | install step 1; doctor "gh installed / logged in"; uninstall `--packages` |
 | A2 | Tailscale from its signed apt repo (keyring in /usr/share/keyrings, list from pkgs.tailscale.com) | install step 6 |
 | A3 | `tailscale up --hostname=ccc-box --accept-dns=false --accept-routes=false --ssh=false`; login URL for the human; never `--force-reauth` | install step 6 |
 | A4 | Funnel off → `tailscale funnel` prints an enable link: show it, wait, retry | install step 8 |

@@ -16,18 +16,20 @@
 #   --no-public      skip Tailscale + Funnel (private use over an SSH tunnel only)
 #   --linger=yes|no  answer the linger question up front
 #   --hostname=NAME  Tailscale machine name (default ccc-box; passkeys are tied to it)
+#   --no-gh          don't install the GitHub CLI (gh); it is installed by default, login is always yours
 #
 # Production-box safety: installs only the packages listed below with --no-install-recommends, never runs
 # apt upgrade, never touches other services (nginx, docker, vLLM…), never changes DNS or routes
 # (tailscale up --accept-dns=false --accept-routes=false).
 set -euo pipefail
 
-DRY=0 CI=0 PUBLIC=1 LINGER=ask TS_HOST=ccc-box
+DRY=0 CI=0 PUBLIC=1 LINGER=ask TS_HOST=ccc-box GH=1
 for a in "$@"; do
   case "$a" in
     --dry-run) DRY=1 ;;
     --ci) CI=1; PUBLIC=0; LINGER=no ;;
     --no-public) PUBLIC=0 ;;
+    --no-gh) GH=0 ;;
     --linger=yes) LINGER=yes ;;
     --linger=no) LINGER=no ;;
     --hostname=*) TS_HOST="${a#--hostname=}" ;;
@@ -53,6 +55,7 @@ warn() { printf '\033[33m    ! %s\033[0m\n' "$*"; }
 run()  { if [ "$DRY" = 1 ]; then printf '    [dry-run] %s\n' "$*"; else "$@"; fi; }
 # Without a terminal (an update started from the app) sudo must never sit waiting for a password: -n fails fast.
 sudo_() { if [ "$(id -u)" = 0 ]; then run "$@"; elif [ -t 0 ]; then run sudo "$@"; else run sudo -n "$@"; fi; }
+SUDO_FLAG=""; [ -t 0 ] || SUDO_FLAG="-n"
 record() { [ "$DRY" = 1 ] && return 0; mkdir -p "$CCC_HOME"; touch "$STATE"; chmod 600 "$STATE"; grep -qxF "$1" "$STATE" || echo "$1" >> "$STATE"; }
 recorded() { [ -f "$STATE" ] && grep -qxF "$1" "$STATE"; }
 ask_yes() { # ask_yes "question" -> 0 for yes
@@ -77,6 +80,23 @@ else
   sudo_ apt-get "${APT_OPTS[@]}" update -q || warn "apt-get update had errors (a slow mirror?); trying the install anyway"
   sudo_ env DEBIAN_FRONTEND=noninteractive apt-get "${APT_OPTS[@]}" install -y -q --no-install-recommends "${missing[@]}"
   for p in "${missing[@]}"; do record "apt:$p"; done
+fi
+
+# GitHub CLI from GitHub's own signed repo (the distro's is old). Login is always yours: see the end.
+if [ "$GH" = 1 ]; then
+  if command -v gh >/dev/null; then note "gh: $(gh --version | head -1)"
+  else
+    note "installing gh from cli.github.com (signed apt repo)"
+    sudo_ install -d -m 0755 /etc/apt/keyrings
+    run bash -c "curl -fsSL --max-time 60 https://cli.github.com/packages/githubcli-archive-keyring.gpg | sudo ${SUDO_FLAG:-} tee /etc/apt/keyrings/githubcli-archive-keyring.gpg >/dev/null"
+    sudo_ chmod go+r /etc/apt/keyrings/githubcli-archive-keyring.gpg
+    run bash -c "echo 'deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main' | sudo ${SUDO_FLAG:-} tee /etc/apt/sources.list.d/github-cli.list >/dev/null"
+    record "file:/etc/apt/sources.list.d/github-cli.list"; record "file:/etc/apt/keyrings/githubcli-archive-keyring.gpg"
+    # Refresh only this list, so a slow distro mirror can't block it.
+    sudo_ apt-get "${APT_OPTS[@]}" update -q -o Dir::Etc::sourcelist=sources.list.d/github-cli.list -o Dir::Etc::sourceparts=- -o APT::Get::List-Cleanup=0
+    sudo_ env DEBIAN_FRONTEND=noninteractive apt-get "${APT_OPTS[@]}" install -y -q --no-install-recommends gh
+    record "apt:gh"
+  fi
 fi
 
 # ---------------------------------------------------------------- 2. node
@@ -206,8 +226,8 @@ if [ "$PUBLIC" = 0 ]; then say "6/8 Tailscale: skipped"; else
   if ! command -v tailscale >/dev/null; then
     note "installing from pkgs.tailscale.com (signed apt repo)"
     sudo_ install -d -m 0755 /usr/share/keyrings
-    run bash -c "curl -fsSL --max-time 60 https://pkgs.tailscale.com/stable/ubuntu/$CODENAME.noarmor.gpg | sudo tee /usr/share/keyrings/tailscale-archive-keyring.gpg >/dev/null"
-    run bash -c "curl -fsSL --max-time 60 https://pkgs.tailscale.com/stable/ubuntu/$CODENAME.tailscale-keyring.list | sudo tee /etc/apt/sources.list.d/tailscale.list >/dev/null"
+    run bash -c "curl -fsSL --max-time 60 https://pkgs.tailscale.com/stable/ubuntu/$CODENAME.noarmor.gpg | sudo ${SUDO_FLAG:-} tee /usr/share/keyrings/tailscale-archive-keyring.gpg >/dev/null"
+    run bash -c "curl -fsSL --max-time 60 https://pkgs.tailscale.com/stable/ubuntu/$CODENAME.tailscale-keyring.list | sudo ${SUDO_FLAG:-} tee /etc/apt/sources.list.d/tailscale.list >/dev/null"
     record "file:/etc/apt/sources.list.d/tailscale.list"; record "file:/usr/share/keyrings/tailscale-archive-keyring.gpg"
     # Refresh only the Tailscale list, so a slow distro mirror can't block this.
     sudo_ apt-get "${APT_OPTS[@]}" update -q -o Dir::Etc::sourcelist=sources.list.d/tailscale.list -o Dir::Etc::sourceparts=- -o APT::Get::List-Cleanup=0
@@ -276,6 +296,17 @@ else
     done
     [ "${code:-}" = 200 ] || warn "not reachable yet; try https://$DNS in a few minutes (ccc doctor checks it)"
   fi
+fi
+
+if [ "$GH" = 1 ] && [ "$CI" = 0 ] && [ "$DRY" = 0 ] && command -v gh >/dev/null && ! gh auth status >/dev/null 2>&1; then
+  say "GitHub login (yours to do; never automated)"
+  note "Whatever you log in with here can be used by EVERY agent on this box (Bypass ones too) and by anyone who"
+  note "can use CCC. Prefer a fine-grained token limited to the repos the agents need."
+  note "  full:   gh auth login --hostname github.com --git-protocol https --web && gh auth setup-git"
+  note "          (shows a code; enter it at https://github.com/login/device)"
+  note "  scoped: create a fine-grained token at https://github.com/settings/personal-access-tokens, then"
+  note "          gh auth login --with-token   (paste it, Enter, Ctrl-D) && gh auth setup-git"
+  git config --global user.name >/dev/null 2>&1 || note "  and:    git config --global user.name \"Your Name\"; git config --global user.email you@example.com"
 fi
 
 say "Checks"

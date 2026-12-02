@@ -42,6 +42,12 @@ export async function doctor(opts: { ci?: boolean } = {}): Promise<Check[]> {
     add('claude is logged in (claude.ai account; /voice needs it)', creds, creds ? 'credentials found' : 'no ~/.claude/.credentials.json', 'run `claude` once and log in with your claude.ai account');
   }
 
+  // ---- GitHub CLI (login is the owner's; not logged in is fine) ----
+  if (linux) {
+    add('gh installed', has('gh'), run('gh', ['--version'])?.split(/\r?\n/)[0] ?? 'missing', 'scripts/box-install.sh (or --no-gh to skip it)');
+    if (has('gh') && !opts.ci) add('gh logged in (optional; every agent can use it)', null, run('gh', ['auth', 'status']) !== null ? 'yes' : 'no: gh auth login --web && gh auth setup-git');
+  }
+
   // ---- sessions backend ----
   if (linux) {
     add('tmux installed', has('tmux'), run('tmux', ['-V']) ?? 'missing', 'sudo apt-get install --no-install-recommends tmux');
