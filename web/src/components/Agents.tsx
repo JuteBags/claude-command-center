@@ -1,0 +1,85 @@
+// The roster: every agent, waiting ones first; asleep ones folded away. Group by state or by folder.
+import { useState } from 'react';
+import { pendingApprovals, useStore } from '../store.ts';
+import type { AgentView, ApprovalView } from '../types.ts';
+import { ago, base, byAttention, go, pendingLabel, statusLine, useTick, useVerbosity } from '../util.ts';
+import { Avatar } from './Avatar.tsx';
+import { Icon } from './Icon.tsx';
+
+export function AgentRow({ a, approvals, selected }: { a: AgentView; approvals: ApprovalView[]; selected?: boolean }) {
+  const waiting = a.status === 'needs-you' || approvals.some((p) => p.agentId === a.id);
+  const v = useVerbosity();
+  const n = approvals.filter((p) => p.agentId === a.id).length;
+  return (
+    <button className={`row-main agent-row ${selected ? 'sel' : ''} ${a.status === 'closed' ? 'asleep' : ''}`} onClick={() => go(`agent/${a.id}`)}
+      aria-current={selected ? 'true' : undefined}>
+      <Avatar agent={a} size={40} waiting={waiting} />
+      <span className="row-text">
+        <span className="row-l1">
+          <span className="row-name">{a.name}</span>
+          {a.label ? <span className="row-label">{a.label}</span> : null}
+          {a.pinned ? <Icon name="pin" size={13} className="faint" /> : null}
+          {v === 'minimal' && waiting ? <span className="pill p-need">{pendingLabel(n, !!a.dialog && !n) || 'needs you'}</span>
+            : v === 'minimal' && a.unread ? <span className="pill p-done">New</span>
+            : null}
+          <span className="faint num row-time">{ago(a.lastActive)}</span>
+        </span>
+        {v !== 'minimal' ? <span className={`row-l2 ${waiting ? 'wait' : ''}`}>{statusLine(a, approvals)}</span> : null}
+      </span>
+    </button>
+  );
+}
+
+export function Agents({ selected }: { selected?: string | null }) {
+  useTick();
+  const agents = useStore((s) => s.agents);
+  const approvals = useStore(pendingApprovals);
+  const [by, setBy] = useState<'state' | 'folder'>(() => (localStorage.getItem('ccc.groupBy') as 'folder') || 'state');
+  const [q, setQ] = useState('');
+  const [showAsleep, setShowAsleep] = useState(false);
+  const setGroup = (g: 'state' | 'folder') => { setBy(g); try { localStorage.setItem('ccc.groupBy', g); } catch { /* private mode */ } };
+
+  const match = (a: AgentView) => !q || `${a.name} ${a.label ?? ''} ${a.cwd}`.toLowerCase().includes(q.toLowerCase());
+  const list = agents.filter(match).sort(byAttention);
+  const awake = list.filter((a) => a.status !== 'closed');
+  const asleep = list.filter((a) => a.status === 'closed');
+
+  const groups: [string, AgentView[]][] = by === 'folder'
+    ? [...list.reduce((m, a) => m.set(a.cwd, [...(m.get(a.cwd) ?? []), a]), new Map<string, AgentView[]>())]
+        .sort((x, y) => byAttention(x[1][0], y[1][0]))
+        .map(([cwd, as]) => [base(cwd), as])
+    : [['', awake]];
+
+  return (
+    <div className="agents">
+      <div className="toolbar">
+        <label className="search">
+          <Icon name="search" size={16} />
+          <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Find an agent" aria-label="Find an agent" />
+        </label>
+        <div className="seg" role="tablist" aria-label="Group by">
+          <button role="tab" aria-selected={by === 'state'} onClick={() => setGroup('state')}>State</button>
+          <button role="tab" aria-selected={by === 'folder'} onClick={() => setGroup('folder')}>Folder</button>
+        </div>
+      </div>
+
+      {groups.map(([title, as]) => (
+        <section key={title || 'all'} aria-label={title || 'Awake'}>
+          {title ? <h2 className="sec-h">{title} <span className="count num">{as.length}</span></h2> : null}
+          <div className="list">{as.map((a) => <AgentRow key={a.id} a={a} approvals={approvals} selected={a.id === selected} />)}</div>
+        </section>
+      ))}
+
+      {by === 'state' && asleep.length ? (
+        <section aria-label="Asleep">
+          <button className="fold" onClick={() => setShowAsleep(!showAsleep)} aria-expanded={showAsleep || !!q}>
+            <Icon name="moon" size={15} />{asleep.length} asleep<Icon name={showAsleep || q ? 'up' : 'down'} size={15} />
+          </button>
+          {showAsleep || q ? <div className="list">{asleep.map((a) => <AgentRow key={a.id} a={a} approvals={approvals} selected={a.id === selected} />)}</div> : null}
+        </section>
+      ) : null}
+
+      {!list.length ? <p className="empty muted">{q ? `No agent matches “${q}”.` : 'No agents yet.'}</p> : null}
+    </div>
+  );
+}

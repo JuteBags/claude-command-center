@@ -41,3 +41,16 @@ export class Pusher {
     }));
   }
 }
+
+/** Markdown reduced to plain words for notification text (mirrors plain() in web/src/components/Md.tsx). */
+export function plainText(md: string): string {
+  return md
+    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+    .replace(/^\s{0,3}(#{1,6}|>|[-*+]|\d+\.)\s+/gm, '')
+    .replace(/[`*_]{1,3}([^`*_]+)[`*_]{1,3}/g, '$1')
+    .replace(/^\s*\|.*\|\s*$/gm, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}

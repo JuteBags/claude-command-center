@@ -1,0 +1,226 @@
+// Demo mode (?demo): the whole UI on sample data with no daemon. Every action works against this local
+// simulation, so the design can be reviewed and screenshotted anywhere. Sample data only; replace nothing here.
+import { getState, setState, toast, upsertAgent, mergeChat } from './store.ts';
+import type { AgentView, ApprovalView, ChatItem, HostInfo, PermissionMode } from './types.ts';
+
+const now = Date.now();
+const min = 60_000;
+const iso = (t: number) => new Date(t).toISOString();
+let seq = 0;
+const nid = () => `d${++seq}`;
+
+function agent(p: Partial<AgentView> & { id: string; name: string; cwd: string }): AgentView {
+  return {
+    sessionId: crypto.randomUUID?.() ?? p.id, mode: 'manual', model: 'opus', createdAt: now - 300 * min,
+    lastActive: now - 5 * min, lastText: null, status: 'idle', running: true, activity: null, dialog: null,
+    footer: [], usage: { contextTokens: 42_000, outputTokens: 9_800 }, subagents: [], needsSince: null, queued: 0,
+    background: null, pinned: false, notify: true, label: null, unread: false, seenAt: now - 60 * min, ...p,
+  };
+}
+
+const AGENTS: AgentView[] = [
+  agent({ id: 'a1', name: 'ludo-web', cwd: '/home/me/work/ludo', status: 'needs-you', needsSince: now - 2 * min,
+    activity: 'Waiting: Bash git push', mode: 'acceptEdits', label: 'release 2.5', pinned: true,
+    usage: { contextTokens: 118_000, outputTokens: 31_000 }, lastActive: now - 2 * min }),
+  agent({ id: 'a2', name: 'kernels', cwd: '/home/me/work/triton-gemm', status: 'working', activity: 'Bash pytest -q tests/test_gemm.py',
+    lastActive: now - 1 * min, subagents: [{ id: 's1', type: 'Explore', startedAt: now - 3 * min }], background: '1 shell', mode: 'auto',
+    usage: { contextTokens: 64_000, outputTokens: 12_400 } }),
+  agent({ id: 'a3', name: 'docs', cwd: '/home/me/work/new-docs', status: 'needs-you', needsSince: now - 6 * min, model: 'sonnet',
+    dialog: { key: 'k-trust', title: 'Do you trust the files in this folder?', body: ['/home/me/work/new-docs'], cursor: 0, multi: false, footer: 'Enter to confirm · Esc to exit',
+      options: [{ index: 0, label: 'Yes, proceed', checkbox: false, checked: false }, { index: 1, label: 'No, exit', checkbox: false, checked: false }] },
+    lastActive: now - 6 * min, usage: { contextTokens: 0, outputTokens: 0 } }),
+  agent({ id: 'a4', name: 'api-tests', cwd: '/home/me/work/billing-api', status: 'idle', unread: true, lastActive: now - 12 * min,
+    lastText: 'All 214 tests pass. I fixed the two flaky ones in `test_invoices.py`: they depended on the wall clock, so both now freeze time at 2026-01-01. Nothing else changed.' }),
+  agent({ id: 'a5', name: 'infra', cwd: '/home/me/work/infra', status: 'needs-you', needsSince: now - 40_000, activity: 'Waiting: Edit terraform/gpu.tf', lastActive: now, mode: 'manual',
+    usage: { contextTokens: 22_000, outputTokens: 3_100 } }),
+  agent({ id: 'a6', name: 'notebook', cwd: '/home/me/work/eval-notebooks', status: 'needs-you', needsSince: now - 4 * min, lastActive: now - 4 * min, mode: 'bypassPermissions',
+    activity: 'Waiting: javascript_tool', lastText: 'Plotted the eval curves; the 8B run plateaus after step 12k.' }),
+  agent({ id: 'a7', name: 'scraper', cwd: '/home/me/work/scraper', status: 'closed', running: false, lastActive: now - 26 * 60 * min,
+    lastText: 'Done. The crawler now respects robots.txt and backs off on 429.' }),
+  agent({ id: 'a8', name: 'site', cwd: '/home/me/work/portfolio', status: 'closed', running: false, lastActive: now - 3 * 24 * 60 * min, model: 'sonnet' }),
+];
+
+const APPROVALS: ApprovalView[] = [
+  { id: 'p1', agentId: 'a1', agentName: 'ludo-web', tool: 'Bash', summary: 'git push origin release/2.5',
+    input: { command: 'git push origin release/2.5', description: 'Push the release branch' },
+    canAlways: false, alwaysLabel: '', risk: ['leaves-box'], quickAllow: false, createdAt: now - 2 * min },
+  { id: 'p2', agentId: 'a5', agentName: 'infra', tool: 'Edit', summary: 'terraform/gpu.tf',
+    input: { file_path: '/home/me/work/infra/terraform/gpu.tf', old_string: '  instance_type = "g5.xlarge"\n  count         = 1', new_string: '  instance_type = "g6e.xlarge"\n  count         = 2\n  spot          = true' },
+    canAlways: true, alwaysLabel: 'Edit in terraform/', risk: ['changes-files'], quickAllow: true, createdAt: now - 40_000 },
+  { id: 'p3', agentId: 'a6', agentName: 'notebook', tool: 'mcp__claude-in-chrome__javascript_tool', summary: '{"action":"javascript_exec","tabId":412,"text":"[...document.querySelectorAll(\'table tr\')].length"}',
+    input: { action: 'javascript_exec', tabId: 412, text: "const rows = [...document.querySelectorAll('table.results tr')];\nreturn rows.map((r) => r.innerText).slice(0, 20);" },
+    canAlways: true, alwaysLabel: 'javascript_tool', risk: [], quickAllow: false, createdAt: now - 4 * min },
+];
+
+const t0 = now - 40 * min;
+const CHAT_A1: ChatItem[] = [
+  { kind: 'user', id: 'c1', ts: iso(t0), text: 'Cut release 2.5: bump the version, update the changelog, run the tests, and push the branch.' },
+  { kind: 'assistant', id: 'c2', ts: iso(t0 + 20_000), text: "I'll bump the version in `package.json`, write the changelog from the merged PRs since 2.4, then run the suite." },
+  { kind: 'tool', id: 'c3', ts: iso(t0 + 30_000), name: 'Bash', summary: 'git log --oneline v2.4..HEAD', input: { command: 'git log --oneline v2.4..HEAD' }, result: 'a1c9e02 Team chat in lobby\n77d01b3 Fix double-six bonus\n4be2f10 Bot difficulty levels\n…' },
+  { kind: 'tool', id: 'c4', ts: iso(t0 + 50_000), name: 'Edit', summary: '/home/me/work/ludo/package.json', input: { file_path: '/home/me/work/ludo/package.json', old_string: '"version": "2.4.3"', new_string: '"version": "2.5.0"' }, result: 'ok' },
+  { kind: 'tool', id: 'c5', ts: iso(t0 + 70_000), name: 'Edit', summary: '/home/me/work/ludo/CHANGELOG.md', input: { file_path: '/home/me/work/ludo/CHANGELOG.md', old_string: '# Changelog\n', new_string: '# Changelog\n\n## 2.5.0\n- Team chat in the lobby\n- Bots with three difficulty levels\n- Fix: a double six now grants exactly one bonus roll\n' }, result: 'ok' },
+  { kind: 'tool', id: 'c6', ts: iso(t0 + 140_000), name: 'Bash', summary: 'npm test', input: { command: 'npm test' }, result: 'Test Files  38 passed (38)\n     Tests  412 passed (412)\n  Duration  21.4s' },
+  { kind: 'tool', id: 'c6b', ts: iso(t0 + 150_000), name: 'Bash', summary: 'git commit -am "Release 2.5.0"', input: { command: 'git commit -am "Release 2.5.0"' }, result: '[release/2.5 9f2c1aa] Release 2.5.0\n 2 files changed, 7 insertions(+), 1 deletion(-)' },
+  { kind: 'assistant', id: 'c7', ts: iso(t0 + 160_000), text: '## Release 2.5.0 is ready\n\n- Version bumped to **2.5.0** in `package.json`\n- Changelog has three entries\n- All **412** tests pass\n\n![The new lobby with team chat](/home/me/work/ludo/docs/lobby.png)\n\n| Check | Result |\n|---|---|\n| Unit tests | 412 passed |\n| Build | 21.4 s |\n\nThe commit is ready. Pushing `release/2.5` needs your OK.' },
+];
+const CHAT_A4: ChatItem[] = [
+  { kind: 'user', id: 'e1', ts: iso(now - 30 * min), text: 'Two invoice tests fail about once a week. Find out why and fix them.' },
+  { kind: 'tool', id: 'e2', ts: iso(now - 29 * min), name: 'Grep', summary: 'datetime.now in tests/', input: { pattern: 'datetime.now', path: 'tests/' }, result: 'tests/test_invoices.py:41\ntests/test_invoices.py:88' },
+  { kind: 'tool', id: 'e3', ts: iso(now - 25 * min), name: 'Edit', summary: '/home/me/work/billing-api/tests/test_invoices.py', input: { file_path: '/home/me/work/billing-api/tests/test_invoices.py', old_string: 'def test_due_date():\n    inv = make_invoice()', new_string: '@freeze_time("2026-01-01")\ndef test_due_date():\n    inv = make_invoice()' }, result: 'ok' },
+  { kind: 'tool', id: 'e4', ts: iso(now - 14 * min), name: 'Bash', summary: 'pytest -q', input: { command: 'pytest -q' }, result: '214 passed in 9.82s' },
+  { kind: 'notice', id: 'e4b', ts: iso(now - 13 * min), level: 'block', text: 'Blocked: Bash rm -rf .pytest_cache · denied by your rule Bash(rm:*)' },
+  { kind: 'assistant', id: 'e5', ts: iso(now - 12 * min), text: AGENTS[3].lastText! },
+  { kind: 'turn', id: 'e6', ts: iso(now - 12 * min), ms: 18 * min },
+];
+
+const HOST: HostInfo = {
+  label: 'gpu-box', platform: 'linux', cpuPct: 37, cpus: 32, memUsed: 71e9, memTotal: 128e9,
+  disks: [{ path: '/', free: 88e9, total: 512e9 }, { path: '/mnt/scratch', free: 0.21e12, total: 2e12 }],
+  gpus: [{ name: 'NVIDIA L40S', memUsed: 41.2e9, memTotal: 48e9, util: 93 }],
+  health: [{ name: 'vllm :8000', ok: true, ms: 12 }, { name: 'grafana :3000', ok: false, ms: 0 }],
+  uptime: 9 * 24 * 3600,
+};
+
+export function startDemo() {
+  setState({
+    conn: 'live', agents: AGENTS, approvals: APPROVALS, host: HOST, pushSubscriptions: 0, vapidPublicKey: null,
+    config: { hostLabel: 'gpu-box', workRoot: '/home/me/work', defaultMode: 'manual', modes: ['manual', 'acceptEdits', 'plan', 'auto', 'bypassPermissions'], backend: 'tmux', approvalTimeoutSec: 600 },
+    bypassSkips: ['Bash(git push:*)', 'Bash(rm -rf:*)', 'mcp__slack__send_message'],
+  });
+  // A little life: the working agents change what they are doing.
+  const acts = ['Bash pytest -q tests/test_gemm.py', 'Read kernels/gemm.py', 'Edit kernels/gemm.py', 'Bash python bench.py --m 4096'];
+  let i = 0;
+  setInterval(() => {
+    const a = getState().agents.find((x) => x.id === 'a2');
+    if (a && a.status === 'working') upsertAgent({ ...a, activity: acts[++i % acts.length], lastActive: Date.now() });
+  }, 4000);
+}
+
+const A = (id: string) => getState().agents.find((a) => a.id === id || a.name === id);
+const patch = (id: string, p: Partial<AgentView>) => { const a = A(id); if (a) upsertAgent({ ...a, ...p }); };
+const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+
+// A tiny in-memory folder per agent for the Files tab.
+const VFS: Record<string, string> = {
+  'README.md': '# Ludo\n\nTag-team Ludo for the web.\n\n## Run\n\n    npm install\n    npm run dev\n',
+  'package.json': '{\n  "name": "ludo",\n  "version": "2.5.0",\n  "scripts": { "dev": "vite", "test": "vitest" }\n}\n',
+  'CHANGELOG.md': '# Changelog\n\n## 2.5.0\n- Team chat in the lobby\n- Bots with three difficulty levels\n- Fix: a double six now grants exactly one bonus roll\n',
+  'src/main.ts': "import { start } from './game';\n\nstart(document.getElementById('app')!);\n",
+  'src/game.ts': 'export function start(el: HTMLElement) {\n  el.textContent = "Ludo";\n}\n',
+  'docs/lobby.png': '',
+  'docs/board.png': '',
+};
+const hashOf = (t: string) => String([...t].reduce((h, c) => (Math.imul(h, 31) + c.charCodeAt(0)) | 0, 7));
+export const demoFileUrl = (p: string) => (/\.(png|jpe?g|gif|webp|svg)$/i.test(p) ? '/icon-512.png' : '#');
+function rel(root: string, p: string) { return p.startsWith(root) ? p.slice(root.length).replace(/^\/+/, '') : p.replace(/^\/+/, ''); }
+
+function demoFiles(method: string, path: string, body: any): unknown {
+  const fm = /^\/api\/agents\/([^/?]+)\/(files|file)(?:\?path=(.*))?$/.exec(path);
+  if (!fm) return undefined;
+  const a = A(decodeURIComponent(fm[1]));
+  const root = a?.cwd ?? '/home/me/work';
+  const p = rel(root, decodeURIComponent(fm[3] ?? body?.path ?? ''));
+  if (fm[2] === 'files') {
+    const pre = p && p !== '.' ? p.replace(/\/$/, '') + '/' : '';
+    const names = new Map<string, boolean>();
+    for (const k of Object.keys(VFS)) {
+      if (!k.startsWith(pre)) continue;
+      const [head, ...more] = k.slice(pre.length).split('/');
+      names.set(head, more.length > 0 || names.get(head) === true);
+    }
+    const entries = [...names].map(([name, dir]) => ({ name, dir, size: dir ? 0 : (VFS[pre + name] || 'x'.repeat(48_213)).length, mtime: now - 3_600_000 }))
+      .sort((x, y) => Number(y.dir) - Number(x.dir) || x.name.localeCompare(y.name));
+    const parent = p && p !== '.' ? (p.includes('/') ? p.replace(/\/[^/]+$/, '') : '.') : null;
+    return { root, path: p || '.', parent, entries };
+  }
+  if (method === 'GET') {
+    if (/\.(png|jpe?g|gif|webp)$/i.test(p)) return { text: '', hash: 'img', type: 'image/png', size: 48_213 };
+    if (!(p in VFS)) throw Object.assign(new Error('no such file'), { status: 404 });
+    return { text: VFS[p], hash: hashOf(VFS[p]), type: 'text/plain', size: VFS[p].length };
+  }
+  if (body.hash !== hashOf(VFS[p] ?? '')) throw Object.assign(new Error('changed on disk'), { status: 409 });
+  VFS[p] = String(body.content);
+  return { hash: hashOf(VFS[p]) };
+}
+
+export async function demoApi(method: string, path: string, body: any): Promise<unknown> {
+  await wait(120);
+  const files = demoFiles(method, path, body);
+  if (files !== undefined) return files;
+  const m = /^\/api\/agents\/([^/]+)\/([a-z]+)$/.exec(path);
+  if (method === 'GET' && m?.[2] === 'chat') {
+    return ({ a1: CHAT_A1, a4: CHAT_A4 } as Record<string, ChatItem[]>)[m[1]] ?? [];
+  }
+  if (method === 'GET' && path.startsWith('/api/fs')) {
+    const p = new URLSearchParams(path.split('?')[1] ?? '').get('path') ?? '/home/me/work';
+    return { path: p, parent: p === '/' ? null : p.replace(/\/[^/]+$/, '') || '/', dirs: p.endsWith('work') ? ['billing-api', 'eval-notebooks', 'infra', 'ludo', 'new-docs', 'portfolio', 'scraper', 'triton-gemm'] : ['src', 'tests', 'docs'] };
+  }
+  if (method === 'GET' && path.startsWith('/api/rules')) return { user: { allow: ['Bash(npm test:*)', 'Bash(pytest:*)', 'Read'], ask: getState().bypassSkips, deny: ['Bash(sudo:*)', 'Read(./.env)'] } };
+  if (method === 'GET' && path === '/api/audit') return [
+    { id: 3, ts: now - 2 * min, actor: 'owner', action: 'approve', agent_id: 'a4', detail: '{"decision":"allow","tool":"Bash"}' },
+    { id: 2, ts: now - 30 * min, actor: 'owner', action: 'prompt', agent_id: 'a4', detail: null },
+    { id: 1, ts: now - 41 * min, actor: 'owner', action: 'create', agent_id: 'a1', detail: null },
+  ];
+  const ap = /^\/api\/approvals\/([^/]+)$/.exec(path);
+  if (ap) {
+    const a = getState().approvals.find((x) => x.id === ap[1]);
+    setState((s) => ({ approvals: s.approvals.filter((x) => x.id !== ap[1]) }));
+    if (a) {
+      const rest = getState().approvals.some((x) => x.agentId === a.agentId);
+      patch(a.agentId, rest ? {} : { status: body.decision === 'deny' && body.interrupt ? 'idle' : 'working', needsSince: null, activity: body.decision === 'deny' ? null : `${a.tool} ${a.summary}` });
+      if (a.agentId === 'a1' && body.decision !== 'deny') setTimeout(() => {
+        mergeChat('a1', [
+          { kind: 'tool', id: nid(), ts: iso(Date.now()), name: 'Bash', summary: 'git push origin release/2.5', input: { command: 'git push origin release/2.5' }, result: 'To github.com:me/ludo.git\n * [new branch]      release/2.5 -> release/2.5' },
+          { kind: 'assistant', id: nid(), ts: iso(Date.now()), text: 'Pushed. `release/2.5` is on the remote.' },
+        ], []);
+        patch('a1', { status: 'idle', activity: null, lastText: 'Pushed. `release/2.5` is on the remote.', lastActive: Date.now() });
+      }, 1600);
+    }
+    return { ok: true };
+  }
+  if (method === 'POST' && path === '/api/agents') {
+    const cwd = body.cwd || '/home/me/work';
+    const a = agent({ id: nid(), name: body.name, cwd, mode: (body.mode ?? 'manual') as PermissionMode, model: body.model || null,
+      status: body.prompt ? 'working' : 'starting', activity: body.prompt ? 'Thinking' : null, lastActive: Date.now(), createdAt: Date.now(), usage: { contextTokens: 0, outputTokens: 0 } });
+    upsertAgent(a);
+    setState((s) => ({ chats: { ...s.chats, [a.id]: body.prompt ? [{ kind: 'user', id: nid(), ts: iso(Date.now()), text: body.prompt }] : [] } }));
+    setTimeout(() => patch(a.id, { status: 'idle', activity: null }), 2500);
+    return a;
+  }
+  if (method === 'POST' && m) {
+    const [, id, verb] = m;
+    const a = A(id);
+    if (!a) throw Object.assign(new Error('no such agent'), { status: 404 });
+    switch (verb) {
+      case 'send': {
+        const text = String(body.text ?? '');
+        mergeChat(a.id, [{ kind: text.startsWith('/') ? 'command' : 'user', id: nid(), ts: iso(Date.now()), text }], []);
+        patch(a.id, { status: 'working', running: true, activity: 'Thinking', lastActive: Date.now() });
+        setTimeout(() => {
+          const reply = `Got it. (Demo mode: a real agent would now work on “${text.slice(0, 60)}”.)`;
+          mergeChat(a.id, [{ kind: 'assistant', id: nid(), ts: iso(Date.now()), text: reply }], []);
+          patch(a.id, { status: 'idle', activity: null, lastText: reply, lastActive: Date.now() });
+        }, 1800);
+        return { ok: true };
+      }
+      case 'key': if (body.key === 'esc') patch(a.id, { status: 'idle', activity: null }); toast(`Sent ${body.key} to ${a.name}`); return { ok: true };
+      case 'open': patch(a.id, { status: 'idle', running: true }); return A(id);
+      case 'close':
+        patch(a.id, { status: 'closing' });
+        setTimeout(() => patch(a.id, { status: 'closed', running: false, activity: null, dialog: null }), body.how === 'kill' ? 200 : 1200);
+        return A(id);
+      case 'choose':
+        patch(a.id, { dialog: null, status: body.action === 'cancel' ? 'idle' : 'starting', needsSince: null });
+        setTimeout(() => patch(a.id, { status: 'idle' }), 900);
+        return { ok: true };
+      case 'rename': patch(a.id, { name: body.name }); return { ok: true };
+      case 'archive': setState((s) => ({ agents: s.agents.filter((x) => x.id !== a.id) })); return { ok: true };
+      case 'seen': patch(a.id, { unread: false, seenAt: Date.now() }); return { ok: true };
+      case 'prefs': patch(a.id, { ...('pinned' in body ? { pinned: !!body.pinned } : {}), ...('notify' in body ? { notify: !!body.notify } : {}), ...('label' in body ? { label: body.label || null } : {}) }); return { ok: true };
+      case 'fork': { const f = { ...a, id: nid(), name: body.name, status: 'idle' as const, createdAt: Date.now() }; upsertAgent(f); return f; }
+    }
+  }
+  if (path.startsWith('/api/push')) { toast('Notifications need the real daemon'); return { ok: true, count: 0 }; }
+  throw Object.assign(new Error(`demo: ${method} ${path} not simulated`), { status: 404 });
+}

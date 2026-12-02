@@ -12,7 +12,9 @@ import type { Backend, SessionHandle } from './backend/types.ts';
 import { Screen, type Dialog } from './screen.ts';
 import { TranscriptReader, summarizeTool, type ChatItem, type Usage } from './transcript.ts';
 import type { Pusher, PushPayload } from './push.ts';
+import { plainText } from './push.ts';
 import { riskTags, isDangerous, type RiskTag } from './risk.ts';
+import { VoiceRig, leadIn, silence, RATE } from './voice.ts';
 
 /** The menu the UI should show: not one we are already answering, nor the trust prompt we auto-answer. */
 function shownDialog(l: Live): Dialog | null {
@@ -91,6 +93,7 @@ export interface AgentView {
   /** New activity since the owner last looked. */
   unread: boolean;
   seenAt: number;
+  look: { icon: number; hue: number };
 }
 
 interface Live {
@@ -121,6 +124,11 @@ interface Live {
   lastOutputAt: number;
   /** Key of the menu we are sending keys to; a second answer to it is refused. */
   answering: string | null;
+  /** A voice note is being dictated: nothing else may type into this agent. */
+  voiceBusy: boolean;
+  /** UserPromptSubmit count and the last prompt text (to see what dictation produced). */
+  submits: number;
+  lastPrompt: string;
 }
 
 const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$/;
@@ -146,10 +154,12 @@ export class AgentManager extends EventEmitter {
   private store: Store;
   private backend: Backend;
   private push: Pusher;
+  voice: VoiceRig;
 
   constructor(cfg: Config, secrets: Secrets, store: Store, backend: Backend, push: Pusher) {
     super();
     this.cfg = cfg; this.secrets = secrets; this.store = store; this.backend = backend; this.push = push;
+    this.voice = new VoiceRig(cfg.backend, cfg.voice ?? 'auto');
     this.setMaxListeners(100);
   }
 
@@ -176,6 +186,7 @@ export class AgentManager extends EventEmitter {
       usage: reader?.usage ?? { contextTokens: 0, outputTokens: 0 },
       subagents: l ? [...l.subagents.values()] : [], needsSince: l?.needsSince ?? null, queued: l?.queue.length ?? 0,
       background: l ? backgroundFrom(l.footer) : null, pinned: !!row.pinned, notify: !!row.notify, label: row.label, seenAt: row.seen_at,
+      look: this.ensureLook(row),
       unread: !!row.last_text && (row.last_reply_at ?? 0) > row.seen_at,
     };
   }
@@ -225,8 +236,9 @@ export class AgentManager extends EventEmitter {
     const row: AgentRow = {
       id: crypto.randomBytes(5).toString('hex'), name, cwd, session_id: crypto.randomUUID(), mode,
       model: opts.model?.trim() || null, created_at: now, last_active: now, want_open: 1, archived: 0, last_text: null,
-      seen_at: now, pinned: 0, notify: 1, label: opts.label?.trim() || null, last_reply_at: 0,
+      seen_at: now, pinned: 0, notify: 1, label: opts.label?.trim() || null, last_reply_at: 0, icon: -1, hue: -1,
     };
+    Object.assign(row, this.pickLook(row.id));
     this.store.insertAgent(row);
     this.store.audit(actor, 'create', row.id, { name, cwd, mode, model: row.model });
     this.spawn(row, false, opts.trust !== false);
@@ -256,12 +268,36 @@ export class AgentManager extends EventEmitter {
     if (!NAME_RE.test(name)) throw new HttpError(400, 'bad name');
     if (this.store.agentByName(name)) throw new HttpError(409, `an agent named "${name}" already exists`);
     const now = Date.now();
-    const row: AgentRow = { ...parent, id: crypto.randomBytes(5).toString('hex'), name, session_id: crypto.randomUUID(), created_at: now, last_active: now, want_open: 1, archived: 0, last_text: null, seen_at: now, pinned: 0, last_reply_at: 0 };
+    const row: AgentRow = { ...parent, id: crypto.randomBytes(5).toString('hex'), name, session_id: crypto.randomUUID(), created_at: now, last_active: now, want_open: 1, archived: 0, last_text: null, seen_at: now, pinned: 0, last_reply_at: 0, icon: -1, hue: -1 };
+    Object.assign(row, this.pickLook(row.id));
     this.store.insertAgent(row);
     this.store.audit(actor, 'fork', row.id, { from: parent.id });
     this.spawn(row, false, true, parent.session_id);
     this.emit('agents');
     return this.view(row);
+  }
+
+  /** Least-used icon (of 24) and hue (of 12) among visible agents; ties broken by the id's hash. */
+  private pickLook(id: string): { icon: number; hue: number } {
+    const others = this.store.agents().filter((a) => !a.archived && a.id !== id && a.icon >= 0);
+    const seed = crypto.createHash('sha1').update(id).digest();
+    const least = (n: number, used: number[], s: number) => {
+      const count = Array.from({ length: n }, (_, i) => used.filter((u) => u === i).length);
+      const min = Math.min(...count);
+      const free = count.map((c, i) => (c === min ? i : -1)).filter((i) => i >= 0);
+      return free[s % free.length];
+    };
+    return { icon: least(24, others.map((a) => a.icon), seed[0]), hue: least(12, others.map((a) => a.hue), seed[1]) };
+  }
+
+  /** Agents made before looks existed get one now, once, and keep it. */
+  private ensureLook(row: AgentRow): { icon: number; hue: number } {
+    if (row.icon < 0 || row.hue < 0) {
+      const look = this.pickLook(row.id);
+      this.store.updateAgent(row.id, look);
+      Object.assign(row, look);
+    }
+    return { icon: row.icon, hue: row.hue };
   }
 
   private childEnv(row: AgentRow): Record<string, string> {
@@ -276,6 +312,7 @@ export class AgentManager extends EventEmitter {
     env.COLORTERM = 'truecolor';
     env.CCC_HOOK_TOKEN = this.secrets.hookToken;
     env.CCC_AGENT = row.name;
+    Object.assign(env, this.voice.env(row.id));
     return env;
   }
 
@@ -289,7 +326,9 @@ export class AgentManager extends EventEmitter {
         timeout: ev === 'PermissionRequest' ? this.cfg.approvalTimeoutSec + 30 : 10,
       }] }];
     }
-    return JSON.stringify({ hooks });
+    // Tap-to-talk dictation for this process only (the same keys /voice tap would write to the user's settings).
+    const voice = this.voice.available ? { voiceEnabled: true, voice: { enabled: true, mode: 'tap' } } : {};
+    return JSON.stringify({ hooks, ...voice });
   }
 
   private spawn(row: AgentRow, resume: boolean, autoTrust: boolean, forkFrom?: string) {
@@ -314,6 +353,7 @@ export class AgentManager extends EventEmitter {
       handle, screen: new Screen(cols, rows), reader, everReady: false, ready: false, hookBusy: false, screenBusy: false,
       idleChecks: 0, dialog: null, footer: [], activity: null, queue: [], closing: false, killed: false, autoTrust,
       subagents: new Map(), analyzeTimer: null, closeTimer: null, needsSince: null, turnStart: null, dialogKey: null, dialogAt: 0, lastOutputAt: Date.now(), answering: null,
+      voiceBusy: false, submits: 0, lastPrompt: '',
     };
     this.live.set(row.id, l);
     reader.start();
@@ -330,6 +370,7 @@ export class AgentManager extends EventEmitter {
     if (!l) return;
     if (l.analyzeTimer) clearTimeout(l.analyzeTimer);
     if (l.closeTimer) clearTimeout(l.closeTimer);
+    this.voice.dropSink(id);
     l.reader.poll();
     l.reader.stop();
     this.history.set(id, l.reader);
@@ -379,6 +420,7 @@ export class AgentManager extends EventEmitter {
   private async notify(agentId: string, p: PushPayload) {
     const row = this.store.agent(agentId);
     if (!row || !row.notify || this.isWatched(agentId)) return;
+    p = { ...p, title: plainText(p.title).slice(0, 120), body: plainText(p.body).slice(0, 180) };
     // Also to open pages: browsers without a push service (e.g. Chromium forks such as Comet) can still
     // show it as a system notification while the app is open in a background tab.
     this.emit('notify', p);
@@ -433,7 +475,7 @@ export class AgentManager extends EventEmitter {
     const l = this.live.get(row.id)!;
     this.store.audit(actor, 'send', row.id, { text: t.slice(0, 500) });
     this.store.updateAgent(row.id, { last_active: Date.now() });
-    if (l.ready && !l.dialog && !l.closing) void this.typeText(row.id, t);
+    if (l.ready && !l.dialog && !l.closing && !l.voiceBusy) void this.typeText(row.id, t);
     else l.queue.push(t);
     this.emitAgent(row.id);
   }
@@ -466,6 +508,64 @@ export class AgentManager extends EventEmitter {
     if (!seq) throw new HttpError(400, `unknown key ${key}`);
     if (key === 'esc' || key === 'ctrl-c') this.store.audit(actor, `key:${key}`, row.id);
     l.handle.write(seq);
+  }
+
+  /**
+   * Dictate a voice note with Claude's own /voice: play the PCM into this agent's virtual mic between two
+   * Space taps, then let Claude transcribe and submit it. Returns what Claude heard ('' if nothing).
+   */
+  async dictate(idOrName: string, pcm: Buffer, actor = 'owner'): Promise<{ heard: string; submitted: boolean }> {
+    if (!this.voice.available) throw new HttpError(501, this.voice.reason ?? 'voice is not available');
+    const seconds = pcm.length / 2 / RATE;
+    if (seconds < 0.3) throw new HttpError(400, 'that recording is empty');
+    if (seconds > 180) throw new HttpError(413, 'keep voice notes under 3 minutes');
+    const row = this.row(idOrName);
+    if (!this.live.has(row.id)) this.open(row.id, actor);
+    const l = this.live.get(row.id)!;
+    if (l.voiceBusy) throw new HttpError(409, 'already taking a voice note for this agent');
+    l.voiceBusy = true;
+    const calm = () => l.ready && !l.dialog && !l.hookBusy && !l.screenBusy && !l.closing && Date.now() - l.lastOutputAt > 600;
+    const until = async (ok: () => boolean, ms: number) => { const end = Date.now() + ms; while (!ok()) { if (Date.now() > end) return false; await wait(150); } return true; };
+    const setActivity = (a: string | null) => { l.activity = a; this.emitAgent(row.id); };
+    let recording = false;
+    try {
+      // Waking from sleep can take a while; a busy agent must finish its turn first.
+      if (!(await until(calm, 90_000))) throw new HttpError(409, l.dialog ? 'answer the open question first' : 'the agent is busy; try when it is idle');
+      this.store.audit(actor, 'voice', row.id, { seconds: Math.round(seconds * 10) / 10 });
+      await this.voice.ensureSink(row.id);
+      // Tap dictation is turned on per process through --settings (see hookSettings); nothing global changes.
+      setActivity('Listening…');
+      l.handle.write('\x15'); // clear the input line: Space only starts recording on an empty prompt
+      await wait(250);
+      l.handle.write(' ');
+      if (!(await until(() => l.screen.recording(), 4000))) throw new HttpError(502, 'Claude did not start recording');
+      recording = true;
+      await this.voice.play(row.id, Buffer.concat([leadIn(), pcm, silence(0.6)]));
+      const before = l.submits;
+      l.handle.write(' ');
+      recording = false;
+      setActivity('Transcribing…');
+      // The input box shows interim text that gets revised: wait for "Transcribing…" to go away.
+      // Claude submits 3+ word transcripts itself; shorter ones are left in the input box.
+      await wait(300);
+      await until(() => l.submits > before || (!l.screen.recording() && !l.screen.transcribing()), 20_000);
+      await until(() => l.submits > before, 1200);
+      if (l.submits === before) {
+        const text = l.screen.inputText() ?? '';
+        if (!text || l.screen.recording() || l.screen.transcribing()) { setActivity(null); return { heard: '', submitted: false }; }
+        l.handle.write('\r');
+        await until(() => l.submits > before, 5000);
+        if (l.submits === before) { setActivity(null); return { heard: text, submitted: false }; }
+      }
+      return { heard: l.lastPrompt, submitted: true };
+    } catch (e) {
+      if (recording) { l.handle.write(' '); await wait(1500); l.handle.write('\x15'); }
+      if (l.activity === 'Listening…' || l.activity === 'Transcribing…') setActivity(null);
+      throw e;
+    } finally {
+      l.voiceBusy = false;
+      this.scheduleAnalyze(row.id);
+    }
   }
 
   /** Raw terminal input from the live terminal view. */
@@ -555,7 +655,7 @@ export class AgentManager extends EventEmitter {
     for (const n of added) {
       if (n.kind !== 'notice' || n.level !== 'block' || !row) continue;
       if (Date.now() - (Date.parse(n.ts) || 0) > 60_000) continue;
-      this.emit('toast', { level: 'warn', text: `${row.name}: ${n.text}`.slice(0, 160) });
+      this.emit('toast', { level: 'warn', text: plainText(`${row.name}: ${n.text}`).slice(0, 160) });
       void this.notify(id, { title: `${row.name}: blocked`, body: n.text.slice(0, 180), tag: `agent-${id}`, url: `/#/agent/${id}` });
     }
   }
@@ -596,7 +696,7 @@ export class AgentManager extends EventEmitter {
     }
     const quiet = Date.now() - l.lastOutputAt > 600;
     if (l.queue.length && !quiet) setTimeout(() => this.scheduleAnalyze(id), 700);
-    if (l.ready && quiet && !l.dialog && !l.closing && l.queue.length) {
+    if (l.ready && quiet && !l.dialog && !l.closing && !l.voiceBusy && l.queue.length) {
       const next = l.queue.shift()!;
       void this.typeText(id, next);
     }
@@ -632,6 +732,7 @@ export class AgentManager extends EventEmitter {
     this.store.updateAgent(id, { last_active: Date.now() });
     switch (ev) {
       case 'UserPromptSubmit':
+        if (l) { l.submits++; l.lastPrompt = String(p.prompt ?? ''); }
         if (l) { l.hookBusy = true; l.turnStart = Date.now(); l.activity = 'Thinking…'; }
         break;
       case 'PreToolUse':

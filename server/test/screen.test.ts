@@ -67,3 +67,31 @@ test('resumed conversation: old prompts between rules are not the input box', as
   const s = await load('resumed-loading.txt');
   assert.equal(s.ready(), false);
 });
+
+test('voice: recording shows REC and a level meter, and is not "ready" text', async () => {
+  const s = await load('voice-recording.txt');
+  assert.equal(s.recording(), true);
+  assert.equal(s.transcribing(), false);
+  assert.equal(s.dialog(), null);
+});
+
+test('voice: interim transcript while "Transcribing…" is up', async () => {
+  const s = await load('voice-transcribing.txt');
+  assert.equal(s.recording(), false);
+  assert.equal(s.transcribing(), true);
+  assert.equal(s.inputText(), 'Go to Git status on this folder.');
+});
+
+test('voice: a short transcript is left in the input box', async () => {
+  const s = await load('voice-short.txt');
+  assert.equal(s.recording(), false);
+  assert.equal(s.transcribing(), false);
+  assert.equal(s.inputText(), 'Hello there.');
+});
+
+test('auto-compact notice is a menu with three choices', async () => {
+  const d = (await load('autocompact.txt')).dialog();
+  assert.ok(d);
+  assert.deepEqual(d.options.map((o) => o.label), ['Apply (all models)', 'Apply (Opus 5.5 only)', 'Keep 1M']);
+  assert.match(d.body.join(' ') + d.title, /compact near 400k/);
+});

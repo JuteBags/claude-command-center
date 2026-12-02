@@ -21,7 +21,7 @@ export class TmuxBackend implements Backend {
   spawn(o: SpawnOptions): SessionHandle {
     const name = sessionName(o.id);
     const envArgs = Object.entries(o.env)
-      .filter(([k]) => k.startsWith('CCC_') || k === 'TERM' || k === 'COLORTERM')
+      .filter(([k]) => k.startsWith('CCC_') || k.startsWith('PULSE_') || k === 'TERM' || k === 'COLORTERM')
       .flatMap(([k, v]) => ['-e', `${k}=${v}`]);
     tmux(['new-session', '-d', '-s', name, '-x', String(o.cols), '-y', String(o.rows), '-c', o.cwd, ...envArgs, '--', o.file, ...o.args], o.env);
     this.configure(name);

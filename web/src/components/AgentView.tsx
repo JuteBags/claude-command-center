@@ -1,0 +1,596 @@
+// Depth 1: one agent. Header (who, what it's doing), panes Chat · Changes · Terminal, then what waits on
+// you docked above the composer so your thumb finds it in the same place every time.
+import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { api, loadChat, setFocus } from '../api.ts';
+import { getState, pendingApprovals, toast, useStore } from '../store.ts';
+import { MODE_LABEL, MODE_HINT, type AgentView as A, type ChatItem, type PermissionMode } from '../types.ts';
+import { ago, base, byAttention, changes, clock, diffCount, go, kTokens, pendingLabel, prettyActivity, shortPath, statusLine, toolDiff, useMedia, useTick, useVerbosity } from '../util.ts';
+import { Avatar } from './Avatar.tsx';
+import { ApprovalCard, DialogCard, Diff } from './Cards.tsx';
+import { Icon } from './Icon.tsx';
+import { Md } from './Md.tsx';
+import { Sheet } from './Sheet.tsx';
+import { Files } from './Files.tsx';
+const TerminalLazy = lazy(() => import('./Terminal.tsx').then((m) => ({ default: m.Terminal })));
+const Terminal = (p: { id: string; running: boolean; onWake: () => void }) => <Suspense fallback={<div className="term-wrap" />}><TerminalLazy {...p} /></Suspense>;
+
+type Pane = 'chat' | 'changes' | 'files' | 'terminal';
+
+export function AgentView({ id, pane, desktop }: { id: string; pane: Pane; desktop: boolean }) {
+  useTick();
+  const agent = useStore((s) => s.agents.find((a) => a.id === id || a.name === id));
+  const all = useStore((s) => s.agents);
+  const approvals = useStore(pendingApprovals);
+  const chat = useStore((s) => (agent ? s.chats[agent.id] : undefined));
+  const timeout = useStore((s) => s.config?.approvalTimeoutSec);
+  const wide = useMedia('(min-width: 1360px)');
+  const [menu, setMenu] = useState(false);
+  const v = useVerbosity();
+  const [split, setSplit] = useState(() => localStorage.getItem('ccc.split') === '1');
+
+  useEffect(() => {
+    if (!agent) return;
+    setFocus(agent.id);
+    if (!chat) void loadChat(agent.id);
+    if (agent.unread) void api.seen(agent.id);
+    return () => setFocus(null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [agent?.id]);
+
+  // Replies that arrive while you're reading are already seen.
+  useEffect(() => { if (agent?.unread && document.visibilityState === 'visible') void api.seen(agent.id); }, [agent?.unread, agent?.id]);
+
+  // Peers for ‹ ›: the same order as the roster, waiting first.
+  const peers = useMemo(() => all.filter((a) => a.status !== 'closed' || a.id === agent?.id).sort(byAttention), [all, agent?.id]);
+  const idx = agent ? peers.findIndex((p) => p.id === agent.id) : -1;
+  const step = (d: number) => { if (peers.length > 1) go(`agent/${peers[(idx + d + peers.length) % peers.length].id}${pane !== 'chat' ? `/${pane}` : ''}`, true); };
+
+  useEffect(() => {
+    const k = (e: KeyboardEvent) => {
+      if ((e.target as HTMLElement)?.closest('input, textarea, .xterm') || e.metaKey || e.ctrlKey || e.altKey) return;
+      if (e.key === '[') step(-1);
+      else if (e.key === ']') step(1);
+      else if (e.key === 't' || e.key === 'T') setPaneTo(pane === 'terminal' ? 'chat' : 'terminal');
+    };
+    window.addEventListener('keydown', k);
+    return () => window.removeEventListener('keydown', k);
+  });
+
+  if (!agent) {
+    return <div className="agent-missing"><p className="muted">No agent “{id}”. It may have been archived.</p><button className="btn" onClick={() => go('agents')}>All agents</button></div>;
+  }
+
+  const mine = approvals.filter((p) => p.agentId === agent.id).sort((a, b) => a.createdAt - b.createdAt);
+  const files = changes(chat ?? []);
+  const setPaneTo = (p: Pane) => {
+    if (p === 'terminal' && wide && desktop) { const v = !split; setSplit(v); localStorage.setItem('ccc.split', v ? '1' : '0'); if (pane === 'terminal') go(`agent/${agent.id}`, true); return; }
+    go(`agent/${agent.id}${p === 'chat' ? '' : `/${p}`}`, true);
+  };
+  const showSplit = split && wide && desktop;
+  const termTabOn = showSplit || pane === 'terminal';
+  const wake = () => void api.open(agent.id);
+
+  return (
+    <div className={`agent ${showSplit ? 'split' : ''}`}>
+      <header className="agent-head">
+        {!desktop ? <button className="icon-btn" onClick={() => (history.length > 1 ? history.back() : go('inbox'))} aria-label="Back"><Icon name="back" size={22} /></button> : null}
+        <Avatar agent={agent} size={desktop ? 40 : 36} waiting={!!mine.length} />
+        <div className="ah-text">
+          <h1 className="ah-name">{agent.name}{agent.label ? <span className="row-label">{agent.label}</span> : null}</h1>
+          <p className={`ah-status st-${mine.length || agent.dialog ? 'needs-you' : agent.status}`}>
+            <span className="st-dot" />{v === 'minimal' && (mine.length || agent.dialog) ? `Waiting on you · ${pendingLabel(mine.length, !!agent.dialog && !mine.length)}` : statusLine(agent, approvals)}
+          </p>
+        </div>
+        <div className="ah-actions">
+          {peers.length > 1 ? (
+            <span className="stepper">
+              <button className="icon-btn" onClick={() => step(-1)} aria-label="Previous agent" title="Previous agent  [ "><Icon name="back" size={18} /></button>
+              <span className="faint num small">{idx + 1}/{peers.length}</span>
+              <button className="icon-btn" onClick={() => step(1)} aria-label="Next agent" title="Next agent  ] "><Icon name="next" size={18} /></button>
+            </span>
+          ) : null}
+          <button className="icon-btn" onClick={() => setMenu(true)} aria-label="Agent menu"><Icon name="more" size={22} /></button>
+        </div>
+      </header>
+
+      {v !== 'minimal' ? <div className="ah-meta">
+        <span title={agent.cwd}><Icon name="folder" size={14} />{base(agent.cwd)}</span>
+        <span className={`mode-chip m-${agent.mode}`}>{MODE_LABEL[agent.mode]}</span>
+        {agent.model ? <span>{agent.model}</span> : null}
+        {agent.usage.contextTokens ? <span className="num" title="Context in use">{kTokens(agent.usage.contextTokens)} ctx</span> : null}
+        {agent.subagents.length ? <span>{agent.subagents.length} sub-agent{agent.subagents.length > 1 ? 's' : ''}</span> : null}
+        {agent.background ? <span>{agent.background}</span> : null}
+      </div> : null}
+
+      <nav className="tabs" aria-label="View">
+        <button aria-current={pane === 'chat' ? 'page' : undefined} onClick={() => setPaneTo('chat')}><Icon name="chat" size={16} />Chat</button>
+        <button aria-current={pane === 'changes' ? 'page' : undefined} onClick={() => setPaneTo('changes')}>
+          <Icon name="files" size={16} />Changes{files.length ? <span className="tab-count num">{files.length}</span> : null}
+        </button>
+        <button aria-current={pane === 'files' ? 'page' : undefined} onClick={() => setPaneTo('files')}><Icon name="folder" size={16} />Files</button>
+        <button aria-current={termTabOn ? 'page' : undefined} onClick={() => setPaneTo('terminal')} title="Terminal  T"><Icon name="terminal" size={16} />Terminal</button>
+      </nav>
+
+      <div className="agent-body">
+        <div className="agent-main">
+          {pane === 'terminal' && !showSplit
+            ? <Terminal id={agent.id} running={agent.running} onWake={wake} />
+            : pane === 'changes' ? <Changes files={files} cwd={agent.cwd} loading={!chat} />
+            : pane === 'files' ? <Files agentId={agent.id} cwd={agent.cwd} desktop={desktop} />
+            : <Chat items={chat} agent={agent} />}
+          {(pane !== 'terminal' || showSplit) && pane !== 'files' ? (
+            <div className="dock">
+              {mine.map((a, i) => <ApprovalCard key={a.id} a={a} agent={agent} compact={v !== 'detailed' && i > 0} hotkeys={desktop && i === 0} timeoutSec={timeout} />)}
+              {agent.dialog && !mine.length ? <DialogCard key={agent.dialog.key} agent={agent} dialog={agent.dialog} /> : null}
+              {!mine.length && !agent.dialog ? <NextUp current={agent.id} /> : null}
+              <Composer agent={agent} desktop={desktop} />
+            </div>
+          ) : null}
+        </div>
+        {showSplit ? <aside className="agent-term"><Terminal id={agent.id} running={agent.running} onWake={wake} /></aside> : null}
+      </div>
+
+      {menu ? <AgentMenu agent={agent} onClose={() => setMenu(false)} /> : null}
+    </div>
+  );
+}
+
+// ---------- chat ----------
+
+type Tool = Extract<ChatItem, { kind: 'tool' }>;
+type Block = { kind: 'item'; item: ChatItem } | { kind: 'steps'; id: string; items: Tool[] };
+function blocks(items: ChatItem[]): Block[] {
+  const out: Block[] = [];
+  for (const it of items) {
+    if (it.kind === 'tool') {
+      const last = out[out.length - 1];
+      if (last?.kind === 'steps') last.items.push(it); else out.push({ kind: 'steps', id: it.id, items: [it] });
+    } else out.push({ kind: 'item', item: it });
+  }
+  return out;
+}
+
+/** A turn: what you asked, the work in between, and the final reply (the last assistant message). */
+interface Turn { id: string; ask: ChatItem | null; work: ChatItem[]; final: Extract<ChatItem, { kind: 'assistant' }> | null; notices: ChatItem[]; done: boolean; ms: number }
+function turns(items: ChatItem[], live: boolean): Turn[] {
+  const out: Turn[] = [];
+  let cur: Turn | null = null;
+  for (const it of items) {
+    if (it.kind === 'user' || it.kind === 'command') { cur = { id: it.id, ask: it, work: [], final: null, notices: [], done: false, ms: 0 }; out.push(cur); continue; }
+    if (!cur) { cur = { id: `pre-${it.id}`, ask: null, work: [], final: null, notices: [], done: false, ms: 0 }; out.push(cur); }
+    if (it.kind === 'turn') { cur.done = true; cur.ms = it.ms; cur = null; continue; }
+    if (it.kind === 'notice') { cur.notices.push(it); continue; }
+    cur.work.push(it);
+  }
+  // The final reply is the last assistant message of a finished turn. The turn still running has none yet.
+  out.forEach((t, i) => {
+    if (live && i === out.length - 1 && !t.done) return;
+    for (let j = t.work.length - 1; j >= 0; j--) {
+      const w = t.work[j];
+      if (w.kind === 'assistant') { t.final = w; t.work = t.work.filter((x) => x !== w); break; }
+      if (w.kind === 'tool') break; // ended on a tool: nothing to promote
+    }
+  });
+  return out;
+}
+
+function took(t: Turn): number {
+  if (t.ms) return t.ms;
+  const start = t.ask ? Date.parse(t.ask.ts) : NaN;
+  const end = Date.parse((t.final ?? t.work[t.work.length - 1])?.ts ?? '');
+  return Number.isFinite(start) && Number.isFinite(end) ? Math.max(0, end - start) : 0;
+}
+function dur(ms: number) {
+  const s = Math.round(ms / 1000);
+  if (s < 60) return `${s}s`;
+  const m = Math.floor(s / 60);
+  return m < 60 ? `${m}m ${s % 60 ? `${s % 60}s` : ''}`.trim() : `${Math.floor(m / 60)}h ${m % 60}m`;
+}
+
+function Chat({ items, agent }: { items: ChatItem[] | undefined; agent: A }) {
+  const scroller = useRef<HTMLDivElement>(null);
+  const stick = useRef(true);
+  const [below, setBelow] = useState(false);
+  const live = agent.status === 'working' || agent.status === 'starting' || agent.status === 'needs-you';
+  const ts = useMemo(() => turns(items ?? [], live), [items, live]);
+
+  useLayoutEffect(() => {
+    const el = scroller.current; if (!el) return;
+    if (stick.current) el.scrollTop = el.scrollHeight; else setBelow(true);
+  }, [ts.length, items]);
+  useLayoutEffect(() => { stick.current = true; const el = scroller.current; if (el) el.scrollTop = el.scrollHeight; }, [agent.id]);
+  // An image that finishes loading grows the log: stay pinned to the bottom if we were there.
+  useEffect(() => {
+    const f = () => { const el = scroller.current; if (el && stick.current) el.scrollTop = el.scrollHeight; };
+    window.addEventListener('ccc:grew', f);
+    return () => window.removeEventListener('ccc:grew', f);
+  }, []);
+
+  const onScroll = () => {
+    const el = scroller.current!;
+    stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+    if (stick.current) setBelow(false);
+  };
+  const toEnd = () => { const el = scroller.current!; el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' }); setBelow(false); };
+
+  return (
+    <div className="chat" ref={scroller} onScroll={onScroll}>
+      <div className="chat-inner">
+        {!items ? <p className="faint center">Loading…</p> : null}
+        {items && !items.length ? (
+          <div className="chat-empty">
+            <Avatar agent={agent} size={56} />
+            <p className="muted">{agent.status === 'closed' ? 'Asleep. Send a message to wake it.' : 'Nothing yet. Say what it should do.'}</p>
+          </div>
+        ) : null}
+        {ts.map((t, i) => <TurnView key={t.id} t={t} agent={agent} running={live && i === ts.length - 1 && !t.done} />)}
+        {live && !ts.length ? (
+          <Progress agent={agent} steps={0} since={ts[ts.length - 1]?.ask?.ts} />
+        ) : null}
+      </div>
+      {below ? <button className="jump" onClick={toEnd}><Icon name="down" size={16} />New</button> : null}
+    </div>
+  );
+}
+
+/** After you answer, the next agent that waits on you, one tap away. */
+function NextUp({ current }: { current: string }) {
+  const approvals = useStore(pendingApprovals);
+  const next = useStore((s) => s.agents.filter((a) => a.id !== current && (a.dialog || approvals.some((p) => p.agentId === a.id)))
+    .sort((a, b) => (a.needsSince ?? a.lastActive) - (b.needsSince ?? b.lastActive))[0]);
+  if (!next) return null;
+  const n = approvals.filter((p) => p.agentId === next.id).length;
+  return (
+    <button className="next-up" onClick={() => go(`agent/${next.id}`, true)}>
+      <Avatar agent={next} size={26} waiting /><span>Next: {next.name}</span>
+      <span className="pill p-need">{pendingLabel(n, !!next.dialog && !n)}</span><Icon name="next" size={15} />
+    </button>
+  );
+}
+
+function latestNote(work: ChatItem[]): string | null {
+  for (let i = work.length - 1; i >= 0; i--) { const w = work[i]; if (w.kind === 'assistant') return w.text; }
+  return null;
+}
+
+function TurnView({ t, agent, running }: { t: Turn; agent: A; running: boolean }) {
+  const [open, setOpen] = useState(false);
+  const tools = t.work.filter((w): w is Tool => w.kind === 'tool');
+  const fileBase = agent.id;
+  return (
+    <section className="turn">
+      {t.ask ? <Msg it={t.ask} fileBase={fileBase} /> : null}
+      {t.notices.map((n) => n.kind === 'notice' ? <p key={n.id} className={`notice n-${n.level}`}><Icon name="shield" size={15} />{n.text}</p> : null)}
+      {running ? (
+        <>
+          <Progress agent={agent} steps={tools.length} since={t.ask?.ts} open={open} onToggle={() => setOpen(!open)} />
+          {open ? <Timeline work={t.work} agent={agent} /> : null}
+          {/* While it runs (or waits on you), its latest note stays readable: it often says why it stopped. */}
+          {!open && latestNote(t.work) ? <div className="msg assistant latest"><Md text={latestNote(t.work)!} fileBase={fileBase} /></div> : null}
+        </>
+      ) : t.work.length ? (
+        <div className={`worked ${open ? 'open' : ''}`}>
+          <button className="worked-head" onClick={() => setOpen(!open)} aria-expanded={open}>
+            <Icon name={open ? 'down' : 'next'} size={14} />
+            <span>Worked{took(t) ? ` for ${dur(took(t))}` : ''}</span>
+            {tools.length ? <span className="faint">· {tools.length} step{tools.length > 1 ? 's' : ''}</span> : null}
+            <WorkSummary tools={tools} />
+          </button>
+          {open ? <Timeline work={t.work} agent={agent} /> : null}
+        </div>
+      ) : null}
+      {t.final ? <div className="msg assistant final"><Md text={t.final.text} fileBase={fileBase} /></div> : null}
+    </section>
+  );
+}
+
+function WorkSummary({ tools }: { tools: Tool[] }) {
+  const diff = tools.reduce((acc, t) => { const d = toolDiff(t.name, t.input); if (d) { const c = diffCount(d); acc.add += c.add; acc.del += c.del; } return acc; }, { add: 0, del: 0 });
+  const errs = tools.filter((t) => t.error).length;
+  return (
+    <>
+      {diff.add || diff.del ? <span className="num small"><span className="plus">+{diff.add}</span> <span className="minus">−{diff.del}</span></span> : null}
+      {errs ? <span className="err small">{errs} failed</span> : null}
+    </>
+  );
+}
+
+/** The live strip while a turn runs: what it is doing now, how long, how many steps. Tap for the timeline. */
+function Progress({ agent, steps, since, open, onToggle }: { agent: A; steps: number; since?: string; open?: boolean; onToggle?: () => void }) {
+  useTick(1000);
+  const v = useVerbosity();
+  const elapsed = since ? Date.now() - Date.parse(since) : 0;
+  const waiting = agent.status === 'needs-you';
+  return (
+    <button className={`progress ${waiting ? 'wait' : ''}`} onClick={onToggle} disabled={!onToggle} aria-expanded={open}>
+      {waiting ? <span className="st-dot" /> : <span className="spin" />}
+      <span className="progress-now">{waiting ? 'Waiting for you' : v !== 'minimal' && agent.activity ? prettyActivity(agent.activity, agent.cwd) : 'Working'}</span>
+      <span className="faint small num">{[steps ? `${steps} step${steps > 1 ? 's' : ''}` : '', elapsed > 1500 ? dur(elapsed) : ''].filter(Boolean).join(' · ')}</span>
+      {onToggle && steps ? <Icon name={open ? 'up' : 'down'} size={14} /> : null}
+      {!waiting ? <span className="progress-bar" /> : null}
+    </button>
+  );
+}
+
+/** Everything between your message and the final reply, in order: interim notes and tool steps. */
+function Timeline({ work, agent }: { work: ChatItem[]; agent: A }) {
+  return (
+    <div className="timeline">
+      {blocks(work).map((b) => (b.kind === 'steps'
+        ? <Steps key={b.id} items={b.items} cwd={agent.cwd} />
+        : <Msg key={b.item.id} it={b.item} fileBase={agent.id} interim />))}
+    </div>
+  );
+}
+
+function Msg({ it, fileBase, interim }: { it: ChatItem; fileBase: string; interim?: boolean }) {
+  if (it.kind === 'user') return <div className="msg user"><div className="bubble"><Md text={it.text} fileBase={fileBase} /></div><time className="faint small">{clock(it.ts)}</time></div>;
+  if (it.kind === 'assistant') return <div className={`msg assistant ${interim ? 'interim' : ''}`}><Md text={it.text} fileBase={fileBase} /></div>;
+  if (it.kind === 'command') return <div className="msg command"><span className="cmd-chip">{it.text}</span></div>;
+  if (it.kind === 'system') return <p className="msg system faint small">{it.text}</p>;
+  return null;
+}
+
+const TOOL_WORD: Record<string, string> = { Bash: 'Ran', PowerShell: 'Ran', Read: 'Read', Edit: 'Edited', MultiEdit: 'Edited', Write: 'Wrote', Grep: 'Searched', Glob: 'Listed', WebFetch: 'Fetched', WebSearch: 'Searched web', Agent: 'Sub-agent', Task: 'Sub-agent', TodoWrite: 'Todos' };
+
+const PENDING_WORD: Record<string, string> = { Bash: 'Running', PowerShell: 'Running', Read: 'Reading', Edit: 'Editing', MultiEdit: 'Editing', Write: 'Writing', Grep: 'Searching', Glob: 'Listing', WebFetch: 'Fetching', WebSearch: 'Searching web', Agent: 'Sub-agent', Task: 'Sub-agent' };
+
+function Steps({ items, cwd }: { items: Tool[]; cwd: string }) {
+  const [open, setOpen] = useState(false);
+  const counts = new Map<string, number>();
+  for (const t of items) counts.set(t.name, (counts.get(t.name) ?? 0) + 1);
+  const errs = items.filter((t) => t.error).length;
+  const diff = items.reduce((acc, t) => { const d = toolDiff(t.name, t.input); if (d) { const c = diffCount(d); acc.add += c.add; acc.del += c.del; } return acc; }, { add: 0, del: 0 });
+  if (items.length === 1) return <div className="steps one"><Step t={items[0]} cwd={cwd} /></div>;
+  return (
+    <div className={`steps ${open ? 'open' : ''}`}>
+      <button className="steps-head" onClick={() => setOpen(!open)} aria-expanded={open}>
+        <span>{items.length} steps</span>
+        <span className="faint">{[...counts].map(([n, c]) => `${TOOL_WORD[n] ?? n.replace(/^mcp__/, '')}${c > 1 ? ` ×${c}` : ''}`).join(' · ')}</span>
+        {diff.add || diff.del ? <span className="num small"><span className="plus">+{diff.add}</span> <span className="minus">−{diff.del}</span></span> : null}
+        {errs ? <span className="err small">{errs} failed</span> : null}
+        <Icon name={open ? 'up' : 'down'} size={15} />
+      </button>
+      {open ? <div className="steps-list">{items.map((t) => <Step key={t.id} t={t} cwd={cwd} />)}</div> : null}
+    </div>
+  );
+}
+
+function Step({ t, cwd }: { t: Extract<ChatItem, { kind: 'tool' }>; cwd: string }) {
+  const [open, setOpen] = useState(false);
+  const d = toolDiff(t.name, t.input);
+  const c = d ? diffCount(d) : null;
+  const isCmd = t.name === 'Bash' || t.name === 'PowerShell';
+  const label = typeof t.input?.file_path === 'string' ? shortPath(t.input.file_path, cwd) : t.summary;
+  const tail = !d && t.result ? t.result.trim().split('\n').slice(-1)[0]?.slice(0, 80) : '';
+  return (
+    <div className={`step ${t.error ? 'is-err' : ''}`}>
+      <button className="step-head" onClick={() => setOpen(!open)} aria-expanded={open}>
+        {t.result === undefined && !t.error ? <span className="spin step-spin" aria-label="Running" /> : null}
+        <span className="step-tool">{t.result === undefined && !t.error ? (PENDING_WORD[t.name] ?? t.name.replace(/^mcp__/, '')) : (TOOL_WORD[t.name] ?? t.name.replace(/^mcp__/, ''))}</span>
+        <span className={`step-what ${isCmd ? 'mono' : ''}`}>{label}</span>
+        {c ? <span className="num small"><span className="plus">+{c.add}</span> <span className="minus">−{c.del}</span></span> : null}
+        {!open && tail && isCmd ? <span className="step-tail faint small">{tail}</span> : null}
+      </button>
+      {open ? (
+        <div className="step-body">
+          {d ? <Diff lines={d} /> : null}
+          {isCmd ? <pre className="cmd"><code>{String(t.input?.command ?? '')}</code></pre> : null}
+          {t.result && !d ? <pre className={`out ${t.error ? 'err' : ''}`}><code>{t.result.length > 6000 ? t.result.slice(0, 6000) + '\n…' : t.result}</code></pre> : null}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+// ---------- changes ----------
+
+function Changes({ files, cwd, loading }: { files: ReturnType<typeof changes>; cwd: string; loading: boolean }) {
+  const [open, setOpen] = useState<string | null>(null);
+  if (loading) return <div className="changes"><p className="faint center">Loading…</p></div>;
+  if (!files.length) return <div className="changes"><p className="empty muted">No files changed in this conversation yet.</p></div>;
+  const tot = files.reduce((a, f) => ({ add: a.add + f.add, del: a.del + f.del }), { add: 0, del: 0 });
+  return (
+    <div className="changes">
+      <p className="changes-sum"><span>{files.length} file{files.length > 1 ? 's' : ''}</span><span className="num"><span className="plus">+{tot.add}</span> <span className="minus">−{tot.del}</span></span></p>
+      <div className="list">
+        {files.map((f) => (
+          <div key={f.path} className={`file ${open === f.path ? 'open' : ''}`}>
+            <button className="file-head" onClick={() => setOpen(open === f.path ? null : f.path)} aria-expanded={open === f.path}>
+              <span className="file-name">{base(f.path)}</span>
+              <span className="file-dir faint">{shortPath(f.path, cwd).replace(/[^/\\]*$/, '')}</span>
+              <span className="num small"><span className="plus">+{f.add}</span> <span className="minus">−{f.del}</span></span>
+              <span className="faint small">{ago(f.last)}</span>
+            </button>
+            {open === f.path ? <div className="file-body">{f.edits.map((e) => <Diff key={e.id} lines={e.diff} />)}</div> : null}
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+// ---------- composer ----------
+
+interface Cmd { name: string; description: string; source: 'built-in' | 'user' | 'project' | 'skill' }
+/** Used when the daemon can't list commands (older daemon, demo): Claude Code's common built-ins. */
+const BUILTINS: Cmd[] = [
+  ['compact', 'Summarise the conversation to free up context'], ['clear', 'Start a fresh conversation'], ['model', 'Switch the model'],
+  ['context', 'Show what fills the context window'], ['cost', 'Tokens and cost so far'], ['review', 'Review a pull request'],
+  ['rename', 'Rename this session'], ['resume', 'Resume an earlier session'], ['mcp', 'Manage MCP servers'], ['memory', 'Edit memory files'],
+  ['permissions', 'Allow / ask / deny rules'], ['status', 'Version, model, account'], ['todos', 'Show the todo list'],
+].map(([name, description]) => ({ name, description, source: 'built-in' as const }));
+const cmdCache = new Map<string, Cmd[]>();
+
+function useCommands(id: string) {
+  const [cmds, setCmds] = useState<Cmd[]>(() => cmdCache.get(id) ?? BUILTINS);
+  useEffect(() => {
+    if (cmdCache.has(id)) return;
+    let live = true;
+    api.commands(id).then((c) => { const list = c.length ? c : BUILTINS; cmdCache.set(id, list); if (live) setCmds(list); }).catch(() => {});
+    return () => { live = false; };
+  }, [id]);
+  return cmds;
+}
+
+function matchCommands(cmds: Cmd[], q: string): Cmd[] {
+  const s = q.toLowerCase();
+  const starts = cmds.filter((c) => c.name.toLowerCase().startsWith(s));
+  const inName = cmds.filter((c) => !starts.includes(c) && c.name.toLowerCase().includes(s));
+  const inDesc = s.length > 1 ? cmds.filter((c) => !starts.includes(c) && !inName.includes(c) && c.description.toLowerCase().includes(s)) : [];
+  return [...starts, ...inName, ...inDesc].slice(0, 40);
+}
+
+function Composer({ agent, desktop }: { agent: A; desktop: boolean }) {
+  const key = `ccc.draft.${agent.id}`;
+  const [text, setText] = useState(() => { try { return sessionStorage.getItem(key) ?? ''; } catch { return ''; } });
+  const [sel, setSel] = useState(0);
+  const [dismissed, setDismissed] = useState(false);
+  const ta = useRef<HTMLTextAreaElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
+  const coarse = useMedia('(pointer: coarse)');
+  const cmds = useCommands(agent.id);
+  useEffect(() => { try { sessionStorage.setItem(key, text); } catch { /* ignore */ } }, [key, text]);
+  useEffect(() => { setText(() => { try { return sessionStorage.getItem(key) ?? ''; } catch { return ''; } }); }, [key]);
+  useLayoutEffect(() => {
+    const el = ta.current; if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = `${Math.min(el.scrollHeight, Math.round(innerHeight * 0.4))}px`;
+  }, [text]);
+
+  const asleep = agent.status === 'closed';
+  const busy = agent.status === 'working';
+  const typingCmd = /^\/\S*$/.test(text);
+  const matches = typingCmd && !dismissed ? matchCommands(cmds, text.slice(1)) : [];
+  const exact = matches.length === 1 && `/${matches[0].name}` === text;
+  const open = matches.length > 0 && !exact;
+  const s = Math.min(sel, Math.max(0, matches.length - 1));
+  useEffect(() => { setSel(0); }, [text]);
+  useEffect(() => { if (!typingCmd) setDismissed(false); }, [typingCmd]);
+  useEffect(() => { listRef.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest' }); }, [s, open]);
+
+  const pick = (c: Cmd) => { setText(`/${c.name} `); setDismissed(true); ta.current?.focus(); };
+  const send = async () => {
+    const t = text.trim(); if (!t) return;
+    setText('');
+    navigator.vibrate?.(8);
+    try { await api.send(agent.id, t); if (busy) toast(`Queued for ${agent.name}`); } catch { setText(t); }
+    ta.current?.focus();
+  };
+
+  return (
+    <div className="composer-wrap">
+      {open ? (
+        <div className="slash" role="listbox" aria-label="Commands" ref={listRef}>
+          {matches.map((c, i) => (
+            <button key={`${c.source}:${c.name}`} role="option" aria-selected={i === s} className={i === s ? 'sel' : ''}
+              onMouseDown={(e) => e.preventDefault()} onMouseEnter={() => setSel(i)} onClick={() => pick(c)}>
+              <span className="slash-name">/{c.name}</span>
+              <span className="slash-desc">{c.description}</span>
+              {c.source !== 'built-in' ? <span className="slash-src">{c.source}</span> : null}
+            </button>
+          ))}
+        </div>
+      ) : null}
+      <form className="composer" onSubmit={(e) => { e.preventDefault(); void send(); }}>
+        <textarea ref={ta} rows={1} value={text} onChange={(e) => setText(e.target.value)}
+          placeholder={asleep ? `Message wakes ${agent.name}` : busy ? `Queue a message for ${agent.name}` : `Message ${agent.name}`}
+          aria-label={`Message ${agent.name}`} enterKeyHint={coarse ? 'enter' : 'send'}
+          aria-autocomplete="list" aria-expanded={open}
+          onKeyDown={(e) => {
+            if (open) {
+              if (e.key === 'ArrowDown') { e.preventDefault(); setSel((s + 1) % matches.length); return; }
+              if (e.key === 'ArrowUp') { e.preventDefault(); setSel((s - 1 + matches.length) % matches.length); return; }
+              if (e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey)) { e.preventDefault(); pick(matches[s]); return; }
+              if (e.key === 'Escape') { e.preventDefault(); setDismissed(true); return; }
+            }
+            if (e.key === 'Enter' && !e.shiftKey && !coarse && !e.nativeEvent.isComposing) { e.preventDefault(); void send(); }
+            if (e.key === 'Escape' && busy && !text) { e.preventDefault(); void api.key(agent.id, 'esc'); }
+          }} />
+        <div className="composer-row">
+          <div className="composer-tools">
+            {busy ? <button type="button" className="chip" onClick={() => void api.key(agent.id, 'esc')} title="Interrupt (Esc)"><Icon name="stop" size={14} />Stop</button> : null}
+            {agent.queued ? <span className="faint small">{agent.queued} queued</span> : null}
+            {desktop && !text ? <span className="faint small hint">Enter sends · Shift+Enter new line · / for commands</span> : null}
+          </div>
+          <button className="send" disabled={!text.trim()} aria-label="Send"><Icon name="send" size={18} /></button>
+        </div>
+      </form>
+    </div>
+  );
+}
+
+// ---------- the ⋯ menu ----------
+
+/** Wait until Claude has really exited (close() returns as soon as /exit is typed). */
+function untilClosed(id: string, ms = 30000) {
+  return new Promise<void>((resolve, reject) => {
+    const t0 = Date.now();
+    const tick = () => {
+      const a = getState().agents.find((x) => x.id === id);
+      if (!a || a.status === 'closed') return resolve();
+      if (a.dialog) { toast(`${a.name} asks something before closing`); return reject(new Error('dialog')); }
+      if (Date.now() - t0 > ms) { toast(`${a.name} did not close; try Kill`, 'warn'); return reject(new Error('timeout')); }
+      setTimeout(tick, 300);
+    };
+    tick();
+  });
+}
+
+function AgentMenu({ agent, onClose }: { agent: A; onClose: () => void }) {
+  const modes = useStore((s) => s.config?.modes ?? (['manual', 'acceptEdits', 'plan', 'auto', 'bypassPermissions'] as PermissionMode[]));
+  const [edit, setEdit] = useState<null | 'rename' | 'label' | 'fork' | 'mode'>(null);
+  const [val, setVal] = useState('');
+  const run = async (f: () => Promise<unknown>, msg?: string) => { try { await f(); if (msg) toast(msg); onClose(); } catch { /* toast shown */ } };
+  const asleep = agent.status === 'closed';
+
+  if (edit === 'mode') {
+    return (
+      <Sheet title={`Wake ${agent.name} in…`} onClose={onClose}>
+        <div className="menu">
+          {modes.map((m) => (
+            <button key={m} className="menu-item" onClick={() => void run(async () => { if (!asleep) { await api.close(agent.id); await untilClosed(agent.id); } await api.open(agent.id, m); }, `${agent.name}: ${MODE_LABEL[m]}`)}>
+              <span className={`mode-chip m-${m}`}>{MODE_LABEL[m]}</span><span className="faint small">{MODE_HINT[m]}</span>
+            </button>
+          ))}
+        </div>
+      </Sheet>
+    );
+  }
+  if (edit) {
+    const titles = { rename: 'Rename', label: 'Label', fork: 'Fork into a new agent' };
+    const submit = () => {
+      const v = val.trim();
+      if (edit === 'rename' && v) void run(() => api.rename(agent.id, v), `Renamed to ${v}`);
+      if (edit === 'label') void run(() => api.prefs(agent.id, { label: v || null }));
+      if (edit === 'fork' && v) void run(async () => { const f = await api.fork(agent.id, v); go(`agent/${f.id}`); }, `Forked as ${v}`);
+    };
+    return (
+      <Sheet title={titles[edit]} onClose={onClose}>
+        <form className="form" onSubmit={(e) => { e.preventDefault(); submit(); }}>
+          <input autoFocus value={val} onChange={(e) => setVal(e.target.value)} placeholder={edit === 'label' ? 'e.g. release 2.5' : 'name'} aria-label={titles[edit]} />
+          <button className="btn primary block">{edit === 'fork' ? 'Fork' : 'Save'}</button>
+        </form>
+      </Sheet>
+    );
+  }
+  return (
+    <Sheet title={agent.name} onClose={onClose}>
+      <div className="menu">
+        {asleep ? <button className="menu-item" onClick={() => void run(() => api.open(agent.id), `${agent.name} is waking`)}><Icon name="power" />Wake</button> : null}
+        <button className="menu-item" onClick={() => void run(() => api.prefs(agent.id, { pinned: !agent.pinned }))}><Icon name="pin" />{agent.pinned ? 'Unpin' : 'Pin'}</button>
+        <button className="menu-item" onClick={() => void run(() => api.prefs(agent.id, { notify: !agent.notify }))}><Icon name={agent.notify ? 'bellOff' : 'bell'} />{agent.notify ? 'Mute notifications' : 'Notify me'}</button>
+        <button className="menu-item" onClick={() => { setVal(agent.name); setEdit('rename'); }}><Icon name="edit" />Rename</button>
+        <button className="menu-item" onClick={() => { setVal(agent.label ?? ''); setEdit('label'); }}><Icon name="key" />Label</button>
+        <button className="menu-item" onClick={() => { setVal(`${agent.name}-2`); setEdit('fork'); }}><Icon name="fork" />Fork</button>
+        <button className="menu-item" onClick={() => setEdit('mode')}><Icon name="shield" />Change mode<span className="faint small push">{MODE_LABEL[agent.mode]}</span></button>
+        <button className="menu-item" onClick={() => void run(() => navigator.clipboard.writeText(`cd "${agent.cwd}" && claude --resume ${agent.sessionId}`), 'Resume command copied')}><Icon name="copy" />Copy resume command</button>
+        <div className="menu-sep" />
+        {!asleep ? <button className="menu-item" onClick={() => void run(() => api.close(agent.id), `${agent.name} is going to sleep`)}><Icon name="moon" />Sleep<span className="faint small push">sends /exit</span></button> : null}
+        {!asleep ? <button className="menu-item danger" onClick={() => void run(() => api.close(agent.id, 'kill'), `${agent.name} killed`)}><Icon name="x" />Kill now</button> : null}
+        {asleep ? <button className="menu-item" onClick={() => void run(async () => { await api.archive(agent.id); go('agents'); }, `${agent.name} hidden`)}><Icon name="archive" />Hide from list</button> : null}
+      </div>
+    </Sheet>
+  );
+}
+

@@ -1,0 +1,32 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { parseWav, leadIn, RATE } from '../voice.ts';
+
+function wav(pcm: Buffer, rate = RATE, channels = 1, bits = 16): Buffer {
+  const h = Buffer.alloc(44);
+  h.write('RIFF', 0); h.writeUInt32LE(36 + pcm.length, 4); h.write('WAVE', 8);
+  h.write('fmt ', 12); h.writeUInt32LE(16, 16); h.writeUInt16LE(1, 20); h.writeUInt16LE(channels, 22);
+  h.writeUInt32LE(rate, 24); h.writeUInt32LE(rate * channels * bits / 8, 28); h.writeUInt16LE(channels * bits / 8, 32); h.writeUInt16LE(bits, 34);
+  h.write('data', 36); h.writeUInt32LE(pcm.length, 40);
+  return Buffer.concat([h, pcm]);
+}
+
+test('parseWav returns the PCM of a 16 kHz mono WAV', () => {
+  const pcm = Buffer.from([1, 0, 2, 0, 3, 0]);
+  assert.deepEqual(parseWav(wav(pcm)), pcm);
+});
+
+test('parseWav refuses other formats', () => {
+  assert.throws(() => parseWav(wav(Buffer.alloc(4), 48000)), /16 kHz/);
+  assert.throws(() => parseWav(wav(Buffer.alloc(4), RATE, 2)), /mono/);
+  assert.throws(() => parseWav(Buffer.from('hello world, not audio at all, really not.....')), /not a WAV/);
+});
+
+test('lead-in tone is 1.2 s, quiet, and fades in and out', () => {
+  const t = leadIn();
+  assert.equal(t.length, Math.round(1.2 * RATE) * 2);
+  let peak = 0;
+  for (let i = 0; i < t.length; i += 2) peak = Math.max(peak, Math.abs(t.readInt16LE(i)));
+  assert.ok(peak <= 0.2 * 32767 + 1 && peak > 0.15 * 32767);
+  assert.equal(t.readInt16LE(0), 0);
+});

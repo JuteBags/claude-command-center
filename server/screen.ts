@@ -68,12 +68,35 @@ export class Screen {
     // The input box is the LAST pair of rules on screen with a ❯ line between them, and only the
     // status footer below it. Old prompts in a resumed conversation also start with ❯, so they don't count.
     const rules: number[] = [];
-    lines.forEach((l, i) => { if (isRuleish(l)) rules.push(i); });
+    // A long voice level meter (❯ ▁▂▃…) is made of box characters too; it is input, not a rule.
+    lines.forEach((l, i) => { if (isRuleish(l) && !/^\s*❯/.test(l)) rules.push(i); });
     if (rules.length < 2) return false;
     const bottom = rules[rules.length - 1], top = rules[rules.length - 2];
     if (bottom - top > 8) return false;
     const below = lines.slice(bottom + 1).filter((l) => l.trim()).length;
     return below <= 4 && /^\s*❯/.test(lines[top + 1] ?? '');
+  }
+
+  /** Text in the input box (after ❯), or null when the input box isn't the last thing on screen. */
+  inputText(lines = this.lines()): string | null {
+    const rules: number[] = [];
+    lines.forEach((l, i) => { if (isRuleish(l) && !/^\s*❯/.test(l)) rules.push(i); });
+    if (rules.length < 2) return null;
+    const bottom = rules[rules.length - 1], top = rules[rules.length - 2];
+    if (bottom - top > 12 || !/^\s*❯/.test(lines[top + 1] ?? '')) return null;
+    return lines.slice(top + 1, bottom).map((l, i) => (i === 0 ? l.replace(/^\s*❯\s?/, '') : l.trim())).join('\n').trim();
+  }
+
+  /** Claude's /voice is recording: the input box shows a level meter (❯ ▁▂▃…) instead of text. */
+  recording(lines = this.lines()): boolean {
+    const t = this.inputText(lines);
+    if (t !== null && t !== '' && /^[▁▂▃▄▅▆▇█\s]+$/.test(t)) return true;
+    return lines.some((l) => /●\s*REC\b/.test(l));
+  }
+
+  /** Claude is turning a recording into text (the input box holds interim text until this goes away). */
+  transcribing(lines = this.lines()): boolean {
+    return lines.some((l) => /^\s{20,}Transcribing…\s*$/.test(l));
   }
 
   /** The status lines under the prompt box (mode, background tasks, cost…). */

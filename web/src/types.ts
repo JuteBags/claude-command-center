@@ -1,0 +1,68 @@
+// Mirrors of the daemon's view types (server/agents.ts, transcript.ts, screen.ts, host.ts).
+export type Status = 'starting' | 'needs-you' | 'working' | 'idle' | 'closing' | 'closed';
+export type PermissionMode = 'manual' | 'acceptEdits' | 'plan' | 'auto' | 'bypassPermissions';
+export type RiskTag = 'cant-undo' | 'leaves-box' | 'installs' | 'privileged' | 'secrets' | 'changes-files';
+
+export interface DialogOption { index: number; label: string; checkbox: boolean; checked: boolean }
+export interface Dialog { key: string; title: string; body: string[]; options: DialogOption[]; cursor: number; multi: boolean; footer: string }
+export interface Usage { contextTokens: number; outputTokens: number; model?: string }
+export interface Subagent { id: string; type: string; startedAt: number }
+
+export interface AgentView {
+  id: string; name: string; cwd: string; sessionId: string; mode: PermissionMode; model: string | null;
+  createdAt: number; lastActive: number; lastText: string | null; status: Status; running: boolean;
+  activity: string | null; dialog: Dialog | null; footer: string[]; usage: Usage; subagents: Subagent[];
+  needsSince: number | null; queued: number; background: string | null; pinned: boolean; notify: boolean;
+  label: string | null; unread: boolean; seenAt: number;
+  /** Fixed at creation: icon index (0-23) and hue index (0-11). */
+  look?: { icon: number; hue: number };
+}
+
+export interface ApprovalView {
+  id: string; agentId: string; agentName: string; tool: string; summary: string; input: any;
+  canAlways: boolean; alwaysLabel: string; risk: RiskTag[]; quickAllow: boolean; createdAt: number;
+}
+
+export type ChatItem =
+  | { kind: 'user'; id: string; ts: string; text: string }
+  | { kind: 'assistant'; id: string; ts: string; text: string }
+  | { kind: 'command'; id: string; ts: string; text: string }
+  | { kind: 'tool'; id: string; ts: string; name: string; summary: string; input: any; result?: string; error?: boolean; agentType?: string }
+  | { kind: 'system'; id: string; ts: string; text: string }
+  /** End of a turn, from Claude's own turn_duration record. */
+  | { kind: 'turn'; id: string; ts: string; ms: number }
+  /** A blocked or denied tool call (deny rule, hook, classifier), shown inline. */
+  | { kind: 'notice'; id: string; ts: string; level: 'block' | 'ask' | 'info'; text: string };
+
+export interface HostInfo {
+  label: string; platform: string; cpuPct: number; cpus: number; memUsed: number; memTotal: number;
+  disks: { path: string; free: number; total: number }[];
+  gpus: { name: string; memUsed: number; memTotal: number; util: number }[];
+  health: { name: string; ok: boolean; ms: number }[];
+  uptime: number;
+}
+
+export interface ServerConfig {
+  hostLabel: string; workRoot: string; defaultMode: PermissionMode; modes: PermissionMode[];
+  backend: string; approvalTimeoutSec: number;
+  /** Voice notes available (Linux box with PulseAudio); voiceReason says why not. */
+  voice?: boolean; voiceReason?: string | null;
+}
+
+export interface AuditRow { id: number; ts: number; actor: string; action: string; agent_id: string | null; detail: string | null }
+
+export const MODE_LABEL: Record<PermissionMode, string> = {
+  manual: 'Ask', acceptEdits: 'Accept edits', plan: 'Plan', auto: 'Auto', bypassPermissions: 'Bypass',
+};
+export const MODE_HINT: Record<PermissionMode, string> = {
+  manual: 'Asks you before every edit and command.',
+  acceptEdits: 'Edits files on its own; asks before commands.',
+  plan: 'Reads and plans only; changes nothing until you approve the plan.',
+  auto: 'Decides on its own; still asks for risky actions.',
+  bypassPermissions: 'Skips your ask rules; may still ask for some tools. Deny rules still apply.',
+};
+export const RISK_LABEL: Record<RiskTag, string> = {
+  'cant-undo': "can't undo", 'leaves-box': 'leaves this box', installs: 'installs software',
+  privileged: 'needs root', secrets: 'touches secrets', 'changes-files': 'changes files',
+};
+export const DANGER: RiskTag[] = ['cant-undo', 'leaves-box', 'installs', 'privileged', 'secrets'];

@@ -1,0 +1,136 @@
+// Voice notes through Claude Code's own dictation (/voice), not Whisper.
+//
+// Claude records with SoX (`rec`), which reads from PulseAudio. We run a private PulseAudio daemon with one
+// null sink per agent; each agent's mic is that sink's monitor (PULSE_SOURCE), so playing a phone recording
+// into the sink is the same as speaking into the agent's microphone. Recipe tested on the box by ih-pm:
+//  - module-null-sink, not module-pipe-source: a null sink streams silence when idle, so `rec` never stalls;
+//  - the daemon lives in the agents' tmux server (survives SSH logout; systemd-user units don't without linger);
+//  - Claude drops the first ~1 s of speech, so every clip starts with a quiet 1.2 s tone.
+// Linux + tmux only. Elsewhere `available` is false and the UI hides the mic.
+import { execFileSync, spawn } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import { CCC_HOME } from './config.ts';
+
+export const RATE = 16000;
+const PULSE_SESSION = 'ccc-pulse';
+const sinkName = (id: string) => `ccc_${id}`;
+
+/** Mono 16-bit PCM at 16 kHz from a WAV file. Anything else is refused (the browser converts first). */
+export function parseWav(buf: Buffer): Buffer {
+  if (buf.length < 44 || buf.toString('ascii', 0, 4) !== 'RIFF' || buf.toString('ascii', 8, 12) !== 'WAVE') throw new Error('not a WAV file');
+  let off = 12, fmtOk = false;
+  while (off + 8 <= buf.length) {
+    const id = buf.toString('ascii', off, off + 4);
+    const size = buf.readUInt32LE(off + 4);
+    const body = off + 8;
+    if (id === 'fmt ') {
+      const format = buf.readUInt16LE(body), channels = buf.readUInt16LE(body + 2), rate = buf.readUInt32LE(body + 4), bits = buf.readUInt16LE(body + 14);
+      if (format !== 1 || channels !== 1 || rate !== RATE || bits !== 16) throw new Error(`need 16 kHz mono 16-bit PCM, got format ${format}, ${channels} ch, ${rate} Hz, ${bits} bit`);
+      fmtOk = true;
+    } else if (id === 'data') {
+      if (!fmtOk) throw new Error('WAV data before fmt');
+      return buf.subarray(body, Math.min(buf.length, body + size) & ~1);
+    }
+    off = body + size + (size & 1);
+  }
+  throw new Error('WAV has no data');
+}
+
+/** Quiet 440 Hz lead-in that wakes Claude's recorder so the first words aren't clipped. */
+export function leadIn(seconds = 1.2, amp = 0.2): Buffer {
+  const n = Math.round(seconds * RATE);
+  const out = Buffer.alloc(n * 2);
+  const fade = Math.round(0.02 * RATE);
+  for (let i = 0; i < n; i++) {
+    const env = Math.min(1, i / fade, (n - 1 - i) / fade);
+    out.writeInt16LE(Math.round(Math.sin((2 * Math.PI * 440 * i) / RATE) * amp * env * 32767), i * 2);
+  }
+  return out;
+}
+
+export const silence = (seconds: number) => Buffer.alloc(Math.round(seconds * RATE) * 2);
+
+function has(bin: string): boolean {
+  try { execFileSync('sh', ['-c', `command -v ${bin}`], { stdio: 'ignore' }); return true; } catch { return false; }
+}
+
+export class VoiceRig {
+  available: boolean;
+  /** Why voice is off, for the UI. */
+  reason: string | null;
+  private dir = path.join(CCC_HOME, 'pulse');
+  private sock = path.join(CCC_HOME, 'pulse', 'native');
+
+  constructor(backend: 'pty' | 'tmux', enabled: boolean | 'auto') {
+    let reason: string | null = null;
+    if (enabled === false) reason = 'turned off in config';
+    else if (process.platform !== 'linux') reason = 'voice needs the Linux box';
+    else if (backend !== 'tmux') reason = 'voice needs the tmux backend';
+    else for (const b of ['pulseaudio', 'pactl', 'pacat', 'rec']) if (!has(b)) { reason = `${b} is not installed`; break; }
+    this.available = reason === null;
+    this.reason = reason;
+  }
+
+  /** Extra environment for an agent so its microphone is its own sink. */
+  env(id: string): Record<string, string> {
+    if (!this.available) return {};
+    return { PULSE_SERVER: `unix:${this.sock}`, PULSE_SOURCE: `${sinkName(id)}.monitor` };
+  }
+
+  private pactl(args: string[]): string {
+    return execFileSync('pactl', args, { encoding: 'utf8', env: { ...process.env, PULSE_SERVER: `unix:${this.sock}` }, timeout: 5000 });
+  }
+
+  private running(): boolean {
+    try { this.pactl(['info']); return true; } catch { return false; }
+  }
+
+  /** Start the private PulseAudio daemon (in the agents' tmux server) if it isn't up. */
+  async ensureDaemon() {
+    if (this.running()) return;
+    fs.mkdirSync(this.dir, { recursive: true, mode: 0o700 });
+    fs.chmodSync(this.dir, 0o700);
+    try { fs.rmSync(this.sock, { force: true }); } catch { /* stale socket */ }
+    const q = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
+    const cmd = `XDG_RUNTIME_DIR=${q(this.dir)} exec pulseaudio -n --daemonize=no --exit-idle-time=-1 --use-pid-file=no --disallow-exit `
+      + `-L ${q(`module-native-protocol-unix socket=${this.sock} auth-anonymous=1`)}`;
+    try { execFileSync('tmux', ['-L', 'ccc', 'kill-session', '-t', PULSE_SESSION], { stdio: 'ignore' }); } catch { /* none */ }
+    execFileSync('tmux', ['-L', 'ccc', 'new-session', '-d', '-s', PULSE_SESSION, 'sh', '-c', cmd]);
+    for (let i = 0; i < 30; i++) {
+      if (this.running()) return;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    throw new Error('the PulseAudio daemon did not start');
+  }
+
+  /** One null sink per agent; its monitor is the agent's mic. */
+  async ensureSink(id: string) {
+    await this.ensureDaemon();
+    if (this.pactl(['list', 'short', 'sinks']).split('\n').some((l) => l.split('\t')[1] === sinkName(id))) return;
+    this.pactl(['load-module', 'module-null-sink', `sink_name=${sinkName(id)}`, `rate=${RATE}`, 'channels=1']);
+  }
+
+  /** Play PCM into the agent's mic, in real time. Resolves when it has all been played. */
+  play(id: string, pcm: Buffer): Promise<void> {
+    return new Promise((resolve, reject) => {
+      const p = spawn('pacat', ['--playback', '--raw', `--device=${sinkName(id)}`, '--format=s16le', `--rate=${RATE}`, '--channels=1'], {
+        env: { ...process.env, PULSE_SERVER: `unix:${this.sock}` }, stdio: ['pipe', 'ignore', 'pipe'],
+      });
+      let err = '';
+      p.stderr.on('data', (d) => { err += d; });
+      p.on('error', reject);
+      p.on('exit', (code) => (code === 0 ? resolve() : reject(new Error(`pacat exited ${code}: ${err.trim().slice(0, 200)}`))));
+      p.stdin.on('error', () => { /* reported by exit */ });
+      p.stdin.end(pcm);
+    });
+  }
+
+  dropSink(id: string) {
+    if (!this.available || !this.running()) return;
+    try {
+      const line = this.pactl(['list', 'short', 'modules']).split('\n').find((l) => l.includes(`sink_name=${sinkName(id)}`));
+      if (line) this.pactl(['unload-module', line.split('\t')[0]]);
+    } catch { /* gone */ }
+  }
+}

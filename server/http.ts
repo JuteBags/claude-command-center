@@ -13,6 +13,7 @@ import { AgentManager, HttpError } from './agents.ts';
 import { hostInfo, type HostInfo } from './host.ts';
 import * as files from './files.ts';
 import { slashCommands } from './commands.ts';
+import { parseWav } from './voice.ts';
 import { claudeConfigDir } from './config.ts';
 
 export interface RuleSet { allow: string[]; ask: string[]; deny: string[] }
@@ -47,6 +48,17 @@ function cookie(req: http.IncomingMessage, name: string): string | undefined {
 function json(res: http.ServerResponse, status: number, body: unknown) {
   res.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store' });
   res.end(JSON.stringify(body));
+}
+
+async function readRaw(req: http.IncomingMessage, limit: number): Promise<Buffer> {
+  let size = 0;
+  const chunks: Buffer[] = [];
+  for await (const c of req) {
+    size += (c as Buffer).length;
+    if (size > limit) throw new HttpError(413, 'body too large');
+    chunks.push(c as Buffer);
+  }
+  return Buffer.concat(chunks);
 }
 
 async function readBody(req: http.IncomingMessage, limit = 1_000_000): Promise<any> {
@@ -90,7 +102,7 @@ export function startServer(cfg: Config, secrets: Secrets, store: Store, mgr: Ag
     if (m === 'GET' && p === '/api/state') {
       return json(res, 200, {
         agents: mgr.views(), approvals: mgr.approvalViews(), host,
-        config: { hostLabel: cfg.hostLabel, workRoot: cfg.workRoot, defaultMode: cfg.defaultMode, modes: cfg.allowedModes, backend: cfg.backend, approvalTimeoutSec: cfg.approvalTimeoutSec },
+        config: { voice: mgr.voice.available, voiceReason: mgr.voice.reason, hostLabel: cfg.hostLabel, workRoot: cfg.workRoot, defaultMode: cfg.defaultMode, modes: cfg.allowedModes, backend: cfg.backend, approvalTimeoutSec: cfg.approvalTimeoutSec },
         // Shown when Bypass is picked: these "ask first" rules are skipped in bypass (deny rules still apply).
         bypassSkips: rulesFrom(path.join(claudeConfigDir(), 'settings.json'))?.ask ?? [],
         vapidPublicKey: secrets.vapidPublicKey, pushSubscriptions: pusher.count(),
@@ -143,6 +155,14 @@ export function startServer(cfg: Config, secrets: Secrets, store: Store, mgr: Ag
           throw e;
         }
       }
+    }
+    r = /^\/api\/agents\/([^/]+)\/voice$/.exec(p);
+    if (m === 'POST' && r) {
+      // Body: a 16 kHz mono 16-bit WAV (the web app converts the phone's recording). Up to 3 minutes.
+      const wav = await readRaw(req, 44 + 180 * 16000 * 2 + 1024);
+      let pcm: Buffer;
+      try { pcm = parseWav(wav); } catch (e: any) { throw new HttpError(415, e.message); }
+      return json(res, 200, await mgr.dictate(decodeURIComponent(r[1]), pcm));
     }
     r = /^\/api\/agents\/([^/]+)\/chat$/.exec(p);
     if (m === 'GET' && r) return json(res, 200, mgr.chat(decodeURIComponent(r[1])));

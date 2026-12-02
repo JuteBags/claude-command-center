@@ -1,0 +1,186 @@
+import { useEffect, useState, useSyncExternalStore } from 'react';
+import type { AgentView, ApprovalView, ChatItem } from './types.ts';
+
+// ---------- routing (hash, so the phone's back button and push links just work) ----------
+export type Route = { tab: 'inbox' | 'agents' | 'box'; agent: string | null; pane: 'chat' | 'changes' | 'files' | 'terminal' };
+
+export function parseHash(h = location.hash): Route {
+  const parts = h.replace(/^#\/?/, '').split('/').filter(Boolean);
+  if (parts[0] === 'agent' && parts[1]) {
+    const pane = parts[2] === 'terminal' || parts[2] === 'changes' || parts[2] === 'files' ? parts[2] : 'chat';
+    const tab = (sessionStorage.getItem('ccc.tab') as Route['tab']) || 'inbox';
+    return { tab, agent: decodeURIComponent(parts[1]), pane };
+  }
+  const tab = parts[0] === 'agents' || parts[0] === 'box' ? parts[0] : 'inbox';
+  return { tab, agent: null, pane: 'chat' };
+}
+export function go(to: string, replace = false) {
+  const h = to.startsWith('#') ? to : `#/${to}`;
+  if (replace) history.replaceState(null, '', h); else location.hash = h;
+  if (replace) window.dispatchEvent(new HashChangeEvent('hashchange'));
+}
+export function useRoute(): Route {
+  const [r, setR] = useState(parseHash);
+  useEffect(() => {
+    const f = () => setR(parseHash());
+    window.addEventListener('hashchange', f);
+    return () => window.removeEventListener('hashchange', f);
+  }, []);
+  useEffect(() => { if (!r.agent) sessionStorage.setItem('ccc.tab', r.tab); }, [r.tab, r.agent]);
+  return r;
+}
+
+// ---------- media ----------
+export function useMedia(q: string) {
+  const [m, setM] = useState(() => matchMedia(q).matches);
+  useEffect(() => {
+    const mq = matchMedia(q);
+    const f = () => setM(mq.matches);
+    mq.addEventListener('change', f);
+    return () => mq.removeEventListener('change', f);
+  }, [q]);
+  return m;
+}
+/** Re-render every `ms` so relative times stay true. */
+export function useTick(ms = 15000) {
+  const [, set] = useState(0);
+  useEffect(() => { const t = setInterval(() => set((x) => x + 1), ms); return () => clearInterval(t); }, [ms]);
+}
+
+// ---------- formatting ----------
+export function ago(t: number | string | null | undefined): string {
+  if (!t) return '';
+  const ms = Date.now() - (typeof t === 'string' ? Date.parse(t) : t);
+  const s = Math.max(0, Math.round(ms / 1000));
+  if (s < 45) return 'now';
+  const m = Math.round(s / 60);
+  if (m < 60) return `${m}m`;
+  const h = Math.round(m / 60);
+  if (h < 24) return `${h}h`;
+  const d = Math.round(h / 24);
+  if (d < 7) return `${d}d`;
+  return new Date(Date.now() - ms).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+}
+export function clock(t: string | number) {
+  return new Date(t).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
+}
+export function bytes(n: number) {
+  if (n >= 1e12) return `${(n / 1e12).toFixed(n >= 1e13 ? 0 : 1)} TB`;
+  if (n >= 1e9) return `${(n / 1e9).toFixed(n >= 1e10 ? 0 : 1)} GB`;
+  return `${Math.round(n / 1e6)} MB`;
+}
+export const kTokens = (n: number) => (n >= 1000 ? `${Math.round(n / 1000)}k` : `${n}`);
+export const base = (p: string) => p.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || p;
+export function shortPath(p: string, cwd?: string) {
+  if (cwd && p.startsWith(cwd)) return p.slice(cwd.length).replace(/^[\\/]/, '') || base(p);
+  return p.replace(/^\/home\/[^/]+/, '~').replace(/^[A-Z]:\\Users\\[^\\]+/i, '~');
+}
+
+/** Suggest an agent name from what it should do: two meaningful words, kebab-case. */
+const STOP = new Set('a an the to of in on for and or with from into my our this that it is be please can you could fix add make build write run check update find'.split(' '));
+export function suggestName(task: string, taken: Set<string>): string {
+  const words = task.toLowerCase().replace(/[^a-z0-9\s-]/g, ' ').split(/\s+/).filter((w) => w && !STOP.has(w) && w.length > 1);
+  let n = words.slice(0, 2).join('-').slice(0, 30) || 'agent';
+  if (!/^[a-z0-9]/.test(n)) n = `a-${n}`;
+  let out = n, i = 2;
+  while (taken.has(out)) out = `${n}-${i++}`;
+  return out;
+}
+
+// ---------- ordering: the cost of waiting decides the order ----------
+export const RANK: Record<AgentView['status'], number> = { 'needs-you': 0, working: 1, starting: 2, closing: 3, idle: 4, closed: 5 };
+export function byAttention(a: AgentView, b: AgentView) {
+  return RANK[a.status] - RANK[b.status]
+    || (a.status === 'needs-you' ? (a.needsSince ?? 0) - (b.needsSince ?? 0) : 0)
+    || Number(b.unread) - Number(a.unread)
+    || Number(b.pinned) - Number(a.pinned)
+    || b.lastActive - a.lastActive;
+}
+
+/** What the agent is doing, in a few words. */
+export function statusLine(a: AgentView, approvals: ApprovalView[]): string {
+  const ap = approvals.find((x) => x.agentId === a.id);
+  if (ap) {
+    const verb: Record<string, string> = { Bash: 'run', PowerShell: 'run', Edit: 'edit', MultiEdit: 'edit', Write: 'create', NotebookEdit: 'edit', WebFetch: 'fetch', WebSearch: 'search' };
+    return `Wants to ${verb[ap.tool] ?? `use ${ap.tool.replace(/^mcp__/, '')}`} ${shortPath(ap.summary, a.cwd)}`;
+  }
+  if (a.dialog) return a.dialog.title;
+  switch (a.status) {
+    case 'working': return a.activity ? prettyActivity(a.activity, a.cwd) : 'Working';
+    case 'starting': return 'Starting';
+    case 'closing': return 'Closing';
+    case 'closed': return 'Asleep';
+    default: return a.queued ? `${a.queued} queued` : 'Idle';
+  }
+}
+export function prettyActivity(s: string, cwd?: string) {
+  return s.replace(/^(\w+) (.+)$/, (_m, t: string, rest: string) => `${t} ${shortPath(rest, cwd)}`);
+}
+
+// ---------- diffs ----------
+export interface DiffLine { t: '+' | '-' | ' '; s: string }
+export function lineDiff(a: string, b: string): DiffLine[] {
+  const x = a.split('\n'), y = b.split('\n');
+  if (x.length * y.length > 40000) return [...x.map((s) => ({ t: '-' as const, s })), ...y.map((s) => ({ t: '+' as const, s }))];
+  const L = Array.from({ length: x.length + 1 }, () => new Array<number>(y.length + 1).fill(0));
+  for (let i = x.length - 1; i >= 0; i--) for (let j = y.length - 1; j >= 0; j--)
+    L[i][j] = x[i] === y[j] ? L[i + 1][j + 1] + 1 : Math.max(L[i + 1][j], L[i][j + 1]);
+  const out: DiffLine[] = [];
+  let i = 0, j = 0;
+  while (i < x.length && j < y.length) {
+    if (x[i] === y[j]) { out.push({ t: ' ', s: x[i] }); i++; j++; }
+    else if (L[i + 1][j] >= L[i][j + 1]) out.push({ t: '-', s: x[i++] });
+    else out.push({ t: '+', s: y[j++] });
+  }
+  while (i < x.length) out.push({ t: '-', s: x[i++] });
+  while (j < y.length) out.push({ t: '+', s: y[j++] });
+  return out;
+}
+/** The diff a tool call makes, if it edits a file. */
+export function toolDiff(name: string, input: any): DiffLine[] | null {
+  if (!input || typeof input !== 'object') return null;
+  if (name === 'Edit' && typeof input.old_string === 'string') return lineDiff(input.old_string, input.new_string ?? '');
+  if (name === 'MultiEdit' && Array.isArray(input.edits)) return input.edits.flatMap((e: any) => lineDiff(String(e.old_string ?? ''), String(e.new_string ?? '')));
+  if (name === 'Write' && typeof input.content === 'string') return input.content.split('\n').map((s: string) => ({ t: '+' as const, s }));
+  return null;
+}
+export const diffCount = (d: DiffLine[]) => ({ add: d.filter((l) => l.t === '+').length, del: d.filter((l) => l.t === '-').length });
+
+/** Files this conversation changed, newest first, with every edit to each. */
+export function changes(items: ChatItem[]) {
+  const files = new Map<string, { path: string; edits: { id: string; ts: string; diff: DiffLine[] }[]; add: number; del: number; last: string }>();
+  for (const it of items) {
+    if (it.kind !== 'tool' || it.error) continue;
+    const d = toolDiff(it.name, it.input);
+    const p = it.input?.file_path;
+    if (!d || typeof p !== 'string') continue;
+    const f = files.get(p) ?? { path: p, edits: [], add: 0, del: 0, last: it.ts };
+    const c = diffCount(d);
+    f.edits.push({ id: it.id, ts: it.ts, diff: d }); f.add += c.add; f.del += c.del; f.last = it.ts;
+    files.set(p, f);
+  }
+  return [...files.values()].sort((a, b) => Date.parse(b.last) - Date.parse(a.last));
+}
+
+
+
+// ---------- verbosity (per device): how much detail the lists and cards show ----------
+export type Verbosity = 'minimal' | 'normal' | 'detailed';
+const vSubs = new Set<() => void>();
+export function getVerbosity(): Verbosity {
+  try { const v = localStorage.getItem('ccc.verbosity'); return v === 'normal' || v === 'detailed' ? v : 'minimal'; } catch { return 'minimal'; }
+}
+export function setVerbosity(v: Verbosity) {
+  try { localStorage.setItem('ccc.verbosity', v); } catch { /* private mode */ }
+  for (const f of vSubs) f();
+}
+export function useVerbosity(): Verbosity {
+  return useSyncExternalStore((f) => { vSubs.add(f); return () => { vSubs.delete(f); }; }, getVerbosity);
+}
+/** "2 permissions", "1 question": the bare count of what an agent waits on. */
+export function pendingLabel(approvals: number, question: boolean) {
+  const parts: string[] = [];
+  if (approvals) parts.push(`${approvals} permission${approvals > 1 ? 's' : ''}`);
+  if (question) parts.push('1 question');
+  return parts.join(' · ');
+}

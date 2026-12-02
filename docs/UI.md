@@ -19,12 +19,25 @@ This file covers where each thing sits, how deep you go to reach it, and how it 
   | Amber | `#f2b445` | waiting on you: a pulsing ring, card edges, the badge |
   | Blue | `#6ea8ff` | working: a rotating arc |
   | Green | `#6fcf8e` | a new result, and additions in diffs |
-  | Red | `#f27373` | risky actions, failures, deletions |
+  | Red | `#f78a8a` | risky actions, failures, deletions |
 
 - **Every agent has a face:** its own pictogram on its own coloured tile, from a set of 24 pictograms and
   12 hues. Faces are handed out in creation order, so no two agents share a pictogram, and a face survives
   a rename. The status ring sits around the tile.
 - **Where to change it:** all tokens are on `:root` in `web/src/styles.css`.
+
+## Verbosity: minimal by default
+
+Lots of empty space, and only the bare facts. You choose how much detail in Box → Display. The choice is
+stored per device.
+
+| | Inbox / lists / board | Approvals | Agent header |
+|---|---|---|---|
+| **Minimal** (default) | One row per agent with a count pill: "2 permissions", "1 question", "New", "working" | Full card only inside the agent | "Waiting on you · 1 permission" |
+| **Normal** | One-line cards: the command or file, plus Allow / Deny | One line; tap for detail | Status line and meta |
+| **Detailed** | Full cards: commands, diffs, 4-line replies with a reply box | Full | Status line and meta |
+
+The safety rule holds in every mode: you can only allow something whose full text is on screen.
 
 ## Depth budget
 
@@ -33,23 +46,46 @@ Nothing is deeper than that.
 
 | Depth | Where | What you do there |
 |---|---|---|
-| **0: Inbox** (phone home) / **Board** (desktop home) | The first screen | Allow / Always / Deny an approval, pick an option in a mirrored Claude menu, reply to a finished agent, stop a working one (Esc). The desktop board shows every agent as a tile: its face, what it's doing, its last reply. |
-| **1: Agent** | One tap from any row, card or tile | Chat · Changes · Terminal tabs, the composer, and what waits on you docked above the composer. |
+| **0: Inbox** (phone home) / **Board** (desktop home) | The first screen | What waits on you, as counts (Minimal) or answerable cards (Normal / Detailed). The board shows every agent as a tile. |
+| **1: Agent** | One tap from any row, card or tile | Chat · Changes · Files · Terminal tabs, the composer, and what waits on you docked above the composer. After you answer, "Next: <agent> · 1 permission" takes you to the next one. |
 | **Sheet** | Slides over depth 0 or 1, never replaces it | New agent, the agent's ⋯ menu (pin, mute, rename, label, fork, change mode, copy resume command, sleep, kill, hide), folder picker, ⌘K palette. Closed by swipe-down, Esc or a tap outside; you land where you were. |
 
 There is no depth 2. Details open **in place** (vertical drill-down):
 
-- **Tool steps:** consecutive tool calls fold into one line ("5 steps · Ran ×3 · Edited ×2 · +6 −1"). Tap
-  it to list the steps; tap a step to see its command, diff or output.
+- **Turns:** each message you send starts a turn.
+  - While it runs, one progress strip shows: what it's doing (hidden in Minimal), the step count and the
+    elapsed time. Its latest note stays readable under the strip.
+  - When the reply lands, all the work folds into one closed line, "Worked for 2m · 9 steps · +12 −3",
+    and the reply shows as formatted Markdown.
+  - Turns split on Claude's own `turn_duration` marker.
+- **Tool steps:** inside a turn, consecutive tool calls fold into one line. Tap a step to see its command,
+  diff or output.
+- **Blocks:** a deny-rule hit or a hook block shows as a red inline notice, always visible. It is also sent as
+  a toast and a push.
+- **Markdown answers:** agents are told to answer in Markdown and to embed images as
+  `![caption](/abs/path)`. Images load through the daemon and open full size on tap. Remote images are never
+  auto-loaded. Links to files open in the Files tab.
+- **Files:** browse the agent's folder (crumbs, folders first), read any file with line numbers, preview
+  Markdown, and view images.
+  - Edit text files: Ctrl+S saves. A save is refused (409) if the file changed on disk; you can then reload
+    or overwrite.
+  - CRLF endings are kept. Binary files are detected from their content and can't be edited.
+  - Unsaved edits survive a tab switch.
 - **Changes:** every file the conversation touched, with +/− counts. Tap a file to see its diffs.
-- **Approvals:** *Deny* denies at once. The *…* next to it opens a reason field inside the card, with
-  *Deny* and *Deny and stop*.
+- **Approvals:** *Deny* denies at once. *Reason* opens a reason field inside the card, with *Deny* and
+  *Deny and stop*.
+  - MCP tools (e.g. Claude in Chrome's `javascript_tool`) show their input in full: code fields as code,
+    the rest as name / value lines.
+- **Menus:**
+  - Claude's own action row ("Enable selected") is used; no extra Submit.
+  - The cancel button says what Esc does ("Reject all").
+  - *Terminal* is always there for free-text answers.
 - **Results:** the last reply is clamped to 4 lines. Tap to expand; the reply box is already there.
 
 **Horizontal moves** are only between peers:
 
 - the sections: Inbox · Agents · Box;
-- Chat · Changes · Terminal inside an agent;
+- Chat · Changes · Files · Terminal inside an agent;
 - ‹ › (or `[` `]`) to step to the previous or next agent, waiting ones first. This is on desktop only. On
   a phone, Back returns to the list at the same place.
 
@@ -76,13 +112,16 @@ open.
 |---|---|
 | `⌘K` / `Ctrl K` | Palette: jump to an agent, run an action, new agent |
 | `N` | New agent |
-| `1` `2` | Allow / Always on the top approval, **only if it has no risk tag**, so a stray key never allows `git push` or `rm` |
-| `3` | Deny the top approval |
+| `1` `2` | Allow / Always, **only on an approval whose full card is on screen and has no risk tag** |
+| `3` | Deny that approval |
 | `[` `]` | Previous / next agent |
 | `T` | Toggle the terminal |
 | `Esc` | Close the sheet; on a phone, go back |
 
-In the composer, Enter sends and Shift+Enter adds a new line; `/` suggests slash commands. On a phone,
+In the composer, Enter sends and Shift+Enter adds a new line.
+- `/` opens the real command list for that agent: built-ins plus the user's and the project's commands and
+  skills.
+- The list filters as you type; ↑ ↓ move, Enter or Tab pick, Esc closes. On a phone,
 Enter adds a new line and the send button sends. Drafts are kept per agent.
 
 ## Feel
@@ -95,6 +134,9 @@ Enter adds a new line and the send button sends. Drafts are kept per agent.
   - Presses scale to .97; sheets slide in over 240 ms.
   - Nothing else animates in. `prefers-reduced-motion` keeps the content and drops the travel.
 - **Never stuck.** Every menu Claude draws is mirrored as buttons, and the live terminal is one tap away.
+- **Bypass:** it skips your "ask first" rules, but Claude may still ask for some tools (e.g. MCP); those
+  reach you as cards or menus. Deny rules always apply and show as notices. This was verified on a real
+  agent: an edit and a command raised no cards, and `rm` was blocked by a deny rule and shown as a notice.
 - **Phone-safe.** Targets are at least 44 px; the layout uses `100dvh` and safe-area insets; the app is
   installable (manifest with PNG icons and a "New agent" shortcut, service worker for push).
 
@@ -102,4 +144,4 @@ Enter adds a new line and the send button sends. Drafts are kept per agent.
 
 Open the app with `?demo` to run it on sample data with no daemon: every button works against a local
 simulation. Use it for design review and screenshots. Deep links: `#/inbox`, `#/agents`, `#/box`, `#/new`,
-`#/agent/<id>[/changes|/terminal]`.
+`#/agent/<id>[/changes|/files|/terminal]`.

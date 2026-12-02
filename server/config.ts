@@ -38,6 +38,8 @@ export interface Config {
   terminal: { cols: number; rows: number };
   /** Added to every agent's system prompt (empty string to turn off). */
   appendSystemPrompt: string;
+  /** Voice notes through Claude's own /voice dictation (Linux + tmux + PulseAudio). 'auto' = on when possible. */
+  voice: boolean | 'auto';
 }
 
 export interface Secrets {
@@ -70,6 +72,7 @@ export function defaultConfig(): Config {
     gpu: 'auto',
     health: [],
     terminal: { cols: 120, rows: 40 },
+    voice: 'auto',
     appendSystemPrompt: 'You are being supervised from a phone through Claude Command Center. Write your final answer to the user in Markdown: short headings, lists and tables where they help. To show an image (a chart, screenshot or plot you made or found), embed it with its absolute path, like ![caption](/absolute/path/to/image.png), so it shows inline without the user opening files.',
   };
 }

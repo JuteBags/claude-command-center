@@ -1,0 +1,204 @@
+// The Files tab: browse the agent's folder, read any file, edit text files. Phone: list, then file (Back
+// returns to the list). Desktop: list beside the file. Markdown previews; images show; edits save with a
+// conflict check so you never overwrite what the agent just wrote.
+import { useEffect, useRef, useState } from 'react';
+import { api, type FileList } from '../api.ts';
+import { toast } from '../store.ts';
+import { ago, base } from '../util.ts';
+import { Icon } from './Icon.tsx';
+import { Md } from './Md.tsx';
+
+const IMG = /\.(png|jpe?g|gif|webp|svg|bmp|ico)$/i;
+const size = (n: number) => (n >= 1e6 ? `${(n / 1e6).toFixed(1)} MB` : n >= 1e3 ? `${Math.round(n / 1e3)} KB` : `${n} B`);
+/** Paths are relative to the agent's folder: '.' is its root, 'src/app' a sub-folder. */
+const join = (dir: string, name: string) => (!dir || dir === '.' ? name : `${dir.replace(/\/+$/, '')}/${name}`);
+
+export function Files({ agentId, cwd, desktop }: { agentId: string; cwd: string; desktop: boolean }) {
+  const key = `ccc.files.${agentId}`;
+  const [dir, setDir] = useState<string>(() => sessionStorage.getItem(key) || '.');
+  const [list, setList] = useState<FileList | null>(null);
+  const [err, setErr] = useState('');
+  const [file, setFile] = useState<string | null>(() => sessionStorage.getItem(`${key}.file`));
+
+  const load = async (p: string) => {
+    setErr('');
+    try { const l = await api.files(agentId, p); setList(l); setDir(l.path); sessionStorage.setItem(key, l.path); }
+    catch (e: any) { setErr(e?.status === 404 ? 'File browsing needs the latest daemon.' : e?.message ?? 'Cannot read this folder'); }
+  };
+  useEffect(() => { void load(dir); }, [agentId]); // eslint-disable-line react-hooks/exhaustive-deps
+  const open = (p: string | null) => { setFile(p); if (p) sessionStorage.setItem(`${key}.file`, p); else sessionStorage.removeItem(`${key}.file`); };
+
+  const crumbs = (() => {
+    const out: { name: string; path: string }[] = [{ name: base(list?.root ?? cwd), path: '.' }];
+    let acc = '.';
+    for (const r of (list?.path ?? dir).split('/').filter((x) => x && x !== '.')) { acc = join(acc, r); out.push({ name: r, path: acc }); }
+    return out;
+  })();
+
+  const browser = (
+    <div className="fx-list">
+      <div className="fx-crumbs" role="navigation" aria-label="Folder">
+        {list?.parent ? <button className="icon-btn" onClick={() => void load(list.parent!)} aria-label="Up one folder"><Icon name="back" size={16} /></button> : null}
+        <div className="fx-crumb-row">
+          {crumbs.map((c, i) => (
+            <span key={c.path} className="fx-crumb">
+              {i ? <span className="faint">/</span> : null}
+              <button onClick={() => void load(c.path)} aria-current={i === crumbs.length - 1 ? 'page' : undefined}>{c.name}</button>
+            </span>
+          ))}
+        </div>
+        <button className="icon-btn" onClick={() => void load(dir)} aria-label="Refresh" title="Refresh"><Icon name="refresh" size={16} /></button>
+      </div>
+      {err ? <p className="empty muted">{err}</p> : !list ? <p className="faint center pad">Loading…</p> : (
+        <div className="fx-entries" role="list">
+          {list.entries.map((e) => {
+            const p = join(list.path, e.name);
+            return (
+              <button key={e.name} role="listitem" className={`fx-entry ${file === p ? 'sel' : ''} ${e.dir ? 'dir' : ''}`}
+                onClick={() => (e.dir ? void load(p) : open(p))}>
+                <Icon name={e.dir ? 'folder' : IMG.test(e.name) ? 'image' : 'files'} size={17} />
+                <span className="fx-name">{e.name}</span>
+                {!e.dir ? <span className="faint small num">{size(e.size)}</span> : null}
+                <span className="faint small num fx-when">{ago(e.mtime)}</span>
+              </button>
+            );
+          })}
+          {!list.entries.length ? <p className="faint small pad">Empty folder.</p> : null}
+        </div>
+      )}
+    </div>
+  );
+
+  if (!desktop) {
+    return <div className="fx">{file ? <Viewer agentId={agentId} path={file} onBack={() => open(null)} /> : browser}</div>;
+  }
+  return (
+    <div className="fx desk">
+      {browser}
+      <div className="fx-view">
+        {file ? <Viewer agentId={agentId} path={file} /> : <div className="fx-none"><Icon name="files" size={28} /><p className="muted">Pick a file to read or edit it.</p></div>}
+      </div>
+    </div>
+  );
+}
+
+function Viewer({ agentId, path, onBack }: { agentId: string; path: string; onBack?: () => void }) {
+  const [doc, setDoc] = useState<{ text: string; hash: string; type: string; size: number } | null>(null);
+  const [err, setErr] = useState('');
+  const [mode, setMode] = useState<'read' | 'preview' | 'edit'>(() => (/\.md$/i.test(path) ? 'preview' : 'read'));
+  const [draft, setDraft] = useState('');
+  const [saving, setSaving] = useState(false);
+  const ta = useRef<HTMLTextAreaElement>(null);
+  const isImg = IMG.test(path);
+  const isMd = /\.(md|markdown)$/i.test(path);
+
+  // Line endings are kept: a CRLF file is shown and edited with plain newlines and saved back as CRLF.
+  const eol = useRef('\n');
+  const draftKey = `ccc.fdraft.${agentId}:${path}`;
+  const read = async () => {
+    setErr(''); setDoc(null);
+    if (isImg) { setDoc({ text: '', hash: '', type: 'image', size: 0 }); return; }
+    try {
+      const d = await api.readText(agentId, path);
+      eol.current = d.text.includes('\r\n') ? '\r\n' : '\n';
+      const text = d.text.split('\r\n').join('\n');
+      setDoc({ ...d, text });
+      let kept: string | null = null;
+      try { kept = sessionStorage.getItem(draftKey); } catch { /* ignore */ }
+      if (kept !== null && kept !== text) { setDraft(kept); setMode('edit'); toast('Restored your unsaved changes'); }
+      else setDraft(text);
+    } catch (e: any) { setErr(e?.message ?? 'Cannot open this file'); }
+  };
+  useEffect(() => { setMode(/\.md$/i.test(path) ? 'preview' : 'read'); void read(); }, [path]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const dirty = mode === 'edit' && doc && draft !== doc.text;
+  const save = async (force = false) => {
+    if (!doc || saving) return;
+    setSaving(true);
+    try {
+      let hash = doc.hash;
+      if (force) hash = (await api.readText(agentId, path)).hash;
+      const r = await api.writeFile(agentId, path, eol.current === '\n' ? draft : draft.split('\n').join(eol.current), hash);
+      try { sessionStorage.removeItem(draftKey); } catch { /* ignore */ }
+      setDoc({ ...doc, text: draft, hash: r.hash });
+      setMode(isMd ? 'preview' : 'read');
+      toast(`Saved ${base(path)}`);
+    } catch (e: any) {
+      if (e?.status === 409) toast(`${base(path)} changed on disk. Reload to see it, or Save again to overwrite.`, 'warn');
+      if (e?.status === 409) setDoc((d) => (d ? { ...d, hash: '__stale__' } : d));
+    } finally { setSaving(false); }
+  };
+  const stale = doc?.hash === '__stale__';
+  // Binary is decided from the content (the server sends every non-media file as text/plain).
+  const binary = !!doc && !isImg && looksBinary(doc.text);
+
+  // Unsaved edits survive switching tab, file or agent (this tab only).
+  useEffect(() => {
+    if (mode !== 'edit' || !doc) return;
+    try { if (draft !== doc.text) sessionStorage.setItem(draftKey, draft); else sessionStorage.removeItem(draftKey); } catch { /* ignore */ }
+  }, [draft, mode, doc, draftKey]);
+  useEffect(() => { if (mode === 'edit') ta.current?.focus(); }, [mode]);
+  useEffect(() => {
+    if (mode !== 'edit') return;
+    const k = (e: KeyboardEvent) => { if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') { e.preventDefault(); void save(stale); } };
+    window.addEventListener('keydown', k);
+    return () => window.removeEventListener('keydown', k);
+  }, [mode, draft, stale, doc]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  return (
+    <div className="fx-viewer">
+      <header className="fx-head">
+        {onBack ? <button className="icon-btn" onClick={() => { if (!dirty || confirmLeave()) onBack(); }} aria-label="Back to folder"><Icon name="back" size={20} /></button> : null}
+        <span className="fx-title trunc" title={path}>{base(path)}{dirty ? <span className="dirty" aria-label="Unsaved changes"> •</span> : null}</span>
+        <div className="fx-actions">
+          {mode === 'edit' ? (
+            <>
+              <button className="btn small ghost" onClick={() => { setDraft(doc?.text ?? ''); try { sessionStorage.removeItem(draftKey); } catch { /* ignore */ } setMode(isMd ? 'preview' : 'read'); }}>Cancel</button>
+              <button className="btn small primary" disabled={!dirty || saving} onClick={() => void save(stale)}>{saving ? <span className="spin" /> : null}{stale ? 'Overwrite' : 'Save'}</button>
+            </>
+          ) : (
+            <>
+              {isMd && doc ? (
+                <div className="seg" role="tablist" aria-label="View">
+                  <button role="tab" aria-selected={mode === 'preview'} onClick={() => setMode('preview')}>Preview</button>
+                  <button role="tab" aria-selected={mode === 'read'} onClick={() => setMode('read')}>Source</button>
+                </div>
+              ) : null}
+              {doc && !isImg && !binary ? <button className="btn small" onClick={() => { setDraft(doc.text); setMode('edit'); }}><Icon name="edit" size={15} />Edit</button> : null}
+              {stale ? <button className="btn small ghost" onClick={() => void read()}>Reload</button> : null}
+            </>
+          )}
+        </div>
+      </header>
+      <div className="fx-body">
+        {err ? <p className="empty muted">{err}</p>
+          : !doc ? <p className="faint center pad">Opening…</p>
+          : isImg ? <div className="fx-img"><img src={api.fileUrl(agentId, path)} alt={base(path)} /></div>
+          : binary ? <div className="fx-none"><p className="muted">Binary file, {size(doc.size)}.</p><a className="btn small" href={api.fileUrl(agentId, path)} download>Download</a></div>
+          : mode === 'edit' ? <textarea ref={ta} className="fx-edit" value={draft} onChange={(e) => setDraft(e.target.value)} spellCheck={false} autoCapitalize="off" autoCorrect="off" aria-label={`Edit ${base(path)}`} />
+          : mode === 'preview' ? <div className="fx-md"><Md text={doc.text} fileBase={agentId} /></div>
+          : <pre className="fx-code"><code>{doc.text.split('\n').map((l, i) => <span key={i} className="ln">{l || ' '}{'\n'}</span>)}</code></pre>}
+      </div>
+    </div>
+  );
+}
+
+/** NUL bytes, many control characters, or many U+FFFD replacement characters mean it isn't text. */
+function looksBinary(t: string) {
+  const s = t.slice(0, 8000);
+  if (!s) return false;
+  if (s.includes('\u0000')) return true;
+  let odd = 0;
+  for (let i = 0; i < s.length; i++) { const c = s.charCodeAt(i); if ((c < 32 && c !== 9 && c !== 10 && c !== 13 && c !== 12) || c === 0xfffd) odd++; }
+  return odd / s.length > 0.02;
+}
+
+function confirmLeave() {
+  // No browser dialogs: a second tap on Back discards. The first shows a toast.
+  const now = Date.now();
+  const last = Number(sessionStorage.getItem('ccc.discardAt') || 0);
+  sessionStorage.setItem('ccc.discardAt', String(now));
+  if (now - last < 4000) return true;
+  toast('Unsaved changes. Tap Back again to discard.', 'warn');
+  return false;
+}

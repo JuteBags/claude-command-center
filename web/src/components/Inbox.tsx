@@ -1,0 +1,148 @@
+// Depth 0. Everything that waits on you, answerable right here, ranked by how long it has waited.
+import { useState } from 'react';
+import { api } from '../api.ts';
+import { pendingApprovals, useStore } from '../store.ts';
+import type { AgentView } from '../types.ts';
+import { ago, byAttention, go, pendingLabel, prettyActivity, useTick, useVerbosity } from '../util.ts';
+import { Avatar } from './Avatar.tsx';
+import { ApprovalCard, DialogCard } from './Cards.tsx';
+import { Icon } from './Icon.tsx';
+import { Md } from './Md.tsx';
+import { enablePush, pushStatus, type PushStatus } from '../push.ts';
+import { useEffect } from 'react';
+
+export function Inbox({ desktop, onNew, current }: { desktop: boolean; onNew: () => void; current?: string | null }) {
+  useTick();
+  const agents = useStore((s) => s.agents);
+  const approvals = useStore(pendingApprovals);
+  const timeout = useStore((s) => s.config?.approvalTimeoutSec);
+  const byId = new Map(agents.map((a) => [a.id, a]));
+
+  const waiting = [...approvals].sort((a, b) => a.createdAt - b.createdAt);
+  const dialogs = agents.filter((a) => a.dialog && !approvals.some((p) => p.agentId === a.id))
+    .sort((a, b) => (a.needsSince ?? 0) - (b.needsSince ?? 0));
+  const results = agents.filter((a) => a.unread && a.status !== 'needs-you' && a.status !== 'working').sort((a, b) => b.lastActive - a.lastActive);
+  const working = agents.filter((a) => a.status === 'working' || a.status === 'starting').sort(byAttention);
+  const idle = agents.filter((a) => a.status === 'idle' && !a.unread).length;
+  const asleep = agents.filter((a) => a.status === 'closed').length;
+  const needCount = waiting.length + dialogs.length;
+  const v = useVerbosity();
+  const waitingAgents = agents.filter((a) => approvals.some((p) => p.agentId === a.id) || a.dialog)
+    .sort((a, b) => (a.needsSince ?? a.lastActive) - (b.needsSince ?? b.lastActive));
+
+  return (
+    <div className="inbox">
+      {needCount ? (
+        <section aria-labelledby="h-needs">
+          <h2 id="h-needs" className="sec-h">Needs you <span className="count num">{needCount}</span></h2>
+          {v === 'minimal' ? (
+            <div className="list">{waitingAgents.map((a) => (
+              <CountRow key={a.id} a={a} badge={pendingLabel(approvals.filter((p) => p.agentId === a.id).length, !!a.dialog && !approvals.some((p) => p.agentId === a.id))} tone="need" />
+            ))}</div>
+          ) : (
+          <div className="stack">
+            {waiting.map((a, i) => <ApprovalCard key={a.id} a={a} agent={byId.get(a.agentId)} inInbox compact={v === 'normal'} hotkeys={desktop && i === 0 && !approvals.some((p) => p.agentId === current)} timeoutSec={timeout} />)}
+            {dialogs.map((a) => <DialogCard key={a.id + a.dialog!.key} agent={a} dialog={a.dialog!} inInbox />)}
+          </div>
+          )}
+        </section>
+      ) : null}
+
+      {results.length ? (
+        <section aria-labelledby="h-results">
+          <h2 id="h-results" className="sec-h">New results <span className="count num">{results.length}</span></h2>
+          {v === 'minimal'
+            ? <div className="list">{results.map((a) => <CountRow key={a.id} a={a} badge="New" tone="done" />)}</div>
+            : <div className="stack">{results.map((a) => <ResultCard key={a.id} a={a} lines={v === 'normal' ? 2 : 4} reply={v === 'detailed'} />)}</div>}
+        </section>
+      ) : null}
+
+      {working.length ? (
+        <section aria-labelledby="h-working">
+          <h2 id="h-working" className="sec-h">Working <span className="count num">{working.length}</span></h2>
+          <div className="list">{working.map((a) => (v === 'minimal' ? <CountRow key={a.id} a={a} badge="working" tone="work" /> : <WorkingRow key={a.id} a={a} />))}</div>
+        </section>
+      ) : null}
+
+      {!needCount && !results.length ? (
+        <div className="quiet">
+          <p className="quiet-big">Nothing needs you.</p>
+          <p className="muted">
+            {[working.length && `${working.length} working`, idle && `${idle} idle`, asleep && `${asleep} asleep`].filter(Boolean).join(' · ') || 'No agents yet.'}
+          </p>
+          <button className="btn primary" onClick={onNew}><Icon name="plus" size={16} />New agent</button>
+          <PushHint />
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+/** Minimal mode: who, and a count. Tap to open the agent, where the detail lives. */
+function CountRow({ a, badge, tone }: { a: AgentView; badge: string; tone: 'need' | 'done' | 'work' }) {
+  return (
+    <button className="row-main count-row" onClick={() => go(`agent/${a.id}`)}>
+      <Avatar agent={a} size={40} waiting={tone === 'need'} />
+      <span className="row-name">{a.name}</span>
+      <span className={`pill p-${tone}`}>{badge}</span>
+      <Icon name="next" size={16} className="faint" />
+    </button>
+  );
+}
+
+function ResultCard({ a, lines = 4, reply = true }: { a: AgentView; lines?: number; reply?: boolean }) {
+  const [open, setOpen] = useState(false);
+  const [text, setText] = useState('');
+  const send = async () => {
+    const t = text.trim(); if (!t) return;
+    setText('');
+    try { await api.send(a.id, t); void api.seen(a.id); } catch { setText(t); }
+  };
+  return (
+    <article className="card result">
+      <a className="card-who" href={`#/agent/${a.id}`}>
+        <Avatar agent={a} size={28} /><span className="who-name">{a.name}</span><span className="faint">{ago(a.lastActive)}</span>
+      </a>
+      <div style={{ WebkitLineClamp: lines }} className={`result-text ${open ? 'open' : ''}`} role="button" tabIndex={0} onClick={() => setOpen(!open)}
+        onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setOpen(!open); } }} aria-expanded={open}>
+        <Md text={a.lastText ?? ''} fileBase={a.id} />
+      </div>
+      {reply ? <form className="reply" onSubmit={(e) => { e.preventDefault(); void send(); }}>
+        <input value={text} onChange={(e) => setText(e.target.value)} placeholder={`Reply to ${a.name}`} aria-label={`Reply to ${a.name}`} enterKeyHint="send" />
+        {text.trim()
+          ? <button className="icon-btn solid" aria-label="Send"><Icon name="send" size={18} /></button>
+          : <button type="button" className="icon-btn" aria-label="Mark read" title="Mark read" onClick={() => void api.seen(a.id)}><Icon name="check" size={18} /></button>}
+      </form> : null}
+    </article>
+  );
+}
+
+function WorkingRow({ a }: { a: AgentView }) {
+  const extra = [a.subagents.length && `${a.subagents.length} sub-agent${a.subagents.length > 1 ? 's' : ''}`, a.background].filter(Boolean).join(' · ');
+  return (
+    <div className="row">
+      <button className="row-main" onClick={() => go(`agent/${a.id}`)}>
+        <Avatar agent={a} size={36} />
+        <span className="row-text">
+          <span className="row-l1"><span className="row-name">{a.name}</span><span className="faint num">{ago(a.lastActive)}</span></span>
+          <span className="row-l2">{a.activity ? prettyActivity(a.activity, a.cwd) : 'Thinking'}{extra ? <span className="faint"> · {extra}</span> : null}</span>
+        </span>
+      </button>
+      <button className="btn small ghost" onClick={() => void api.key(a.id, 'esc')} aria-label={`Interrupt ${a.name}`}>Esc</button>
+    </div>
+  );
+}
+
+/** First run: one quiet line offering notifications, until they are on (or blocked). */
+function PushHint() {
+  const [st, setSt] = useState<PushStatus | null>(null);
+  useEffect(() => { void pushStatus().then(setSt).catch(() => setSt('unsupported')); }, []);
+  const granted = typeof Notification !== 'undefined' && Notification.permission === 'granted';
+  if (st !== 'off' || granted) return null;
+  return (
+    <p className="push-hint muted small">
+      <Icon name="bell" size={16} />Get a ping when an agent needs you.
+      <button className="btn small" onClick={() => void enablePush().then(() => pushStatus().then(setSt))}>Turn on</button>
+    </p>
+  );
+}

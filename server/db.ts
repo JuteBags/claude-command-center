@@ -25,6 +25,9 @@ export interface AgentRow {
   label: string | null;
   /** When Claude last finished a reply (for unread). */
   last_reply_at: number;
+  /** Fixed look: icon index (0-23) and hue index (0-11); -1 until assigned. */
+  icon: number;
+  hue: number;
 }
 
 export class Store {
@@ -52,6 +55,8 @@ export class Store {
     add('notify', 'INTEGER NOT NULL DEFAULT 1');
     add('label', 'TEXT');
     add('last_reply_at', 'INTEGER NOT NULL DEFAULT 0');
+    add('icon', 'INTEGER NOT NULL DEFAULT -1');
+    add('hue', 'INTEGER NOT NULL DEFAULT -1');
   }
 
   agents(includeArchived = false): AgentRow[] {
@@ -65,8 +70,8 @@ export class Store {
     return this.db.prepare('SELECT * FROM agents WHERE name = ? COLLATE NOCASE').get(name) as unknown as AgentRow | undefined;
   }
   insertAgent(a: AgentRow) {
-    this.db.prepare(`INSERT INTO agents (id,name,cwd,session_id,mode,model,created_at,last_active,want_open,archived,last_text,seen_at,pinned,notify,label,last_reply_at)
-      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(a.id, a.name, a.cwd, a.session_id, a.mode, a.model, a.created_at, a.last_active, a.want_open, a.archived, a.last_text, a.seen_at, a.pinned, a.notify, a.label, a.last_reply_at);
+    this.db.prepare(`INSERT INTO agents (id,name,cwd,session_id,mode,model,created_at,last_active,want_open,archived,last_text,seen_at,pinned,notify,label,last_reply_at,icon,hue)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(a.id, a.name, a.cwd, a.session_id, a.mode, a.model, a.created_at, a.last_active, a.want_open, a.archived, a.last_text, a.seen_at, a.pinned, a.notify, a.label, a.last_reply_at, a.icon, a.hue);
   }
   updateAgent(id: string, patch: Partial<AgentRow>) {
     const keys = Object.keys(patch);
