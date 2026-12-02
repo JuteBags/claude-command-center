@@ -1,6 +1,7 @@
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import type { AgentView, ApprovalView, ChatItem } from './types.ts';
 import { getState as getStateForLabels, useStore as useStoreForSync } from './store.ts';
+import { DEFAULT_SILENCE_S, SILENCE_CHOICES } from './silence.ts';
 
 // ---------- routing (hash, so the phone's back button and push links just work) ----------
 export type Route = { tab: 'inbox' | 'agents' | 'monitor' | 'files' | 'settings'; agent: string | null; pane: 'chat' | 'changes' | 'files' | 'artifacts' | 'terminal' };
@@ -178,6 +179,22 @@ export function setVerbosity(v: Verbosity) {
 }
 export function useVerbosity(): Verbosity {
   return useSyncExternalStore((f) => { vSubs.add(f); return () => { vSubs.delete(f); }; }, getVerbosity);
+}
+// ---------- voice auto-stop (per device): seconds of silence after speech; 0 = off ----------
+const silSubs = new Set<() => void>();
+export function getVoiceSilence(): number {
+  try {
+    const v = localStorage.getItem('ccc.voiceSilence');
+    const n = v === null ? NaN : Number(v);
+    return (SILENCE_CHOICES as readonly number[]).includes(n) ? n : DEFAULT_SILENCE_S;
+  } catch { return DEFAULT_SILENCE_S; }
+}
+export function setVoiceSilence(s: number) {
+  try { localStorage.setItem('ccc.voiceSilence', String(s)); } catch { /* private mode */ }
+  for (const f of silSubs) f();
+}
+export function useVoiceSilence(): number {
+  return useSyncExternalStore((f) => { silSubs.add(f); return () => { silSubs.delete(f); }; }, getVoiceSilence);
 }
 /** "2 permissions", "1 question": the bare count of what an agent waits on. */
 export function pendingLabel(approvals: number, question: boolean) {

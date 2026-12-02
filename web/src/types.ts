@@ -30,7 +30,8 @@ export type ChatItem =
   | { kind: 'assistant'; id: string; ts: string; text: string }
   | { kind: 'command'; id: string; ts: string; text: string }
   | { kind: 'tool'; id: string; ts: string; name: string; summary: string; input: any; result?: string; error?: boolean; agentType?: string }
-  | { kind: 'system'; id: string; ts: string; text: string }
+  /** A note from Claude Code itself. `compact` marks a compaction; `summary` is the text Claude carried over. */
+  | { kind: 'system'; id: string; ts: string; text: string; compact?: boolean; summary?: string }
   /** End of a turn, from Claude's own turn_duration record. */
   | { kind: 'turn'; id: string; ts: string; ms: number }
   /** A blocked or denied tool call (deny rule, hook, classifier), shown inline. */

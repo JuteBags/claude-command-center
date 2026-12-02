@@ -9,7 +9,8 @@ export type ChatItem =
   | { kind: 'assistant'; id: string; ts: string; text: string }
   | { kind: 'command'; id: string; ts: string; text: string }
   | { kind: 'tool'; id: string; ts: string; name: string; summary: string; input: unknown; result?: string; error?: boolean; agentType?: string }
-  | { kind: 'system'; id: string; ts: string; text: string }
+  /** A note from Claude Code itself. `compact` marks a compaction; `summary` is the text Claude carried over. */
+  | { kind: 'system'; id: string; ts: string; text: string; compact?: boolean; summary?: string }
   /** End of one turn (Claude's own turn_duration record). */
   | { kind: 'turn'; id: string; ts: string; ms: number }
   /** Something the owner should see inline: a blocked or denied tool call. */
@@ -62,6 +63,16 @@ function cleanUserText(t: string): { kind: 'user' | 'command'; text: string } | 
   return { kind: 'user', text: t };
 }
 
+/** How Claude Code opens the summary it carries over after a compaction (older transcripts lack isCompactSummary). */
+const COMPACT_RE = /^\s*This session is being continued from a previous conversation/;
+
+/** The plain text of a user record's content (a string, or text blocks). */
+function userText(content: unknown): string {
+  if (typeof content === 'string') return content;
+  if (!Array.isArray(content)) return '';
+  return content.map((c) => (c && typeof c === 'object' && (c as { type?: unknown }).type === 'text' ? String((c as { text?: unknown }).text ?? '') : '')).filter(Boolean).join('\n');
+}
+
 export class TranscriptReader {
   items: ChatItem[] = [];
   usage: Usage = { contextTokens: 0, outputTokens: 0 };
@@ -71,6 +82,8 @@ export class TranscriptReader {
   private tools = new Map<string, Extract<ChatItem, { kind: 'tool' }>>();
   private timer: NodeJS.Timeout | null = null;
   private max = 800;
+  /** The last compaction row, until its summary record arrives. */
+  private compacted: Extract<ChatItem, { kind: 'system' }> | null = null;
 
   private sessionId: string;
   private onItems: (items: ChatItem[], updated: ChatItem[]) => void;
@@ -91,7 +104,7 @@ export class TranscriptReader {
     if (!this.file) return;
     let st: fs.Stats;
     try { st = fs.statSync(this.file); } catch { return; }
-    if (st.size < this.offset) { this.offset = 0; this.partial = ''; this.items = []; this.tools.clear(); }
+    if (st.size < this.offset) { this.offset = 0; this.partial = ''; this.items = []; this.tools.clear(); this.compacted = null; }
     if (st.size === this.offset) return;
     const fd = fs.openSync(this.file, 'r');
     const buf = Buffer.alloc(st.size - this.offset);
@@ -137,8 +150,22 @@ export class TranscriptReader {
         }
       });
     } else if (rec.type === 'user' && msg) {
-      if (rec.isMeta) return;
       const content = msg.content;
+      // After a compaction Claude Code writes its summary as a user record. It is not the owner's words:
+      // fold it into the compaction row instead of showing it as a giant user message.
+      const after = this.compacted;
+      if (rec.isCompactSummary || (after && COMPACT_RE.test(userText(content)))) {
+        const text = userText(content).trim();
+        this.compacted = null;
+        if (after) {
+          after.summary = text;
+          if (!added.includes(after)) updated.push(after);
+        } else {
+          this.push({ kind: 'system', id: uuid, ts, text: 'Conversation compacted', compact: true, summary: text }, added);
+        }
+        return;
+      }
+      if (rec.isMeta) return;
       if (typeof content === 'string') {
         const c = cleanUserText(content);
         if (c) this.push({ kind: c.kind, id: uuid, ts, text: c.text }, added);
@@ -167,7 +194,9 @@ export class TranscriptReader {
     } else if (rec.type === 'system' && rec.subtype === 'turn_duration') {
       this.push({ kind: 'turn', id: uuid, ts, ms: Number(rec.durationMs) || 0 }, added);
     } else if (rec.type === 'system' && rec.subtype === 'compact_boundary') {
-      this.push({ kind: 'system', id: uuid, ts, text: 'Conversation compacted' }, added);
+      const item = { kind: 'system' as const, id: uuid, ts, text: 'Conversation compacted', compact: true };
+      this.compacted = item;
+      this.push(item, added);
     }
   }
 }

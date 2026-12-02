@@ -4,7 +4,7 @@ import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState }
 import { api, attachmentText, loadChat, setFocus, type Upload } from '../api.ts';
 import { getState, pendingApprovals, toast, useStore } from '../store.ts';
 import { MODE_LABEL, MODE_HINT, type AgentView as A, type ChatItem, type PermissionMode } from '../types.ts';
-import { ago, base, byAttention, changes, clock, diffCount, go, kTokens, pendingLabel, waitLabel, prettyActivity, shortPath, statusLine, toolDiff, useMedia, useTick, useVerbosity, useSyncing } from '../util.ts';
+import { ago, base, byAttention, changes, clock, diffCount, getVoiceSilence, go, kTokens, pendingLabel, waitLabel, prettyActivity, shortPath, statusLine, toolDiff, useMedia, useTick, useVerbosity, useSyncing } from '../util.ts';
 import { Avatar } from './Avatar.tsx';
 import { ApprovalCard, DialogCard, Diff } from './Cards.tsx';
 import { Icon } from './Icon.tsx';
@@ -13,6 +13,7 @@ import { Sheet } from './Sheet.tsx';
 import { Files } from './Files.tsx';
 import { AgentStats } from './Usage.tsx';
 import { Artifacts, collectArtifacts } from './Artifacts.tsx';
+import { HINT_MS } from '../silence.ts';
 import { startLiveVoice, startRecording, voiceSupported, type LiveVoice, type LiveVoiceState, type Recorder } from '../voice.ts';
 const TerminalLazy = lazy(() => import('./Terminal.tsx').then((m) => ({ default: m.Terminal })));
 const Terminal = (p: { id: string; running: boolean; onWake: () => void }) => <Suspense fallback={<div className="term-wrap" />}><TerminalLazy {...p} /></Suspense>;
@@ -60,6 +61,21 @@ export function AgentView({ id, pane, desktop }: { id: string; pane: Pane; deskt
     return () => window.removeEventListener('keydown', k);
   });
 
+  // Every hook stays above the early returns below: a page opened straight on #/agent/<id> renders first
+  // without the agent (still syncing), then with it, and React needs the same hooks both times.
+  const arts = useMemo(() => collectArtifacts(chat ?? []).length, [chat]);
+  // Waking: from Wake, or from a message sent while asleep. "Starting…" until it's really up (10–30 s on a
+  // long conversation). Messages sent meanwhile show as pending until they land in the conversation.
+  const [waking, setWaking] = useState(false);
+  const [pending, setPending] = useState<{ text: string; at: number }[]>([]);
+  const up = agent?.status === 'idle' || agent?.status === 'working' || agent?.status === 'needs-you';
+  useEffect(() => { if (up) setWaking(false); }, [up]);
+  useEffect(() => {
+    if (!pending.length || !chat) return;
+    const sent = new Set(chat.filter((c) => c.kind === 'user' || c.kind === 'command').map((c) => (c as { text: string }).text.trim()));
+    setPending((p) => p.filter((x) => !sent.has(x.text.trim())));
+  }, [chat]); // eslint-disable-line react-hooks/exhaustive-deps
+
   if (!agent && syncing) return <div className="agent-missing"><span className="spin" /><p className="muted">Loading…</p></div>;
   if (!agent) {
     return <div className="agent-missing"><p className="muted">No agent “{id}”. It may have been archived.</p><button className="btn" onClick={() => go('agents')}>All agents</button></div>;
@@ -67,24 +83,12 @@ export function AgentView({ id, pane, desktop }: { id: string; pane: Pane; deskt
 
   const mine = approvals.filter((p) => p.agentId === agent.id).sort((a, b) => a.createdAt - b.createdAt);
   const files = changes(chat ?? []);
-  const arts = useMemo(() => collectArtifacts(chat ?? []).length, [chat]);
   const setPaneTo = (p: Pane) => {
     if (p === 'terminal' && wide && desktop) { const v = !split; setSplit(v); localStorage.setItem('ccc.split', v ? '1' : '0'); if (pane === 'terminal') go(`agent/${agent.id}`, true); return; }
     go(`agent/${agent.id}${p === 'chat' ? '' : `/${p}`}`, true);
   };
   const showSplit = split && wide && desktop;
   const termTabOn = showSplit || pane === 'terminal';
-  // Waking: from Wake, or from a message sent while asleep. "Starting…" until it's really up (10–30 s on a
-  // long conversation). Messages sent meanwhile show as pending until they land in the conversation.
-  const [waking, setWaking] = useState(false);
-  const [pending, setPending] = useState<{ text: string; at: number }[]>([]);
-  const up = agent.status === 'idle' || agent.status === 'working' || agent.status === 'needs-you';
-  useEffect(() => { if (up) setWaking(false); }, [up]);
-  useEffect(() => {
-    if (!pending.length || !chat) return;
-    const sent = new Set(chat.filter((c) => c.kind === 'user' || c.kind === 'command').map((c) => (c as { text: string }).text.trim()));
-    setPending((p) => p.filter((x) => !sent.has(x.text.trim())));
-  }, [chat]); // eslint-disable-line react-hooks/exhaustive-deps
   const starting = !up && (waking || agent.status === 'starting');
   const wake = () => { setWaking(true); navigator.vibrate?.(10); void api.open(agent.id, undefined, agent.name).catch(() => setWaking(false)); };
   const onQueued = (text: string) => { setPending((p) => [...p, { text, at: Date.now() }]); setWaking(true); };
@@ -181,6 +185,8 @@ function turns(items: ChatItem[], live: boolean): Turn[] {
   let cur: Turn | null = null;
   for (const it of items) {
     if (it.kind === 'user' || it.kind === 'command') { cur = { id: it.id, ask: it, work: [], final: null, notices: [], done: false, ms: 0 }; out.push(cur); continue; }
+    // A compaction stands on its own between turns, never tucked inside the previous turn's work.
+    if (it.kind === 'system' && it.compact) { out.push({ id: it.id, ask: it, work: [], final: null, notices: [], done: true, ms: 0 }); cur = null; continue; }
     if (!cur) { cur = { id: `pre-${it.id}`, ask: null, work: [], final: null, notices: [], done: false, ms: 0 }; out.push(cur); }
     if (it.kind === 'turn') { cur.done = true; cur.ms = it.ms; cur = null; continue; }
     if (it.kind === 'notice') { cur.notices.push(it); continue; }
@@ -359,8 +365,24 @@ function Msg({ it, fileBase, interim }: { it: ChatItem; fileBase: string; interi
   if (it.kind === 'user') return <div className="msg user"><div className="bubble"><Md text={it.text} fileBase={fileBase} /></div><time className="faint small">{clock(it.ts)}</time></div>;
   if (it.kind === 'assistant') return <div className={`msg assistant ${interim ? 'interim' : ''}`}><Md text={it.text} fileBase={fileBase} /></div>;
   if (it.kind === 'command') return <div className="msg command"><span className="cmd-chip">{it.text}</span></div>;
+  if (it.kind === 'system' && it.compact) return <Compacted it={it} fileBase={fileBase} />;
   if (it.kind === 'system') return <p className="msg system faint small">{it.text}</p>;
   return null;
+}
+
+/** "Session compacted · 14:02": collapsed by default; open it to read the summary Claude carried over. */
+function Compacted({ it, fileBase }: { it: Extract<ChatItem, { kind: 'system' }>; fileBase: string }) {
+  const [open, setOpen] = useState(false);
+  const has = !!it.summary?.trim();
+  return (
+    <div className={`msg system compacted ${open ? 'open' : ''}`}>
+      <button className="compacted-head faint small" onClick={() => has && setOpen(!open)} aria-expanded={has ? open : undefined} disabled={!has}>
+        {has ? <Icon name={open ? 'down' : 'next'} size={13} /> : null}
+        <span>Session compacted · {clock(it.ts)}</span>
+      </button>
+      {open && has ? <div className="compacted-body small" role="note" aria-label="Compaction summary"><Md text={it.summary!} fileBase={fileBase} /></div> : null}
+    </div>
+  );
 }
 
 const TOOL_WORD: Record<string, string> = { Bash: 'Ran', PowerShell: 'Ran', Read: 'Read', Edit: 'Edited', MultiEdit: 'Edited', Write: 'Wrote', Grep: 'Searched', Glob: 'Listed', WebFetch: 'Fetched', WebSearch: 'Searched web', Agent: 'Sub-agent', Task: 'Sub-agent', TodoWrite: 'Todos' };
@@ -559,11 +581,17 @@ function Composer({ agent, desktop, onQueued }: { agent: A; desktop: boolean; on
     }
     if (st.state === 'error') { setLive(null); setLiveDone(false); toast(st.error || 'Voice note failed', 'error'); }
   };
+  // Sustained silence after speech ends the note like tapping send (Settings → Voice notes; per device).
+  const autoStop = useRef<(() => void) | null>(null);
+  const voiceOpts = () => ({
+    silenceMs: getVoiceSilence() * 1000,
+    onSilence: () => { navigator.vibrate?.([10, 60, 10]); toast('Stopped after silence'); autoStop.current?.(); },
+  });
   const startVoice = async () => {
     navigator.vibrate?.(15);
-    try { setVs({ state: 'preparing' }); setLive(await startLiveVoice(agent.id, onLive)); return; }
+    try { setVs({ state: 'preparing' }); setLive(await startLiveVoice(agent.id, onLive, voiceOpts())); return; }
     catch { setVs(null); /* no live connection: record, then upload */ }
-    try { setRec(await startRecording()); }
+    try { setRec(await startRecording(voiceOpts())); }
     catch (e: any) { toast(e?.name === 'NotAllowedError' ? 'Microphone blocked. Allow it in the browser to send voice notes.' : 'Could not start the microphone', 'warn'); }
   };
   const sendVoice = async () => {
@@ -578,10 +606,13 @@ function Composer({ agent, desktop, onQueued }: { agent: A; desktop: boolean; on
     } catch { /* errors are toasted by the data layer */ } finally { setSending(false); }
   };
 
+  const stopLive = () => { if (live && !liveDone) { live.stop(); setLiveDone(true); navigator.vibrate?.(10); } };
+  autoStop.current = live ? stopLive : rec ? () => void sendVoice() : null;
+
   if (live) {
     return <VoiceBar rec={live} state={vs} sent={liveDone} busy={busy}
       onCancel={() => { live.cancel(); setLive(null); setLiveDone(false); setVs(null); }}
-      onSend={() => { if (!liveDone) { live.stop(); setLiveDone(true); navigator.vibrate?.(10); } }} />;
+      onSend={stopLive} />;
   }
   if (rec) return <VoiceBar rec={rec} onCancel={() => { rec.cancel(); setRec(null); }} onSend={() => void sendVoice()} busy={busy} />;
 
@@ -691,17 +722,20 @@ function uploadWithProgress(agentId: string, file: Blob, name: string, onProgres
 // ---------- voice note: one thumb — tap the mic, talk, tap send ----------
 
 const MAX_VOICE_MS = 3 * 60_000;
-function VoiceBar({ rec, onCancel, onSend, busy, state, sent }: { rec: { level(): number; startedAt: number }; onCancel: () => void; onSend: () => void; busy: boolean; state?: LiveVoiceState | null; sent?: boolean }) {
+function VoiceBar({ rec, onCancel, onSend, busy, state, sent }: { rec: { level(): number; silenceLeft(): number | null; startedAt: number }; onCancel: () => void; onSend: () => void; busy: boolean; state?: LiveVoiceState | null; sent?: boolean }) {
   const [lv, setLv] = useState<number[]>(() => new Array(24).fill(0));
   const sentRef = useRef(false);
   sentRef.current = !!sent;
   const [ms, setMs] = useState(0);
+  const [quiet, setQuiet] = useState<number | null>(null);
   useEffect(() => {
     let raf = 0, last = 0;
     const tick = (t: number) => {
       if (t - last > 70 && !sentRef.current) {
         last = t;
         setLv((l) => [...l.slice(1), rec.level()]);
+        const left = rec.silenceLeft();
+        setQuiet(left !== null && left <= HINT_MS ? Math.max(1, Math.ceil(left / 1000)) : null);
         const el = Date.now() - rec.startedAt;
         setMs(el);
         if (el >= MAX_VOICE_MS) { onSend(); return; }
@@ -718,6 +752,7 @@ function VoiceBar({ rec, onCancel, onSend, busy, state, sent }: { rec: { level()
   const label = sent ? (partial ? null : 'Writing it down…')
     : state?.state === 'preparing' ? 'Getting ready… keep talking'
     : state?.state === 'transcribing' ? null
+    : quiet ? `Quiet… stopping in ${quiet}`
     : null;
   if (sent || partial) {
     return (
@@ -735,7 +770,7 @@ function VoiceBar({ rec, onCancel, onSend, busy, state, sent }: { rec: { level()
       <span className="rec-dot" aria-hidden="true" />
       <span className="rec-time num">{Math.floor(s / 60)}:{String(s % 60).padStart(2, '0')}</span>
       <span className="meter-wave" aria-hidden="true">{lv.map((v, i) => <span key={i} style={{ transform: `scaleY(${0.12 + v * 0.88})` }} />)}</span>
-      {label ? <span className="faint small rec-note show">{label}</span> : busy ? <span className="faint small rec-note">sends when it's idle</span> : null}
+      {label ? <span className="faint small rec-note show" role={quiet ? 'status' : undefined}>{label}</span> : busy ? <span className="faint small rec-note">sends when it's idle</span> : null}
       <button className="send" onClick={onSend} aria-label="Send voice note"><Icon name="send" size={18} /></button>
     </div>
   );

@@ -6,6 +6,7 @@ import { FitAddon } from '@xterm/addon-fit';
 import '@xterm/xterm/css/xterm.css';
 import { onTerm, wsSend } from '../api.ts';
 import { getState } from '../store.ts';
+import { LONG_MS, TouchClick } from '../touch.ts';
 
 const KEYS: [string, string][] = [
   ['Esc', '\x1b'], ['Tab', '\t'], ['⇧Tab', '\x1b[Z'], ['↑', '\x1b[A'], ['↓', '\x1b[B'], ['←', '\x1b[D'], ['→', '\x1b[C'],
@@ -13,6 +14,65 @@ const KEYS: [string, string][] = [
 ];
 
 function cssVar(n: string, fb: string) { return getComputedStyle(document.documentElement).getPropertyValue(n).trim() || fb; }
+
+/**
+ * Touch as mouse, only while the app in the terminal has asked for mouse input (the Claude TUI, htop, vim…):
+ * a short stationary tap is a left click at that cell, a long-press a right click. We hand xterm real mouse
+ * events on its screen, so it reports them in whatever encoding the app chose (SGR, X10…). Swipes still
+ * scroll; with mouse tracking off, touch behaves exactly as before.
+ */
+function touchAsMouse(t: XTerm, el: HTMLElement): () => void {
+  const g = new TouchClick();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let held = false; // a finger is down while the app wants the mouse
+  const tracking = () => t.modes.mouseTrackingMode !== 'none';
+  const click = (button: 0 | 2) => {
+    const screen = t.element?.querySelector<HTMLElement>('.xterm-screen');
+    if (!screen) return;
+    const { x, y } = g.position;
+    const init = { bubbles: true, cancelable: true, view: window, clientX: x, clientY: y, button, buttons: button === 2 ? 2 : 1 };
+    screen.dispatchEvent(new MouseEvent('mousedown', init));
+    screen.dispatchEvent(new MouseEvent('mouseup', { ...init, buttons: 0 }));
+  };
+  const start = (e: TouchEvent) => {
+    clearTimeout(timer);
+    const p = e.touches[0];
+    g.start(p.clientX, p.clientY, performance.now(), e.touches.length);
+    held = tracking();
+    if (e.touches.length !== 1 || !held) { g.cancel(); return; }
+    timer = setTimeout(() => {
+      if (tracking() && g.long(performance.now())) { navigator.vibrate?.(12); click(2); }
+    }, LONG_MS);
+  };
+  const move = (e: TouchEvent) => { const p = e.touches[0]; if (p && !g.move(p.clientX, p.clientY)) clearTimeout(timer); };
+  const end = (e: TouchEvent) => {
+    clearTimeout(timer);
+    if (!e.touches.length) held = false;
+    const r = g.end(performance.now());
+    if (r === 'long') { e.preventDefault(); return; } // no emulated click or callout after the right click
+    if (r === 'tap' && tracking()) {
+      e.preventDefault(); // we send the click ourselves: stop the browser's emulated mouse events
+      click(0);
+      t.focus(); // tap-to-focus still opens the keyboard
+    }
+  };
+  const cancel = () => { clearTimeout(timer); g.cancel(); held = false; };
+  // The browser's long-press menu would cover the terminal (and may fire just before our right click).
+  const menu = (e: Event) => { if (held || g.longFired) e.preventDefault(); };
+  el.addEventListener('touchstart', start, { passive: true });
+  el.addEventListener('touchmove', move, { passive: true });
+  el.addEventListener('touchend', end, { passive: false });
+  el.addEventListener('touchcancel', cancel);
+  el.addEventListener('contextmenu', menu);
+  return () => {
+    clearTimeout(timer);
+    el.removeEventListener('touchstart', start);
+    el.removeEventListener('touchmove', move);
+    el.removeEventListener('touchend', end);
+    el.removeEventListener('touchcancel', cancel);
+    el.removeEventListener('contextmenu', menu);
+  };
+}
 
 export function Terminal({ id, running, onWake }: { id: string; running: boolean; onWake: () => void }) {
   const host = useRef<HTMLDivElement>(null);
@@ -54,7 +114,8 @@ export function Terminal({ id, running, onWake }: { id: string; running: boolean
     const ro = new ResizeObserver(() => doFit());
     ro.observe(host.current);
     requestAnimationFrame(doFit);
-    return () => { ro.disconnect(); sub.dispose(); onTerm(null); wsSend({ type: 'term.unsub' }); t.dispose(); term.current = null; };
+    const untouch = touchAsMouse(t, host.current);
+    return () => { untouch(); ro.disconnect(); sub.dispose(); onTerm(null); wsSend({ type: 'term.unsub' }); t.dispose(); term.current = null; };
   }, [id, running]);
 
   if (!running) {
