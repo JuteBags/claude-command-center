@@ -1,4 +1,6 @@
-# UI redesign proposal (for the owner to pick)
+# UI redesign proposal
+
+**Decided (3 Dec 2026):** the owner rejected Signal and Ember in round 2. Round 3 combined Vanta with Graphite and Pearl into **Vanta Pearl**, which he picked, together with hold-to-allow for risky commands and "New agent" at the bottom right. The binding spec is `docs/VISUAL.md`; sections 2 and the glass notes below are superseded by it. The swaps, migration notes and work order still apply.
 
 Status: proposal only. Nothing is implemented. Every image is MOCKUP (sandbox): real shadcn/Base UI components with demo data (`web/src/demo.ts`) at 390×844, not the shipped app. The sandbox never ran beside the real `styles.css`.
 
