@@ -225,6 +225,8 @@ const KEYS: Record<string, string> = {
   esc: '\x1b', enter: '\r', tab: '\t', 'shift-tab': '\x1b[Z', up: '\x1b[A', down: '\x1b[B', left: '\x1b[D', right: '\x1b[C',
   space: ' ', backspace: '\x7f', 'ctrl-c': '\x03', 'ctrl-d': '\x04', 'ctrl-o': '\x0f', 'ctrl-r': '\x12', 'ctrl-b': '\x02', 'ctrl-t': '\x14',
 };
+/** Prompts that are not the owner's: another agent's message, a task notification, a system note. */
+const NOT_OWNERS_RE = /<cross-session-message\b|^\s*<(task-notification|system-reminder|local-command-)/;
 const HOOK_EVENTS = ['PermissionDenied', 'UserPromptSubmit', 'PreToolUse', 'PostToolUse', 'PostToolUseFailure', 'PermissionRequest', 'Notification', 'Stop', 'StopFailure', 'SubagentStart', 'SubagentStop', 'SessionEnd'];
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -1201,16 +1203,21 @@ export class AgentManager extends EventEmitter {
     // Every hook is a sign the transcript just moved: read it now (and start watching it once it exists).
     l?.reader.kick();
     switch (ev) {
-      case 'UserPromptSubmit':
-        if (l) { l.submits++; l.lastPrompt = String(p.prompt ?? ''); }
+      case 'UserPromptSubmit': {
+        // Another agent's message or a task notification fires this hook too. It is not the owner's prompt: it must
+        // never count as a dictation going in, nor be caught as one (#24: a peer message that arrived mid-dictation
+        // was caught, and then sent as the owner's words together with his draft).
+        const notOwners = NOT_OWNERS_RE.test(String(p.prompt ?? ''));
+        if (l && !notOwners) { l.submits++; l.lastPrompt = String(p.prompt ?? ''); }
         // The dictation of a note that continues a typed draft: keep it, and don't let Claude take it alone.
-        if (l?.voiceCatch && l.voiceCatch.text === null && l.voiceBusy) {
+        if (l?.voiceCatch && l.voiceCatch.text === null && l.voiceBusy && !notOwners) {
           l.voiceCatch.text = String(p.prompt ?? '');
           return { decision: 'block', reason: 'CCC sends this together with your typed draft.' };
         }
         // A prompt queued or handed to a running turn fires this too: that turn's clock keeps running.
         if (l) { if (!l.hookBusy || !l.turnStart) l.turnStart = Date.now(); l.hookBusy = true; l.activity = 'Thinking…'; }
         break;
+      }
       case 'PreToolUse':
         if (l) { l.hookBusy = true; l.activity = `${p.tool_name} ${summarizeTool(p.tool_name, p.tool_input)}`.slice(0, 200); }
         break;

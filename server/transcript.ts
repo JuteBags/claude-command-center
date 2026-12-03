@@ -106,6 +106,28 @@ const newEpoch = () => Math.random().toString(36).slice(2, 10);
 /** Safety net only: inotify (fs.watch) and Claude's hooks drive reading; this catches an event either missed. */
 const SAFETY_NET_MS = 5000;
 
+/**
+ * Split a prompt into other agents' messages and what is left of it (#24). Claude Code's own framing around a
+ * peer message (the "Another Claude session sent a message:" lead-in, the "This came from another Claude
+ * session…" caveat, system reminders) is dropped; what remains is the owner's own text, if any.
+ * `peerFirst`: the first message came before the owner's text.
+ */
+export function splitPeers(t: string): { peers: { from: string; text: string }[]; rest: string; peerFirst: boolean } {
+  const peers = peerMessages(t);
+  if (!peers.length && !/<cross-session-message\b/.test(t)) return { peers, rest: t, peerFirst: false };
+  const at = t.search(/<cross-session-message\b/);
+  const before = t.slice(0, at).replace(/Another Claude session sent a message:\s*$/, '').trim();
+  const rest = t
+    .replace(/<cross-session-message\b[^>]*>[\s\S]*?<\/cross-session-message>/g, '\n')
+    .replace(/<cross-session-message\b[\s\S]*$/, '\n') // an unclosed one (cut off): never show raw markup
+    .replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g, '\n')
+    .replace(/Another Claude session sent a message:/g, '')
+    .replace(/This came from another Claude session[\s\S]*?(?:\n\s*\n|$)/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+  return { peers, rest, peerFirst: !before };
+}
+
 export class TranscriptReader {
   items: ChatItem[] = [];
   usage: Usage = { contextTokens: 0, outputTokens: 0 };
@@ -280,9 +302,18 @@ export class TranscriptReader {
         }
         return;
       }
-      // Another agent's message arrives as a meta prompt wrapped in <cross-session-message>.
-      const peers = peerMessages(userText(content));
-      if (peers.length) { this.pushPeers(peers, uuid, ts, added); return; }
+      // Another agent's message arrives as a meta prompt wrapped in <cross-session-message>. A prompt can also
+      // carry one inside the owner's own text (#24): the message becomes a peer bubble, the rest stays his.
+      const split = splitPeers(userText(content));
+      if (split.peers.length || split.rest !== userText(content)) {
+        const own = rec.isMeta ? null : split.rest ? cleanUserText(split.rest) : null;
+        const images = Array.isArray(content) ? content.filter((c: any) => c?.type === 'image').length : 0;
+        if (!split.peerFirst && own) this.push({ kind: own.kind, id: uuid, ts, text: own.text }, added);
+        this.pushPeers(split.peers, uuid, ts, added);
+        if (split.peerFirst && own) this.push({ kind: own.kind, id: uuid, ts, text: own.text }, added);
+        if (!rec.isMeta) for (let n = 0; n < images; n++) this.push({ kind: 'user', id: `${uuid}:img${n}`, ts, text: '[image]' }, added);
+        return;
+      }
       if (rec.isMeta) return;
       if (typeof content === 'string') {
         const c = cleanUserText(content);
@@ -315,7 +346,7 @@ export class TranscriptReader {
       const a = rec.attachment;
       const kind = a.origin?.kind;
       const text = userText(a.prompt);
-      if (kind === 'peer' || /^\s*<cross-session-message\b/.test(text)) {
+      if (kind === 'peer' || (kind !== 'human' && /^\s*<cross-session-message\b/.test(text))) {
         const body = typeof a.origin?.body === 'string' ? a.origin.body.trim() : '';
         const from = String(a.origin?.name ?? '') || peerMessages(text)[0]?.from || 'another agent';
         this.pushPeers(body ? [{ from, text: body }] : peerMessages(text), uuid, a.timestamp ?? ts, added);
@@ -323,6 +354,16 @@ export class TranscriptReader {
       }
       const human = kind === 'human' || (!kind && a.commandMode === 'prompt' && !/^\s*<task-notification\b/.test(text));
       if (!human || a.isMeta || !text.trim()) return;
+      // The owner's queued prompt with another agent's message inside it (#24): split it.
+      const split = splitPeers(text);
+      if (split.peers.length) {
+        const own = split.rest ? cleanUserText(split.rest) : null;
+        const ownItem = own ? (own.kind === 'user' ? { kind: 'user' as const, id: uuid, ts: a.timestamp ?? ts, text: own.text, midTurn: true } : { kind: own.kind, id: uuid, ts, text: own.text }) : null;
+        if (!split.peerFirst && ownItem) this.push(ownItem, added);
+        this.pushPeers(split.peers, uuid, a.timestamp ?? ts, added);
+        if (split.peerFirst && ownItem) this.push(ownItem, added);
+        return;
+      }
       const c = cleanUserText(text);
       if (c?.kind === 'user') this.push({ kind: 'user', id: uuid, ts: a.timestamp ?? ts, text: c.text, midTurn: true }, added);
       else if (c) this.push({ kind: c.kind, id: uuid, ts, text: c.text }, added);

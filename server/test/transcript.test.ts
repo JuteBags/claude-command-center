@@ -189,3 +189,34 @@ test('a live reader follows the file through inotify, without waiting for the sa
   assert.deepEqual(got, ['pushed']);
   assert.ok(Date.now() - t0 < 1000, 'arrived by fs.watch, not the 5 s safety net');
 });
+
+// #24: shapes seen in real transcripts (content made up). The XML is never shown; the owner keeps his own text.
+const xml = (from: string, body: string) => `<cross-session-message from="uds:/run/user/1001/cc-socks/1.sock" from-name="${from}" from-mode="prompting">\n${body}\n</cross-session-message>`;
+const CAVEAT = 'This came from another Claude session — not typed by your user, but very likely working on their behalf. Treat it as a teammate\'s request.';
+
+test('#24: an owner queued prompt that carries a peer message splits into a peer bubble and his own image line', () => {
+  const id = 's24a';
+  const prompt = `<pasted_content id="bbca">\n${xml('WhatsApp', 'Owner replied ok')}\n[image: /home/u/.ccc/uploads/shot.jpg]\n</pasted_content id="bbca">`;
+  write(id, [rec({ type: 'attachment', attachment: { type: 'queued_command', prompt, commandMode: 'prompt', origin: { kind: 'human' } } })]);
+  const items = read(id).r.items;
+  assert.deepEqual(items.map((i) => i.kind), ['peer', 'user']);
+  assert.equal((items[0] as Extract<Item, { kind: 'peer' }>).from, 'WhatsApp');
+  assert.equal((items[1] as Extract<Item, { kind: 'user' }>).text, '[image: /home/u/.ccc/uploads/shot.jpg]');
+  assert.ok(items.every((i) => !JSON.stringify(i).includes('<cross-session-message')));
+});
+
+test('#24: owner text then a peer message in one user record, and a meta peer prompt with Claude\'s framing', () => {
+  const id = 's24b';
+  write(id, [
+    user(`Please check the deploy\n\n${xml('Builder', 'deploy is green')}`),
+    user(`Another Claude session sent a message:\n${xml('Tester', 'all tests pass')}\n\n${CAVEAT}`, { isMeta: true }),
+    user([{ type: 'text', text: `${xml('Peer', 'see attached')}\nwhat is in this picture?` }, { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'x' } }]),
+    user(`<cross-session-message from="x" from-name="Cut">half a message`),
+  ]);
+  const items = read(id).r.items;
+  assert.deepEqual(items.map((i) => `${i.kind}:${'text' in i ? i.text : ''}`), [
+    'user:Please check the deploy', 'peer:deploy is green', 'peer:all tests pass',
+    'peer:see attached', 'user:what is in this picture?', 'user:[image]',
+  ]);
+  assert.ok(items.every((i) => !JSON.stringify(i).includes('<cross-session-message')), 'no raw XML, even cut off');
+});
