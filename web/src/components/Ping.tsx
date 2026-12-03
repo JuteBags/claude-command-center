@@ -24,13 +24,20 @@ export function usePing() {
   const canDirect = useStore((s) => !!s.config?.direct);
   const [info, setInfo] = useState(linkInfo);
   const [trying, setTrying] = useState(false);
+  // The phone says it lost the network: red at once, not after the pings time out (8 s or more).
+  const [online, setOnline] = useState(() => navigator.onLine !== false);
   useEffect(() => { const t = setInterval(() => setInfo(linkInfo()), 2000); return () => clearInterval(t); }, []);
+  useEffect(() => {
+    const on = () => { setOnline(true); setInfo(linkInfo()); }, off = () => setOnline(false);
+    window.addEventListener('online', on); window.addEventListener('offline', off);
+    return () => { window.removeEventListener('online', on); window.removeEventListener('offline', off); };
+  }, []);
   useEffect(() => { if (!trying) return; const t = setTimeout(() => setTrying(false), 10_000); return () => clearTimeout(t); }, [trying]);
   useEffect(() => { if (link === 'direct') setTrying(false); }, [link]);
   const d = demo ? demoLink() : null;
   const route: 'direct' | 'funnel' = d ? d.link : link === 'direct' ? 'direct' : 'funnel';
   const rtt = d ? d.rtt : info.rtt;
-  const live = demo || conn === 'live';
+  const live = demo || (conn === 'live' && online);
   return {
     route, rtt, live, host: d ? d.host : info.host, trying, conn,
     /** This box has a direct channel this page could move to (else "Try direct now" would do nothing). */
