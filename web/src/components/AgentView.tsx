@@ -1,6 +1,7 @@
 // Depth 1: one agent. Header (who, what it's doing), panes Chat · Changes · Terminal, then what waits on
 // you docked above the composer so your thumb finds it in the same place every time.
 import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useAttachments, attach as attachFiles, take as takeAttachments, remove as removeAttachment, retry as retryAttachment } from '../attachments.ts';
 import { api, attachmentText, loadChat, loadOlder, setFocus, type Upload } from '../api.ts';
 import { getState, pendingApprovals, toast, useStore } from '../store.ts';
 import { MODE_LABEL, MODE_HINT, type AgentView as A, type ChatItem, type PermissionMode } from '../types.ts';
@@ -609,29 +610,15 @@ function Composer({ agent, desktop, onQueued, dropPending }: { agent: A; desktop
   const [liveDone, setLiveDone] = useState(false);
   // Files attached to the next message: uploaded at once (into the agent's folder) with progress, sent as
   // lines Claude knows how to use (attachmentText: images inline, PDFs via Read, video/audio via ffmpeg…).
-  // Uploaded attachments outlive a reload (sessionStorage, like the typed text); previews of blobs don't.
-  const filesKey = `${key}.files`;
-  const [files, setFiles] = useState<Att[]>(() => { try { return JSON.parse(sessionStorage.getItem(filesKey) ?? '[]') as Att[]; } catch { return []; } });
-  useEffect(() => {
-    try { sessionStorage.setItem(filesKey, JSON.stringify(files.filter((f) => f.up).map(({ url: _u, ...f }) => f))); } catch { /* full or private */ }
-  }, [filesKey, files]);
+  // Kept per chat on this device and uploaded by the app, not by this composer (attachments.ts): leaving the
+  // chat or reloading doesn't lose them or stop their upload.
+  const files = useAttachments(agent.id);
   const [attachMenu, setAttachMenu] = useState(false);
   const imageInput = useRef<HTMLInputElement>(null);
   const pdfInput = useRef<HTMLInputElement>(null);
   const anyInput = useRef<HTMLInputElement>(null);
-  const attach = async (list: FileList | File[]) => {
-    for (const f of Array.from(list)) {
-      const key = `${Date.now()}-${Math.random()}`;
-      const isImage = f.type.startsWith('image/');
-      const name = f.name && f.name !== 'image.png' ? f.name : `pasted-${new Date().toISOString().slice(11, 19).replace(/:/g, '')}.png`;
-      setFiles((x) => [...x, { key, name, size: f.size, url: isImage ? URL.createObjectURL(f) : undefined, progress: 0 }]);
-      try {
-        const up = await uploadWithProgress(agent.id, f, name, (p) => setFiles((x) => x.map((y) => (y.key === key ? { ...y, progress: p } : y))));
-        setFiles((x) => x.map((y) => (y.key === key ? { ...y, up, progress: 1 } : y)));
-      } catch { setFiles((x) => x.map((y) => (y.key === key ? { ...y, failed: true } : y))); }
-    }
-  };
-  const uploading = files.some((f) => !f.up && !f.failed);
+  const attach = (list: FileList | File[]) => attachFiles(agent.id, Array.from(list));
+  const uploading = files.some((f) => f.status === 'uploading');
   const [sending, setSending] = useState(false);
   useEffect(() => { try { sessionStorage.setItem(key, text); } catch { /* ignore */ } }, [key, text]);
   useEffect(() => { setText(() => { try { return sessionStorage.getItem(key) ?? ''; } catch { return ''; } }); }, [key]);
@@ -693,11 +680,13 @@ function Composer({ agent, desktop, onQueued, dropPending }: { agent: A; desktop
 
   const pick = (o: Opt) => { setText(o.apply()); setDismissed(true); ta.current?.focus(); };
   const send = async (override?: string) => {
-    const ready = files.filter((f) => f.up);
     const body = (override ?? text).trim();
-    if ((!body && !ready.length) || uploading) return;
+    if ((!body && !files.some((f) => f.status === 'done')) || uploading) return;
+    // Taken out of the composer and this device's store in one step: they go with this message, once.
+    const ready = takeAttachments(agent.id);
+    if (!body && !ready.length) return;
     const t = [body || (ready.every((f) => f.up!.kind === 'image') ? 'Look at this image.' : 'Have a look at the attached file.'), ...ready.map((f) => attachmentText(f.up!, f.name))].join('\n');
-    setText(''); setFiles([]); setStopNote(null);
+    setText(''); setStopNote(null);
     navigator.vibrate?.(8);
     const asleepNow = agent.status === 'closed' || agent.status === 'starting';
     if (asleepNow || busy) onQueued?.(t);
@@ -854,12 +843,14 @@ function Composer({ agent, desktop, onQueued, dropPending }: { agent: A; desktop
       {files.length ? (
         <div className="attachments">
           {files.map((f) => (
-            <span key={f.key} className={`att ${f.url ? '' : 'doc'} ${f.failed ? 'failed' : ''}`} title={f.name}>
+            <span key={f.key} className={`att ${f.url ? '' : 'doc'} ${f.status === 'failed' || f.status === 'lost' ? 'failed' : ''}`} title={f.error ?? f.name}
+              onClick={f.status === 'failed' ? () => retryAttachment(f.key) : undefined}>
               {f.url ? <img src={f.url} alt={f.name} /> : (
-                <span className="att-doc"><Icon name={fileIcon(f.name)} size={18} /><span className="att-name trunc">{f.name}</span><span className="faint small num">{f.failed ? 'failed' : fmtSize(f.size)}</span></span>
+                <span className="att-doc"><Icon name={fileIcon(f.name)} size={18} /><span className="att-name trunc">{f.name}</span>
+                  <span className="faint small num">{f.status === 'failed' ? 'failed · tap to retry' : f.status === 'lost' ? 'file gone · attach again' : fmtSize(f.size)}</span></span>
               )}
-              {!f.up && !f.failed ? <span className="att-progress" style={{ ['--p' as string]: f.progress ?? 0 }}><span /></span> : null}
-              <button className="att-x" onClick={() => setFiles((x) => x.filter((y) => y.key !== f.key))} aria-label={`Remove ${f.name}`}><Icon name="x" size={12} /></button>
+              {f.status === 'uploading' ? <span className="att-progress" style={{ ['--p' as string]: f.progress ?? 0 }}><span /></span> : null}
+              <button className="att-x" onClick={(e) => { e.stopPropagation(); removeAttachment(f.key); }} aria-label={`Remove ${f.name}`}><Icon name="x" size={12} /></button>
             </span>
           ))}
         </div>
@@ -912,7 +903,7 @@ function Composer({ agent, desktop, onQueued, dropPending }: { agent: A; desktop
             : <>
               {/* The mic is always there: a note continues whatever is typed and attached. */}
               {voiceOn ? <button type="button" className="send mic" onClick={() => void startVoice()} disabled={uploading} aria-label={text.trim() || files.length ? 'Continue by voice' : 'Record a voice note'} title={text.trim() || files.length ? 'Continue by voice: your words are added to this message' : 'Voice note'}><Icon name="mic" size={19} /></button> : null}
-              {!voiceOn || text.trim() || files.length ? <button className="send" disabled={(!text.trim() && !files.some((f) => f.up)) || uploading} aria-label="Send"><Icon name="send" size={18} /></button> : null}
+              {!voiceOn || text.trim() || files.length ? <button className="send" disabled={(!text.trim() && !files.some((f) => f.status === 'done')) || uploading} aria-label="Send"><Icon name="send" size={18} /></button> : null}
             </>}
         </div>
       </form>
@@ -922,7 +913,6 @@ function Composer({ agent, desktop, onQueued, dropPending }: { agent: A; desktop
 
 // ---------- attachments ----------
 
-interface Att { key: string; name: string; size: number; url?: string; progress?: number; up?: Upload; failed?: boolean }
 const fmtSize = (n: number) => (n >= 1e9 ? `${(n / 1e9).toFixed(1)} GB` : n >= 1e6 ? `${(n / 1e6).toFixed(1)} MB` : n >= 1e3 ? `${Math.round(n / 1e3)} KB` : `${n} B`);
 function fileIcon(name: string) {
   if (/\.pdf$/i.test(name)) return 'files';
@@ -930,29 +920,6 @@ function fileIcon(name: string) {
   if (/\.(zip|tar|gz|tgz|7z|rar)$/i.test(name)) return 'archive';
   return 'files';
 }
-/** Same endpoint as api.upload, through XHR so big files show progress. */
-function uploadWithProgress(agentId: string, file: Blob, name: string, onProgress: (p: number) => void): Promise<Upload> {
-  if (getState().demo) {
-    return new Promise((res) => { let p = 0; const t = setInterval(() => { p += 0.25; onProgress(Math.min(p, 1)); if (p >= 1) { clearInterval(t); res({ path: `/demo/.ccc/uploads/${name}`, rel: `.ccc/uploads/${name}`, kind: file.type.startsWith('image/') ? 'image' : /pdf/.test(file.type) ? 'pdf' : 'file', bytes: file.size }); } }, 150); });
-  }
-  return new Promise((resolve, reject) => {
-    const x = new XMLHttpRequest();
-    x.open('POST', `/api/agents/${encodeURIComponent(agentId)}/upload`);
-    x.withCredentials = true;
-    x.setRequestHeader('content-type', file.type || 'application/octet-stream');
-    x.setRequestHeader('x-filename', encodeURIComponent(name));
-    x.setRequestHeader('x-ccc', '1');
-    x.upload.onprogress = (e) => { if (e.lengthComputable) onProgress(e.loaded / e.total); };
-    x.onload = () => {
-      let data: any = {}; try { data = JSON.parse(x.responseText); } catch { /* ignore */ }
-      if (x.status >= 200 && x.status < 300) resolve(data as Upload);
-      else { toast(data?.error ?? (x.status === 413 ? `${name} is over 200 MB` : `Upload failed (${x.status})`), 'error'); reject(new Error(String(x.status))); }
-    };
-    x.onerror = () => { toast(`Upload of ${name} failed`, 'error'); reject(new Error('network')); };
-    x.send(file);
-  });
-}
-
 // ---------- voice note: one thumb — tap the mic, talk, then Stop (review) or Send ----------
 
 /** Stop reasons that come from the box, not from a tap on this page. */
