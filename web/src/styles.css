@@ -1164,3 +1164,7 @@ button.peer-name:hover { text-decoration: underline; }
 .host-edit-row input { flex: 1; min-width: 0; }
 .host-edit .mono { font-family: var(--mono, ui-monospace, monospace); font-size: 12px; overflow-wrap: anywhere; }
 .host-edit .link-btn { padding: 0; font-size: inherit; }
+
+/* #49: the app is pinned to the visual viewport (viewport.ts sets --vvh/--vvt): with the keyboard open, the header
+   stays at the top and the composer just above the keyboard; the document never scrolls under them. */
+.app { position: fixed; left: 0; right: 0; top: 0; height: var(--vvh, 100dvh); transform: translateY(var(--vvt, 0px)); }
