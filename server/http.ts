@@ -637,9 +637,6 @@ export function startServer(cfg: Config, secrets: Secrets, store: Store, mgr: Ag
           case 'term.sub': {
             if (c.term !== m.id) releaseSize(c);
             c.term = m.id;
-            // The page's size, when it says it: the terminal takes it before the snapshot, so the page paints the
-            // screen at its own width (painting a 120-column snapshot, then fitting, re-wrapped it on the page).
-            if (Number.isInteger(m.cols) && Number.isInteger(m.rows) && m.cols > 0 && m.rows > 0) { mgr.resize(m.id, m.cols, m.rows); c.sized = m.id; }
             const snap = mgr.terminalSnapshot(m.id);
             send(c, { type: 'term.snap', id: m.id, ...(snap ?? { data: '', cols: cfg.terminal.cols, rows: cfg.terminal.rows }), running: !!snap });
             break;

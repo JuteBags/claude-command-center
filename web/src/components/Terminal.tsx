@@ -171,20 +171,12 @@ export function Terminal({ id, running, onWake }: { id: string; running: boolean
       t.refresh(0, t.rows - 1); // never leave a blank canvas after the keyboard goes away
     };
     const fitSoon = (ms = 90) => { clearTimeout(fitTimer); fitTimer = setTimeout(doFit, ms); };
-    /** Attach, saying our size: the box sizes the terminal first, so the snapshot comes at our width. */
-    const sub = () => {
-      const d = fit.proposeDimensions();
-      const ok = d && Number.isFinite(d.cols) && Number.isFinite(d.rows) && d.rows >= 5;
-      if (ok) { const cols = Math.max(MIN_COLS, d!.cols); if (cols !== t.cols || d!.rows !== t.rows) t.resize(cols, d!.rows); }
-      sent = { cols: 0, rows: 0 };
-      wsSend(ok ? { type: 'term.sub', id, cols: Math.max(MIN_COLS, d!.cols), rows: d!.rows } : { type: 'term.sub', id });
-    };
     if (getState().demo) {
       t.write('\x1b[2m Demo mode: the live terminal attaches to the real Claude session on the box.\x1b[0m\r\n\r\n');
       t.write(' \x1b[1m>\x1b[0m ');
     }
     onTerm((m) => {
-      if (m.type === 'reconnected') { sub(); return; }
+      if (m.type === 'reconnected') { sent = { cols: 0, rows: 0 }; wsSend({ type: 'term.sub', id }); return; }
       if (m.id !== id) return;
       if (m.type === 'term.snap') {
         // Paint the server's screen at its own size, then fit: Claude redraws at ours.
@@ -196,8 +188,8 @@ export function Terminal({ id, running, onWake }: { id: string; running: boolean
         t.write(m.data ?? '', () => fitSoon(0));
       } else t.write(m.data);
     });
-    sub();
-    const sub2 = t.onData((d) => wsSend({ type: 'term.in', id, data: d }));
+    wsSend({ type: 'term.sub', id });
+    const sub = t.onData((d) => wsSend({ type: 'term.in', id, data: d }));
     const ro = new ResizeObserver(() => fitSoon());
     ro.observe(host.current);
     // The keyboard closed some other way (Back, swipe down): the ⌨ button shows it as off again.
@@ -214,7 +206,7 @@ export function Terminal({ id, running, onWake }: { id: string; running: boolean
     t.textarea?.addEventListener('blur', blur);
     const untouch = touchInput(t, host.current, () => kbRef.current);
     return () => {
-      clearTimeout(fitTimer); untouch(); ro.disconnect(); sub2.dispose(); onTerm(null);
+      clearTimeout(fitTimer); untouch(); ro.disconnect(); sub.dispose(); onTerm(null);
       window.visualViewport?.removeEventListener('resize', vv);
       t.textarea?.removeEventListener('blur', blur);
       wsSend({ type: 'term.unsub' }); t.dispose(); term.current = null;
