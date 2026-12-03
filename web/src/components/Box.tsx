@@ -127,7 +127,7 @@ function UpdateSection() {
 
 /** The box's short name (tap to rename) and a quiet line under it: uptime and the OS in short. The machine's own
  *  name and the full kernel are in the details that open with the rename. */
-function HostHeader() {
+export function HostHeader() {
   const host = useStore((s) => s.host);
   const cfg = useStore((s) => s.config);
   const name = host?.label ?? cfg?.hostLabel ?? 'This machine';
@@ -162,7 +162,20 @@ function HostHeader() {
   );
 }
 
-/** The machine at a glance: CPU, memory, GPU memory, disks, health checks. Shown at the top of Monitor. */
+/** The box's health checks (services it pings), as chips. */
+export function HostHealth() {
+  const host = useStore((s) => s.host);
+  if (!host?.health.length) return null;
+  return (
+    <div className="health">
+      {host.health.map((h) => (
+        <span key={h.name} className={`health-item ${h.ok ? 'ok' : 'down'}`}><span className="st-dot" />{h.name}<span className="faint num">{h.ok ? `${h.ms} ms` : 'down'}</span></span>
+      ))}
+    </div>
+  );
+}
+
+/** The machine at a glance: CPU, memory, GPU memory, disks, health checks. Shown where Monitor's own data isn't. */
 export function HostCard() {
   const host = useStore((s) => s.host);
   const cfg = useStore((s) => s.config);
@@ -178,13 +191,7 @@ export function HostCard() {
           {host.disks.map((d) => <Meter key={d.path} label={`Disk ${d.path}`} value={d.total - d.free} max={d.total} text={`${bytes(d.free)} free`} sub={`of ${bytes(d.total)}`} />)}
         </div>
       ) : <p className="muted">Reading the machine…</p>}
-      {host?.health.length ? (
-        <div className="health">
-          {host.health.map((h) => (
-            <span key={h.name} className={`health-item ${h.ok ? 'ok' : 'down'}`}><span className="st-dot" />{h.name}<span className="faint num">{h.ok ? `${h.ms} ms` : 'down'}</span></span>
-          ))}
-        </div>
-      ) : null}
+      <HostHealth />
     </section>
 
     </>
