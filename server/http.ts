@@ -485,8 +485,20 @@ export function startServer(cfg: Config, secrets: Secrets, store: Store, mgr: Ag
 
   // ---------- WebSocket ----------
   const wss = new WebSocketServer({ noServer: true, maxPayload: 1_000_000 });
-  interface Client { ws: WebSocket; id: string; term: string | null; voice: { rid: string; take: VoiceTake } | null }
+  // sized: the agent whose terminal this viewer resized (a phone fits it to its screen).
+  interface Client { ws: WebSocket; id: string; term: string | null; sized?: string | null; voice: { rid: string; take: VoiceTake } | null }
   const clients = new Set<Client>();
+  /**
+   * A viewer that resized a terminal is leaving it: put back the configured size, unless someone else still
+   * watches (their next fit sizes it). Claude's menus are read from that screen, and the next viewer may be a
+   * desktop, so a phone's narrow size must not outlive the phone.
+   */
+  function releaseSize(c: Client) {
+    const id = c.sized;
+    c.sized = null;
+    if (!id || [...clients].some((o) => o !== c && o.term === id)) return;
+    mgr.resize(id, cfg.terminal.cols, cfg.terminal.rows);
+  }
   const send = (c: Client, msg: unknown) => { if (c.ws.readyState === c.ws.OPEN) c.ws.send(JSON.stringify(msg)); };
   const broadcast = (msg: unknown) => { const s = JSON.stringify(msg); for (const c of clients) if (c.ws.readyState === c.ws.OPEN) c.ws.send(s); };
 
@@ -544,17 +556,18 @@ export function startServer(cfg: Config, secrets: Secrets, store: Store, mgr: Ag
           case 'voice.cancel': if (c.voice && c.voice.rid === m.rid) c.voice.take.cancel(); break;
           case 'focus': mgr.setFocus(c.id, typeof m.agentId === 'string' ? m.agentId : null); break;
           case 'term.sub': {
+            if (c.term !== m.id) releaseSize(c);
             c.term = m.id;
             const snap = mgr.terminalSnapshot(m.id);
             send(c, { type: 'term.snap', id: m.id, ...(snap ?? { data: '', cols: cfg.terminal.cols, rows: cfg.terminal.rows }), running: !!snap });
             break;
           }
-          case 'term.unsub': c.term = null; break;
+          case 'term.unsub': releaseSize(c); c.term = null; break;
           case 'term.in': if (typeof m.data === 'string' && m.id === c.term) mgr.input(m.id, m.data); break;
-          case 'term.resize': if (m.id === c.term) mgr.resize(m.id, Number(m.cols), Number(m.rows)); break;
+          case 'term.resize': if (m.id === c.term) { mgr.resize(m.id, Number(m.cols), Number(m.rows)); c.sized = m.id; } break;
         }
       });
-      ws.on('close', () => { clients.delete(c); mgr.setFocus(c.id, null); c.voice?.take.cancel(); });
+      ws.on('close', () => { releaseSize(c); clients.delete(c); mgr.setFocus(c.id, null); c.voice?.take.cancel(); });
     });
   };
   server.on('upgrade', upgrade(false));
