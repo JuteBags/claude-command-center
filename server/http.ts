@@ -396,6 +396,7 @@ export function startServer(cfg: Config, secrets: Secrets, store: Store, mgr: Ag
         case 'archive': mgr.archive(id); return json(res, 200, { ok: true });
         case 'seen': mgr.markSeen(id); return json(res, 200, { ok: true });
         case 'prefs': mgr.setPrefs(id, b); return json(res, 200, { ok: true });
+        case 'settings': return json(res, 200, mgr.setSettings(id, b));
         case 'fork': return json(res, 201, mgr.fork(id, String(b.name ?? '')));
       }
     }
