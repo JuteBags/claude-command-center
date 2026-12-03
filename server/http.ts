@@ -12,6 +12,7 @@ import type { Pusher } from './push.ts';
 import { AgentManager, HttpError, MAX_VOICE_SECONDS, type VoiceTake } from './agents.ts';
 import { hostInfo, type HostInfo } from './host.ts';
 import * as files from './files.ts';
+import * as notes from './notes.ts';
 import { agentCommands } from './commands.ts';
 import { parseWav } from './voice.ts';
 import * as update from './update.ts';
@@ -189,7 +190,7 @@ export function startServer(cfg: Config, secrets: Secrets, store: Store, mgr: Ag
   async function api(req: http.IncomingMessage, res: http.ServerResponse, url: URL) {
     const p = url.pathname;
     const m = req.method ?? 'GET';
-    if (m !== 'GET') {
+    if (m !== 'GET' && m !== 'HEAD') {
       // Custom header => a cross-site form/fetch can't send it without a CORS preflight we never grant.
       if (!req.headers.authorization && req.headers['x-ccc'] !== '1') throw new HttpError(403, 'missing x-ccc header');
     }
@@ -315,6 +316,64 @@ export function startServer(cfg: Config, secrets: Secrets, store: Store, mgr: Ag
         store.audit('owner', `file:${b.op}`, agentId, { path: target, to: b.to });
         return json(res, 200, out);
       }
+    }
+    // Notes (#21): plain folders under $CCC_HOME/notes (see notes.ts).
+    if (p === '/api/notes') {
+      if (m === 'GET') return json(res, 200, { notes: notes.list(url.searchParams.get('q') ?? ''), dir: notes.NOTES_DIR, transcriber: !!cfg.transcribeUrl });
+      if (m === 'POST') {
+        const b = await readBody(req, 3_000_000);
+        const n = notes.create(String(b.title ?? ''), typeof b.text === 'string' ? b.text : '');
+        store.audit('owner', 'note:create', null, { slug: n.slug });
+        return json(res, 201, n);
+      }
+    }
+    r = /^\/api\/notes\/([a-z][a-z0-9-]{0,47})(?:\/(file|media|voice|append|transcribe))?$/.exec(p);
+    if (r) {
+      const slug = r[1], part = r[2];
+      if (!part) {
+        if (m === 'GET') return json(res, 200, notes.get(slug));
+        if (m === 'PUT') {
+          const b = await readBody(req, 3_000_000);
+          try { return json(res, 200, notes.save(slug, b.text, typeof b.hash === 'string' ? b.hash : undefined)); }
+          catch (e: any) {
+            if (e instanceof HttpError && e.status === 409) return json(res, 409, { error: e.message, hash: (e as any).hash, text: (e as any).text });
+            throw e;
+          }
+        }
+        if (m === 'DELETE') { const out = notes.remove(slug); store.audit('owner', 'note:delete', null, { slug, to: out.trashedTo }); return json(res, 200, out); }
+      }
+      if (part === 'file') {
+        const rel = url.searchParams.get('path') ?? '';
+        if (m === 'GET' || m === 'HEAD') return notes.serve(slug, rel, req, res, url.searchParams.get('download') === '1');
+        if (m === 'DELETE') { const out = notes.removeFile(slug, rel); store.audit('owner', 'note:delete-file', null, { slug, path: rel }); return json(res, 200, { ...out, ...notes.get(slug) }); }
+      }
+      if (part === 'append' && m === 'POST') {
+        const b = await readBody(req, 3_000_000);
+        if (typeof b.text !== 'string' || !b.text.trim()) throw new HttpError(400, 'text required');
+        return json(res, 200, notes.append(slug, b.text));
+      }
+      if (part === 'media' && m === 'POST') {
+        // Any file (≤200 MB), raw body + x-filename, streamed into the note's media/ and linked at the end of the text.
+        if (Number(req.headers['content-length'] ?? 0) > files.MAX_UPLOAD) throw new HttpError(413, 'uploads are limited to 200 MB');
+        const out = await notes.addMedia(slug, decodeURIComponent(String(req.headers['x-filename'] ?? 'file')), String(req.headers['content-type'] ?? ''), req);
+        store.audit('owner', 'note:attach', null, { slug, path: out.item.rel, bytes: out.item.bytes });
+        return json(res, 200, out);
+      }
+      if (part === 'voice' && m === 'POST') {
+        // A recording (16 kHz mono WAV, ≤20 min), kept as is; ?clip=media/x&from=&to= when spoken over a clip.
+        const wav = await readRaw(req, notes.MAX_VOICE_BYTES);
+        const clip = url.searchParams.get('clip');
+        const num = (k: string) => { const v = Number(url.searchParams.get(k)); return Number.isFinite(v) && v >= 0 ? Math.round(v * 10) / 10 : undefined; };
+        const over = clip ? { clip, from: num('from') ?? 0, ...(num('to') !== undefined ? { to: num('to') } : {}) } : undefined;
+        const out = await notes.addVoice(cfg, slug, wav, over);
+        store.audit('owner', 'note:voice', null, { slug, path: out.voice.rel, seconds: out.voice.seconds, transcript: out.voice.status });
+        return json(res, 200, out);
+      }
+      if (part === 'transcribe' && m === 'POST') {
+        const b = await readBody(req, 4096);
+        return json(res, 200, await notes.retranscribe(cfg, slug, String(b.path ?? '')));
+      }
+      throw new HttpError(405, 'not allowed');
     }
     r = /^\/api\/agents\/([^/]+)\/upload$/.exec(p);
     if (m === 'POST' && r) {

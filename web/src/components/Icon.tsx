@@ -39,6 +39,9 @@ const P: Record<string, string> = {
   phone: 'M8 3h8a1 1 0 011 1v16a1 1 0 01-1 1H8a1 1 0 01-1-1V4a1 1 0 011-1zM11 18h2',
   laptop: 'M5 6h14v9H5zM3 18h18',
   pulse: 'M3 12h4l3-7 4 14 3-7h4',
+  note: 'M6 3h9l4 4v14H6zM14 3v5h5M9 12h7M9 16h5',
+  clip: 'M16 7l-7.5 7.5a2 2 0 003 3L19 10a4 4 0 00-6-6l-7.5 7.5a6 6 0 008.5 8.5L20 14',
+  trash: 'M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13',
   mic: 'M12 4a3 3 0 00-3 3v5a3 3 0 006 0V7a3 3 0 00-3-3zM6 11a6 6 0 0012 0M12 17v3',
 };
 

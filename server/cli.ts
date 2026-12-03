@@ -13,6 +13,10 @@ const HELP = `ccc: Claude Command Center
   ccc key <name> <esc|enter|up|down|tab|shift-tab|ctrl-c>
   ccc close <name> [--kill]          /exit (or kill now)
   ccc chat <name> [-n 20]            last messages
+  ccc note list [search]             the owner's notes (#21), newest first
+  ccc note new <title> [text|-]      a new note (- reads the text from stdin)
+  ccc note add <name> <text|->       add text to the end of a note
+  ccc note show <name>               a note's folder and text
   ccc approvals                      pending permission requests
   ccc allow <id> [--always]          answer one
   ccc deny <id> [reason...]
@@ -152,6 +156,43 @@ async function call(method: string, path: string, body?: unknown) {
   return j as any;
 }
 
+async function stdin(): Promise<string> {
+  const chunks: Buffer[] = [];
+  for await (const c of process.stdin) chunks.push(c as Buffer);
+  return Buffer.concat(chunks).toString('utf8');
+}
+
+/** Notes (#21) from the command line, so agents can save to the owner's notes. */
+async function note(pos: string[]) {
+  const [sub, ...rest] = pos;
+  const text = async (parts: string[]) => (parts.length === 1 && parts[0] === '-' ? await stdin() : parts.join(' '));
+  switch (sub) {
+    case undefined: case 'list': case 'ls': {
+      const { notes } = await call('GET', `/api/notes?q=${encodeURIComponent(rest.join(' '))}`);
+      if (!notes.length) return console.log('no notes');
+      for (const n of notes) console.log(`#${n.slug.padEnd(28)} ${ago(n.updated).padStart(4)}  ${n.title}${n.files || n.voice ? `  (${[n.files && `${n.files} files`, n.voice && `${n.voice} recordings`].filter(Boolean).join(', ')})` : ''}`);
+      return;
+    }
+    case 'new': {
+      if (!rest[0]) throw new Error('usage: ccc note new <title> [text|-]');
+      const n = await call('POST', '/api/notes', { title: rest[0], text: await text(rest.slice(1)) });
+      return console.log(`#${n.slug}  ${n.dir}/note.md`);
+    }
+    case 'add': {
+      if (!rest[0] || rest.length < 2) throw new Error('usage: ccc note add <name> <text|->');
+      const body = await text(rest.slice(1));
+      if (!body.trim()) throw new Error('nothing to add');
+      await call('POST', `/api/notes/${encodeURIComponent(rest[0].replace(/^#/, ''))}/append`, { text: body });
+      return console.log(`added to #${rest[0].replace(/^#/, '')}`);
+    }
+    case 'show': case 'cat': {
+      const n = await call('GET', `/api/notes/${encodeURIComponent((rest[0] ?? '').replace(/^#/, ''))}`);
+      return console.log(`${n.dir}\n\n${n.text}`);
+    }
+    default: throw new Error('usage: ccc note list|new|add|show');
+  }
+}
+
 const ago = (t: number) => { const s = Math.round((Date.now() - t) / 1000); return s < 60 ? `${s}s` : s < 3600 ? `${Math.round(s / 60)}m` : s < 86400 ? `${Math.round(s / 3600)}h` : `${Math.round(s / 86400)}d`; };
 
 export async function cli(argv: string[]) {
@@ -194,6 +235,7 @@ export async function cli(argv: string[]) {
       }
       return;
     }
+    case 'note': case 'notes': return note(pos);
     case 'approvals': {
       const st = await call('GET', '/api/state');
       if (!st.approvals.length) return console.log('nothing waiting');

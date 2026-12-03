@@ -4,7 +4,7 @@ import { getState as getStateForLabels, useStore as useStoreForSync } from './st
 import { CAP_CHOICES, DEFAULT_CAP_MIN, DEFAULT_SILENCE_S, SILENCE_CHOICES } from './silence.ts';
 
 // ---------- routing (hash, so the phone's back button and push links just work) ----------
-export type Route = { tab: 'inbox' | 'agents' | 'monitor' | 'files' | 'settings'; agent: string | null; pane: 'chat' | 'changes' | 'files' | 'artifacts' | 'terminal' };
+export type Route = { tab: 'inbox' | 'agents' | 'monitor' | 'files' | 'settings' | 'notes'; agent: string | null; pane: 'chat' | 'changes' | 'files' | 'artifacts' | 'terminal'; /** #/notes/<slug> (#21) */ note?: string | null };
 
 export function parseHash(h = location.hash): Route {
   const parts = h.replace(/^#\/?/, '').split('/').filter(Boolean);
@@ -13,6 +13,7 @@ export function parseHash(h = location.hash): Route {
     const tab = (sessionStorage.getItem('ccc.tab') as Route['tab']) || 'inbox';
     return { tab, agent: decodeURIComponent(parts[1]), pane };
   }
+  if (parts[0] === 'notes') return { tab: 'notes', agent: null, pane: 'chat', note: parts[1] ? decodeURIComponent(parts[1]) : null };
   // #/box is the old name of Settings; keep it working.
   const tab = parts[0] === 'agents' || parts[0] === 'files' || parts[0] === 'monitor' ? parts[0] : parts[0] === 'settings' || parts[0] === 'box' ? 'settings' : 'inbox';
   return { tab, agent: null, pane: 'chat' };

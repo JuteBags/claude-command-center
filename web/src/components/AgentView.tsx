@@ -9,6 +9,7 @@ import { insertAt, mirrorBox, type Span } from '../sync.ts';
 import { Avatar } from './Avatar.tsx';
 import { ApprovalCard, DialogCard, Diff } from './Cards.tsx';
 import { Icon } from './Icon.tsx';
+import { noteChoices, type NoteSummary } from '../notes.ts';
 import { Reply } from './Mdx.tsx';
 import { Md } from './Md.tsx';
 import { Sheet } from './Sheet.tsx';
@@ -626,18 +627,24 @@ function Composer({ agent, desktop, onQueued, dropPending }: { agent: A; desktop
   // "@na" at the end: suggest other agents to tag (the server sends the message to both and lets them talk).
   const atMatch = /(^|\s)@([\w.-]*)$/.exec(text);
   const others = useStore((st) => st.agents.filter((x) => x.id !== agent.id));
+  // "#na" at the end: suggest the owner's notes (#21); the server tells the agent where the note's folder is.
+  const hashMatch = !typingCmd && !atMatch ? /(^|\s)#([a-z0-9-]*)$/i.exec(text) : null;
+  const [noteList, setNoteList] = useState<NoteSummary[]>([]);
+  useEffect(() => { if (hashMatch) void noteChoices().then(setNoteList); }, [!!hashMatch]); // eslint-disable-line react-hooks/exhaustive-deps
   type Opt = { key: string; name: string; desc: string; src?: string; apply: () => string; avatar?: A };
   const options: Opt[] = dismissed ? []
     : typingCmd ? matchCommands(cmds, text.slice(1)).map((c) => ({ key: `${c.source}:${c.name}`, name: `/${c.name}`, desc: c.hint ? `${c.hint} · ${c.description}` : c.description, src: c.source !== 'built-in' ? c.source : undefined, apply: () => `/${c.name} ` }))
     : atMatch ? others.filter((x) => x.name.toLowerCase().startsWith(atMatch[2].toLowerCase())).slice(0, 8)
         .map((x) => ({ key: x.id, name: `@${x.name}`, desc: statusLine(x, []), avatar: x, apply: () => `${text.slice(0, text.length - atMatch[2].length - 1)}@${x.name} ` }))
+    : hashMatch ? noteList.filter((n) => { const w = hashMatch[2].toLowerCase(); return n.slug.startsWith(w) || n.title.toLowerCase().includes(w); }).slice(0, 8)
+        .map((n) => ({ key: `note:${n.slug}`, name: `#${n.slug}`, desc: `Note · ${n.title}`, apply: () => `${text.slice(0, text.length - hashMatch[2].length - 1)}#${n.slug} ` }))
     : [];
   const matches = options;
   const exact = matches.length === 1 && matches[0].name === text.trim();
   const open = matches.length > 0 && !exact;
   const s = Math.min(sel, Math.max(0, matches.length - 1));
   useEffect(() => { setSel(0); }, [text]);
-  useEffect(() => { if (!typingCmd && !atMatch) setDismissed(false); }, [typingCmd, !!atMatch]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (!typingCmd && !atMatch && !hashMatch) setDismissed(false); }, [typingCmd, !!atMatch, !!hashMatch]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { listRef.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest' }); }, [s, open]);
 
   const pick = (o: Opt) => { setText(o.apply()); setDismissed(true); ta.current?.focus(); };

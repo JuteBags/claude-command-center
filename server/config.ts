@@ -50,6 +50,14 @@ export interface Config {
   ipBlockMinutes: number;
   /** Voice notes through Claude's own /voice dictation (Linux + tmux + PulseAudio). 'auto' = on when possible. */
   voice: boolean | 'auto';
+  /**
+   * Speech-to-text for Notes (#21): a service that takes a multipart POST with `file` (WAV) and an optional
+   * `language`, and answers {text}. Unset = recordings are kept and their transcripts wait ("pending").
+   * Live dictation in an agent's composer stays on Claude's own /voice.
+   */
+  transcribeUrl: string | null;
+  /** Sent as `language` to the transcriber when set (e.g. "en" for a Hinglish Whisper fine-tune). */
+  transcribeLanguage: string | null;
 }
 
 export interface Secrets {
@@ -83,6 +91,8 @@ export function defaultConfig(): Config {
     health: [],
     terminal: { cols: 120, rows: 40 },
     voice: 'auto',
+    transcribeUrl: null,
+    transcribeLanguage: null,
     publicPort: null,
     publicHosts: [],
     sessionHours: 12,

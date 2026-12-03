@@ -17,6 +17,7 @@ import { plain } from './components/Md.tsx';
 import { PasskeyNudge, SignInGate } from './components/SignIn.tsx';
 import { Logo, setBadge } from './components/Logo.tsx';
 import { Files } from './components/Files.tsx';
+import { Notes } from './components/Notes.tsx';
 import { Monitor } from './components/Monitor.tsx';
 import { LimitsBar } from './components/Usage.tsx';
 import { Skeleton } from './components/Skeleton.tsx';
@@ -111,8 +112,9 @@ export function App() {
     : tab === 'settings' ? <Box />
     : tab === 'monitor' ? <Monitor />
     : tab === 'files' ? <Files agentId={WORKSPACE} cwd={workRoot} desktop={false} />
+    : tab === 'notes' ? <Notes note={desktop ? null : route.note ?? null} />
     : <Inbox desktop={desktop} onNew={openNew} current={route.agent} />;
-  const titles = { inbox: 'Inbox', agents: 'Agents', monitor: 'Monitor', files: 'Files', settings: 'Settings' } as const;
+  const titles = { inbox: 'Inbox', agents: 'Agents', monitor: 'Monitor', files: 'Files', settings: 'Settings', notes: 'Notes' } as const;
 
   const topbar = (
     <header className="topbar">
@@ -127,6 +129,7 @@ export function App() {
       <LimitsBar compact />
       <div className="topbar-actions">
         {desktop ? <button className="icon-btn" onClick={() => setSheet('palette')} aria-label="Go to (Ctrl K)" title="Go to  ⌘K"><Icon name="search" size={19} /></button> : null}
+        <a className={`btn small notes-btn ${tab === 'notes' ? 'on' : ''}`} href="#/notes" onClick={pickTab('notes')} aria-current={tab === 'notes' ? 'page' : undefined}><Icon name="note" size={16} />Notes</a>
         <button className="btn primary small" onClick={openNew} title="New agent  N"><Icon name="plus" size={16} />New</button>
       </div>
     </header>
@@ -153,7 +156,7 @@ export function App() {
             <div className="side-scroll">{listPane}</div>
           </aside>
           <main className="main">
-            {route.agent ? <AgentView key={route.agent} id={route.agent} pane={route.pane} desktop /> : <Welcome onNew={openNew} needs={needs} />}
+            {route.agent ? <AgentView key={route.agent} id={route.agent} pane={route.pane} desktop /> : route.note ? <div className="main-note"><Notes note={route.note} /></div> : <Welcome onNew={openNew} needs={needs} />}
           </main>
         </>
       ) : route.agent ? (
@@ -161,7 +164,7 @@ export function App() {
       ) : (
         <>
           {topbar}
-          <main className={`main scroll t-${route.tab}`}><h1 className="page-title">{titles[route.tab]}</h1>{listPane}</main>
+          <main className={`main scroll t-${route.tab}`}>{route.note ? null : <h1 className="page-title">{titles[route.tab]}</h1>}{listPane}</main>
           {tabs}
         </>
       )}

@@ -37,6 +37,7 @@ export function inline(s: string, base?: string): ReactNode[] {
 
 export function Link({ text, href, base }: { text: ReactNode; href: string; base?: string }) {
   if (/^https?:\/\/claude\.ai\/(code\/)?artifact\//i.test(href)) return <a href={href} title="Preview in CCC" onClick={(e) => { e.preventDefault(); openArtifact(href); }}>{text}</a>;
+  if (base?.startsWith('note:') && !/^(https?:|mailto:|#)/i.test(href)) return <NoteFile text={text} href={href} base={base} />;
   if (base && /\.html?$/i.test(href) && !/^https?:/i.test(href)) return <ArtLink text={text} href={href.replace(/^file:\/\//, '')} base={base} />;
   if (/^https?:\/\//i.test(href)) return <a href={href} target="_blank" rel="noopener noreferrer nofollow" title={href}>{text}</a>;
   if (/^(mailto:|#)/i.test(href) || !base) return <span>{text}</span>;
@@ -52,6 +53,14 @@ export function Link({ text, href, base }: { text: ReactNode; href: string; base
 }
 
 const base_ = (p: string) => p.split(/[\\/]/).pop() ?? p;
+
+/** A file in a note (#21): recordings and clips play right there; anything else opens (or downloads). */
+function NoteFile({ text, href, base }: { text: ReactNode; href: string; base: string }) {
+  const url = api.fileUrl(base, href);
+  if (/\.(mp3|wav|m4a|ogg|opus|flac|aac)$/i.test(href)) return <span className="note-play"><span className="np-label">{text}</span><audio controls preload="none" src={url} /></span>;
+  if (/\.(mp4|webm|mov|m4v|3gp)$/i.test(href)) return <span className="note-play"><span className="np-label">{text}</span><video controls playsInline preload="metadata" src={url} /></span>;
+  return <a href={url} target="_blank" rel="noopener" className="file-chip"><span className="fc-kind">{(/\.(\w+)$/.exec(href)?.[1] ?? 'file').toLowerCase()}</span>{text}</a>;
+}
 function ArtLink({ text, href, base }: { text: ReactNode; href: string; base: string }) {
   return (
     <a href={href} title="Preview in Artifacts" onClick={(e) => {

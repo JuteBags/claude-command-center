@@ -56,7 +56,9 @@ const call = <T = any>(method: 'GET' | 'POST', path: string, body?: unknown): Pr
 const enc = encodeURIComponent;
 /** Pass as the agent id to browse the whole work folder instead of one agent's folder. */
 export const WORKSPACE = '@workspace';
-const filesBase = (id: string) => (id === WORKSPACE ? '/api/workspace' : `/api/agents/${enc(id)}`);
+/** A note's files (#21) go through Md with fileBase `note:<slug>`. */
+export const noteBase = (slug: string) => `note:${slug}`;
+const filesBase = (id: string) => (id === WORKSPACE ? '/api/workspace' : id.startsWith('note:') ? `/api/notes/${enc(id.slice(5))}` : `/api/agents/${enc(id)}`);
 /** Run an action; on failure show the server's reason as a toast and rethrow. */
 /** One short line for a toast: never a stack or a long command line. */
 export function shortError(m: unknown): string {

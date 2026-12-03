@@ -1091,3 +1091,41 @@ button.peer-name:hover { text-decoration: underline; }
 .voicebar .meter-wave { gap: 2px; justify-content: flex-end; }
 .voicebar .meter-wave span { flex: 1 0 2px; }
 .vb-stop svg path { fill: currentColor; }
+
+/* ---------- Notes (#21) ---------- */
+.notes-btn { height: 32px; padding: 0 10px; background: transparent; color: var(--muted); }
+.notes-btn.on, .notes-btn:hover { background: var(--raised); color: var(--text); }
+.notes { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.note-new { display: flex; gap: 8px; align-items: center; margin-top: 4px; }
+.note-new input { flex: 1; min-width: 0; height: 40px; }
+.note-row { align-items: flex-start; }
+.note-row .row-l1 { display: flex; align-items: baseline; gap: 8px; justify-content: space-between; }
+.note-row .row-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.note-ic { width: 36px; height: 36px; border-radius: 10px; background: var(--raised); display: grid; place-items: center; color: var(--accent); flex: none; }
+.note-head { display: flex; align-items: center; gap: 6px; position: sticky; top: 0; z-index: 2; background: var(--ground); padding: 6px 0; }
+.note-state { margin-right: auto; }
+.note-text { width: 100%; min-height: 50vh; resize: vertical; font: 15px/1.55 ui-monospace, SFMono-Regular, Menlo, monospace; padding: 12px; border-radius: var(--r-sm); }
+.note-body { padding: 4px 2px 8px; overflow-wrap: anywhere; }
+.note-body .md-img img { max-height: 320px; }
+.note-play { display: flex; flex-direction: column; gap: 4px; margin: 4px 0; }
+.note-play .np-label { font-size: 13px; color: var(--muted); }
+.note-play audio, .nf-main audio { width: 100%; max-width: 420px; height: 40px; }
+.note-play video, .nf-main video { width: 100%; max-width: 480px; max-height: 280px; border-radius: var(--r-sm); background: #000; }
+.note-conflict { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; border-radius: var(--r-sm); background: var(--warn-soft, rgba(229, 167, 64, .14)); color: var(--text); font-size: 14px; }
+.note-conflict .actions { display: flex; gap: 8px; justify-content: flex-end; }
+.note-files { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
+.nf-row { display: flex; gap: 8px; align-items: flex-start; padding: 8px 10px; border-radius: var(--r-sm); background: var(--surface); }
+.nf-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
+.nf-name { display: flex; align-items: center; gap: 8px; font-size: 14px; font-weight: 550; overflow-wrap: anywhere; }
+.nf-img { max-width: 100%; max-height: 220px; border-radius: var(--r-sm); object-fit: contain; align-self: flex-start; }
+.nf-actions { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; flex: none; }
+.nf-status { font-size: 13px; color: var(--warn, #e5a740); }
+.nf-status.failed { color: var(--bad); }
+.note-bar { position: sticky; bottom: 0; z-index: 3; display: flex; gap: 8px; justify-content: flex-end; padding: 10px 0 6px; background: linear-gradient(to bottom, transparent, var(--ground) 30%); }
+.app.phone .note-bar { bottom: calc(62px + var(--safe-b)); }
+.note-bar > .btn { flex: 1; max-width: 220px; }
+.note-rec { flex: 1; display: flex; align-items: center; gap: 10px; min-width: 0; padding: 6px 8px; border-radius: 22px; background: var(--surface); border: 1px solid var(--border); }
+.note-rec .rec-time { font-weight: 650; }
+.note-meter { flex: 1; min-width: 40px; height: 6px; border-radius: 3px; background: var(--raised); overflow: hidden; }
+.note-meter span { display: block; height: 100%; background: var(--accent); transform-origin: left; transition: transform .08s linear; }
+.main-note { padding: 8px 20px 20px; overflow-y: auto; height: 100%; }

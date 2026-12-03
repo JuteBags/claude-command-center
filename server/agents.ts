@@ -18,6 +18,7 @@ import { VoiceRig, silence, RATE } from './voice.ts';
 import { fetchLimits } from './limits.ts';
 import { CCC_HOME } from './config.ts';
 import { agentCommands } from './commands.ts';
+import { NOTES_DIR, referenced, referenceNote } from './notes.ts';
 
 /** The longest note (Settings can only lower it). Claude's own tap cap is 10 minutes too. */
 export const MAX_VOICE_SECONDS = 600;
@@ -456,7 +457,12 @@ export class AgentManager extends EventEmitter {
     else args.push('--session-id', row.session_id);
     args.push('--name', row.name, '--permission-mode', row.mode, '--settings', this.hookSettings(row));
     const teamNote = `You are the agent "${row.name}" in CCC (Claude Command Center). Other agents run as separate Claude sessions on this machine; reach one by its name with your SendMessage tool (ListAgents shows who is running). When the owner tags you with another agent, coordinate with it that way.`;
-    args.push('--append-system-prompt', [this.cfg.appendSystemPrompt, teamNote].filter(Boolean).join('\n\n'));
+    // Notes (#21): the owner's notes folder is readable without a prompt in every mode (--add-dir), and the
+    // agent knows how to find and add to them. Only the notes folder: never the rest of CCC_HOME (secrets).
+    const cli = `'${process.execPath}' '${path.resolve(import.meta.dirname, '..', 'bin', 'ccc.mjs')}'`;
+    const notesNote = `The owner keeps notes in CCC: one folder per note in ${NOTES_DIR} (note.md is the text, media/ the attachments, voice/ the recordings with their transcripts). "#name" in a message refers to the note in the folder of that name. When the owner asks you to save something to their notes, use this CCC's command line (CCC=${cli}): \`$CCC note new "<title>" "<text>"\` for a new note, \`$CCC note add <name> "<text>"\` to add to one (\`-\` as the text reads it from stdin), \`$CCC note list\` to see them.`;
+    try { fs.mkdirSync(NOTES_DIR, { recursive: true, mode: 0o700 }); args.push('--add-dir', NOTES_DIR); } catch { /* no notes folder: no access */ }
+    args.push('--append-system-prompt', [this.cfg.appendSystemPrompt, teamNote, notesNote].filter(Boolean).join('\n\n'));
     if (row.model) args.push('--model', row.model);
     const { cols, rows } = this.cfg.terminal;
     let handle: SessionHandle;
@@ -750,9 +756,12 @@ export class AgentManager extends EventEmitter {
     // @name tags: bring the tagged agents in too, and tell both sides how to reach each other
     // (Claude Code's own SendMessage between sessions; agent names are their session names).
     const tagged = t.startsWith('/') ? [] : this.taggedAgents(t, row.id);
-    const out = tagged.length
+    let out = tagged.length
       ? `${t}\n\n(Also tagged: ${tagged.map((a) => a.name).join(', ')}. They got this message too. Talk to them directly with your SendMessage tool, to: ${tagged.map((a) => `"${a.name}"`).join(' / ')}.)`
       : t;
+    // #name: notes the message refers to; the agent is told where their folders are.
+    const notes = t.startsWith('/') ? [] : referenced(t);
+    if (notes.length) out = `${out}\n\n${referenceNote(notes)}`;
     // Text Claude put back after an interrupt is in its box: typing now would send it along. Queue instead
     // (also in the moment between the interrupt and the draft showing up).
     if (l.ready && !l.dialog && !l.closing && !l.voiceBusy && (replace || (l.draft === null && !(l.interruptAt && Date.now() - l.interruptAt < 60_000)))) {
