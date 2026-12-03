@@ -9,6 +9,7 @@ import { insertAt, mirrorBox, type Span } from '../sync.ts';
 import { Avatar } from './Avatar.tsx';
 import { ApprovalCard, DialogCard, Diff } from './Cards.tsx';
 import { Icon } from './Icon.tsx';
+import { reportEvent } from '../report.ts';
 import { Reply } from './Mdx.tsx';
 import { Md } from './Md.tsx';
 import { Sheet } from './Sheet.tsx';
@@ -692,9 +693,9 @@ function Composer({ agent, desktop, onQueued, dropPending }: { agent: A; desktop
     if (st.state === 'done') {
       setLive(null); setLiveDone(false); finishVoice(st);
       // Ended on the box's side (Claude stopped, a question opened, the server's cap): say so too.
-      if (st.stopped && SERVER_STOPS.has(st.stopped)) setStopNote(STOP_WHY[st.stopped](capMin));
+      if (st.stopped && SERVER_STOPS.has(st.stopped)) { setStopNote(STOP_WHY[st.stopped](capMin)); reportEvent('voice', `${agent.name}: note stopped by ${st.stopped}`); }
     }
-    if (st.state === 'error') { setLive(null); setLiveDone(false); finishVoice(null); toast(st.error || 'Voice note failed', 'error'); }
+    if (st.state === 'error') { setLive(null); setLiveDone(false); finishVoice(null); toast(st.error || 'Voice note failed', 'error'); reportEvent('voice', `${agent.name}: note failed: ${st.error || 'unknown'}`); }
   };
   const autoStop = useRef<((why: string) => void) | null>(null);
   const voiceOpts = () => ({
@@ -731,7 +732,7 @@ function Composer({ agent, desktop, onQueued, dropPending }: { agent: A; desktop
   const endVoice = (then: 'stop' | 'send', why: string = then) => {
     if (!live && !rec) return;
     voiceThen.current = then;
-    if (STOP_WHY[why]) setStopNote(STOP_WHY[why](capMin));
+    if (STOP_WHY[why]) { setStopNote(STOP_WHY[why](capMin)); reportEvent('voice', `${agent.name}: note stopped by ${why}`); }
     navigator.vibrate?.(10);
     if (live) { if (!liveDone) { live.stop(why); setLiveDone(true); } return; }
     const r = rec!; setRec(null); setSending(true);

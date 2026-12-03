@@ -8,13 +8,19 @@ import serializeMod from '@xterm/addon-serialize';
 const { Terminal } = xh as unknown as typeof import('@xterm/headless');
 const { SerializeAddon } = serializeMod as unknown as typeof import('@xterm/addon-serialize');
 
-export interface DialogOption { index: number; label: string; checkbox: boolean; checked: boolean }
+export interface DialogOption {
+  index: number; label: string; checkbox: boolean; checked: boolean;
+  /** Not a menu row: these keys answer directly (Claude's "ctrl+x a to always deliver"). */
+  keys?: string;
+}
 export interface Dialog {
   /** Stable-ish key so the UI can tell one dialog from the next. */
   key: string;
   title: string;
   body: string[];
   options: DialogOption[];
+  /** Claude Code's "Held message from another session" (#20): who sent it and what would be delivered. */
+  held?: { from: string; preview: string; shortened?: boolean };
   cursor: number;
   multi: boolean;
   footer: string;
@@ -159,6 +165,8 @@ export class Screen {
   }
 
   dialog(lines = this.lines()): Dialog | null {
+    const held = heldMessage(lines);
+    if (held) return held;
     // The menu footer must be the last real line on screen: only blank lines or rule lines
     // (which may carry the session name) may follow it. Text that merely mentions "Enter to confirm"
     // higher up (an agent working on this repo, a log) is not a menu.
@@ -216,6 +224,89 @@ export class Screen {
     while (rest.length && !rest[0].trim()) rest.shift();
     return { key, title: title.trim(), body: rest, options, cursor, multi, footer: lines[footerIdx].trim() };
   }
+}
+
+/**
+ * Claude Code's held cross-session message (#20). A session in another permission mode sent a message and Claude
+ * holds it for the person: no "Enter to confirm" footer, so the generic menu reader misses it. On screen:
+ *
+ *   Held message from another session
+ *   Another Claude session sent a message: from uds:… (peer claims name: CCC-Dev)
+ *   The sending session's permission mode class doesn't match this session's, …
+ *   Message body (this is what will be delivered):
+ *   ╌╌╌╌╌╌╌╌
+ *   <the message>
+ *   ╌╌╌╌╌╌╌╌
+ *   ❯ Deny — drop it and tell the sender it was declined
+ *     Deliver this message to Claude
+ *   ctrl+x a to always deliver ›
+ */
+export function heldMessage(lines: string[]): Dialog | null {
+  const confirm = heldConfirm(lines);
+  if (confirm) return confirm;
+  let top = -1;
+  for (let i = lines.length - 1; i >= 0; i--) if (lines[i].trim() === 'Held message from another session') { top = i; break; }
+  if (top < 0) return null;
+  const dashes = (l: string) => { const t = l.trim(); return t.length >= 10 && /^[╌┄┈-]+$/.test(t); };
+  const r1 = lines.findIndex((l, i) => i > top && dashes(l));
+  const r2 = lines.findIndex((l, i) => i > r1 && r1 >= 0 && dashes(l));
+  if (r1 < 0 || r2 < 0) return null;
+  const header = lines.slice(top + 1, r1).map((l) => l.trim()).join(' ').replace(/\s+/g, ' ');
+  const from = /peer claims\s+name:\s*([^)]+)\)/.exec(header)?.[1].trim() || /from-name="([^"]+)"/.exec(header)?.[1] || 'another session';
+  // Long messages come quoted ("│ …") and cut, with a note that the full body is delivered on approve.
+  let shortened = false;
+  const preview = lines.slice(r1 + 1, r2).map((l) => l.replace(/\s+$/, '').replace(/^ /, '').replace(/^│ ?/, ''))
+    .filter((l) => { if (/^…\[.*full body will be delivered.*\]$/.test(l.trim())) { shortened = true; return false; } return true; })
+    .join('\n').trim() + (shortened ? '…' : '');
+  const options: DialogOption[] = [];
+  let cursor = 0, tail = '';
+  for (let i = r2 + 1; i < lines.length; i++) {
+    const t = lines[i].trim();
+    if (!t || isRuleish(lines[i])) { if (options.length) break; continue; }
+    if (/^ctrl\+x\b/i.test(t)) { tail = t; break; }
+    const m = CURSOR_RE.exec(lines[i]);
+    const label = (m ? m[3] : t).trim();
+    if (m) cursor = options.length;
+    // Short labels for the card; the full wording stays on the Terminal.
+    const short = /^Deny\b/i.test(label) ? 'Deny' : /^Deliver\b/i.test(label) ? 'Deliver' : label;
+    options.push({ index: options.length, label: short, checkbox: false, checked: false });
+  }
+  if (!options.length) return null;
+  if (/always deliver/i.test(tail)) options.push({ index: options.length, label: 'Always deliver', checkbox: false, checked: false, keys: '\x18a' });
+  const reason = /(The sending session[^.]*\.|[^.]*wasn't delivered automatically\.)/.exec(header)?.[1] ?? '';
+  return {
+    key: `held|${from}|${preview.slice(0, 200)}|${options.map((o) => o.label).join('|')}`.slice(0, 400),
+    title: `Held message from ${from}`, body: [preview, reason].filter(Boolean), options, cursor, multi: false,
+    footer: tail || 'Held message', held: { from, preview, shortened },
+  };
+}
+
+/** Claude's follow-up to "ctrl+x a": "Always deliver held messages?" with No / Yes rows and no footer. */
+const HELD_CONFIRM_RE = /^(Always deliver held messages\?|Always deliver in every session on this computer\?)$/;
+function heldConfirm(lines: string[]): Dialog | null {
+  let top = -1;
+  for (let i = lines.length - 1; i >= 0; i--) if (HELD_CONFIRM_RE.test(lines[i].trim())) { top = i; break; }
+  if (top < 0) return null;
+  // The options are the run of lines around the ❯ cursor (wherever it stands); the text above them is the body.
+  let end = top + 1;
+  while (end < lines.length && !isRuleish(lines[end])) end++;
+  let c = -1;
+  for (let i = top + 1; i < end; i++) if (CURSOR_RE.test(lines[i])) c = i;
+  if (c < 0) return null;
+  let first = c, last = c;
+  while (first - 1 > top && lines[first - 1].trim()) first--;
+  while (last + 1 < end && lines[last + 1].trim()) last++;
+  const options: DialogOption[] = [];
+  let cursor = 0;
+  for (let i = first; i <= last; i++) {
+    const m = CURSOR_RE.exec(lines[i]);
+    if (m) cursor = options.length;
+    options.push({ index: options.length, label: (m ? m[3] : lines[i]).trim(), checkbox: false, checked: false });
+  }
+  const body = lines.slice(top + 1, first).map((l) => l.trim()).filter(Boolean);
+  if (options.length < 2) return null;
+  const title = lines[top].trim();
+  return { key: `held-confirm|${title}|${options.map((o) => o.label).join('|')}`.slice(0, 400), title, body: body.slice(0, 4), options, cursor, multi: false, footer: 'Esc to go back' };
 }
 
 /**

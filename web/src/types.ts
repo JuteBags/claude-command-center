@@ -3,8 +3,8 @@ export type Status = 'starting' | 'needs-you' | 'working' | 'idle' | 'closing' |
 export type PermissionMode = 'manual' | 'acceptEdits' | 'plan' | 'auto' | 'bypassPermissions';
 export type RiskTag = 'cant-undo' | 'leaves-box' | 'installs' | 'privileged' | 'secrets' | 'changes-files';
 
-export interface DialogOption { index: number; label: string; checkbox: boolean; checked: boolean }
-export interface Dialog { key: string; title: string; body: string[]; options: DialogOption[]; cursor: number; multi: boolean; footer: string }
+export interface DialogOption { index: number; label: string; checkbox: boolean; checked: boolean; keys?: string }
+export interface Dialog { key: string; title: string; body: string[]; options: DialogOption[]; cursor: number; multi: boolean; footer: string; held?: { from: string; preview: string; shortened?: boolean } }
 export interface Usage { contextTokens: number; outputTokens: number; model?: string }
 export interface Subagent { id: string; type: string; startedAt: number }
 
@@ -20,6 +20,8 @@ export interface AgentView {
   input?: string;
   /** When the running turn started (ms), for the elapsed time in the chat. */
   turnStart?: number | null;
+  /** The chat seq/epoch this view goes with (#23): show the status once the chat has caught up to it. */
+  chatSeq?: number; chatEpoch?: string | null;
   /** Fixed at creation: icon index (0-23) and hue index (0-11). */
   look?: { icon: number; hue: number };
   /** From Claude's own status line; null until its first update. */
@@ -59,6 +61,8 @@ export interface ServerConfig {
   backend: string; approvalTimeoutSec: number;
   /** Voice notes available (Linux box with PulseAudio); voiceReason says why not. */
   voice?: boolean; voiceReason?: string | null;
+  /** Server started with CCC_TEST_HOOKS=1: test-only switches such as window.__cccCrash. */
+  testHooks?: boolean;
 }
 
 export interface AuditRow { id: number; ts: number; actor: string; action: string; agent_id: string | null; detail: string | null }

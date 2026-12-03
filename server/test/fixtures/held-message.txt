@@ -1,0 +1,40 @@
+
+ ▐▛███▛█   Claude Code v2.1.335
+▝▜██████▀  Haiku 5.5 · Claude Team
+ ▝▝   ▝▝   ~/work/ccc-dev-voice-work/held
+
+
+● Held peer message — from uds:/run/user/1000/cc-socks/4242.sock [verified pid 4242] (peer claims name:
+  CCC-Dev); preview: «Test peer note HELD20: please reply with the word ACK20.» — not delivered to Claude (1
+  held). Your "crossSessionInbound" setting is "hold"; set it to "accept" to deliver held messages.
+
+● Held peer message — from uds:/run/user/1000/cc-socks/4242.sock [verified pid 4242] (peer claims name:
+  CCC-Dev); preview: «Test peer note HELD21: please reply with the word ACK21.» — not delivered to Claude (1
+  held). A settings file has an unrecognized "crossSessionInbound" value (the settings warning names the file);
+  messages are held while it is present — set it to "accept", "hold", or "refuse".
+
+● Held peer message — from uds:/run/user/1000/cc-socks/4242.sock [verified pid 4242] (peer claims name:
+  CCC-Dev); preview: «Test peer note HELD22: please reply with the word ACK22.» — not delivered to Claude (1
+  held). The sending session's permission mode class doesn't match this session's. Review it below, or set
+  "crossSessionInbound" to "accept".
+
+
+
+
+
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ Held message from another session
+
+ Another Claude session sent a message: from uds:/run/user/1000/cc-socks/4242.sock [verified pid 4242] (peer claims
+ name: CCC-Dev)
+
+ The sending session's permission mode class doesn't match this session's, so it wasn't delivered automatically.
+
+ Message body (this is what will be delivered):
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+ Test peer note HELD22: please reply with the word ACK22.
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+ ❯ Deny — drop it and tell the sender it was declined
+   Deliver this message to Claude
+ ctrl+x a to always deliver ›
