@@ -925,7 +925,7 @@ function VoiceBar({ rec, onCancel, onStop, onSend, busy, state, sent, capMs }: {
       <span className="meter-wave" aria-hidden="true">{lv.map((v, i) => <span key={i} style={{ transform: `scaleY(${0.12 + v * 0.88})` }} />)}</span>
       {label ? <span className={`small rec-note show${warn ? ' cap-warn' : ' faint'}`} role="status">{label}</span>
         : busy ? <span className="faint small rec-note">sends when it's idle</span> : null}
-      <button className="vb-stop" onClick={() => onStop('stop')} aria-label="Stop: keep the words in the box to review" title="Stop · review before sending"><Icon name="stop" size={16} /></button>
+      <button className="vb-stop" onClick={() => onStop('stop')} aria-label="Stop: keep the words in the box to review" title="Stop · review before sending"><Icon name="stop" size={20} /></button>
       <button className="send" onClick={onSend} aria-label="Send voice note"><Icon name="send" size={18} /></button>
     </div>
   );

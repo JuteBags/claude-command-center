@@ -889,7 +889,7 @@ textarea:focus, input:not([type="checkbox"]):focus { border-color: var(--border-
 
 .voicebar.heard { padding: 10px 10px 10px 16px; gap: 12px; }
 .vb-text { flex: 1; min-width: 0; font-size: 15px; line-height: 1.4; color: var(--text); overflow: hidden; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; }
-.rec-note.show { display: inline; color: var(--need); }
+.rec-note.show { display: inline; color: var(--need); flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 
 .muted-glyph { display: inline-flex; color: var(--faint); margin-left: 6px; vertical-align: -1px; }
 /* settings: switches and updates */
@@ -1085,3 +1085,6 @@ button.peer-name:hover { text-decoration: underline; }
 @keyframes mdx-pulse { 0%, 100% { opacity: 1; } 50% { opacity: .62; } }
 @media (prefers-reduced-motion: reduce) { .mdx-live { animation: none; } .md.mdx * { animation: none !important; transition: none !important; } }
 .md.mdx > *:first-child { margin-top: 0; }
+/* The level meter always keeps some room: a countdown beside it must not squeeze it away (#19). */
+.voicebar .meter-wave { flex: 1 1 48px; min-width: 48px; }
+.vb-stop svg path { fill: currentColor; }
