@@ -1036,6 +1036,9 @@ export class AgentManager extends EventEmitter {
     if (action === 'cancel') { l.handle.write('\x1b'); return; }
     if (action === 'submit') { l.handle.write('\r'); return; }
     if (index < 0 || index >= d.options.length) throw new HttpError(400, 'bad option');
+    // An answer that is a key chord, not a menu row (Claude's "ctrl+x a to always deliver" on a held message).
+    const keys = d.options[index].keys;
+    if (keys) { for (const k of keys) { l.handle.write(k); await wait(120); } return; }
     // Move the cursor, then confirm on screen that it really moved before pressing Enter/Space:
     // a lost arrow key would otherwise pick the wrong option ("No, exit" on the trust prompt).
     for (let attempt = 0; ; attempt++) {

@@ -144,3 +144,28 @@ test('typedText reads the input box without Claude\'s dim ghost suggestion', asy
   await s.write('no input box here');
   assert.equal(s.typedText(), null);
 });
+
+test('#20: Claude Code\'s held cross-session message reads as a dialog with Deliver, Deny and Always deliver', () => {
+  const lines = fs.readFileSync(new URL('./fixtures/held-message.txt', import.meta.url), 'utf8').split('\n');
+  const d = new Screen(120, 40).dialog(lines);
+  assert.ok(d && d.held);
+  assert.equal(d.held.from, 'CCC-Dev');
+  assert.equal(d.held.preview, 'Test peer note HELD22: please reply with the word ACK22.');
+  assert.deepEqual(d.options.map((o) => o.label), ['Deny', 'Deliver', 'Always deliver']);
+  assert.equal(d.cursor, 0);
+  assert.equal(d.options[2].keys, '\x18a');
+  // The held-notice lines above the dialog (earlier messages) are not the dialog.
+  assert.equal(d.title, 'Held message from CCC-Dev');
+});
+
+test('#20: the "Always deliver held messages?" confirmation reads as a two-option menu', () => {
+  const lines = fs.readFileSync(new URL('./fixtures/held-always.txt', import.meta.url), 'utf8').split('\n');
+  const d = new Screen(120, 40).dialog(lines);
+  assert.ok(d && !d.held);
+  assert.equal(d.title, 'Always deliver held messages?');
+  assert.deepEqual(d.options.map((o) => o.label), ['No, go back', 'Yes, in this session, from any program running as you on this computer']);
+  assert.equal(d.cursor, 0);
+  // With the cursor moved to Yes, the unmarked "No" row is still an option (not body text).
+  const y = new Screen(120, 40).dialog(fs.readFileSync(new URL('./fixtures/held-always-yes.txt', import.meta.url), 'utf8').split('\n'));
+  assert.ok(y && y.key === d.key && y.cursor === 1);
+});

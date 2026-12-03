@@ -3,8 +3,8 @@ export type Status = 'starting' | 'needs-you' | 'working' | 'idle' | 'closing' |
 export type PermissionMode = 'manual' | 'acceptEdits' | 'plan' | 'auto' | 'bypassPermissions';
 export type RiskTag = 'cant-undo' | 'leaves-box' | 'installs' | 'privileged' | 'secrets' | 'changes-files';
 
-export interface DialogOption { index: number; label: string; checkbox: boolean; checked: boolean }
-export interface Dialog { key: string; title: string; body: string[]; options: DialogOption[]; cursor: number; multi: boolean; footer: string }
+export interface DialogOption { index: number; label: string; checkbox: boolean; checked: boolean; keys?: string }
+export interface Dialog { key: string; title: string; body: string[]; options: DialogOption[]; cursor: number; multi: boolean; footer: string; held?: { from: string; preview: string } }
 export interface Usage { contextTokens: number; outputTokens: number; model?: string }
 export interface Subagent { id: string; type: string; startedAt: number }
 

@@ -226,6 +226,9 @@ textarea:focus, input:not([type="checkbox"]):focus { border-color: var(--border-
 .dlg-title { font-size: 16px; font-weight: 650; letter-spacing: -.01em; }
 .dlg-body { color: var(--muted); font-size: 13.5px; overflow-wrap: anywhere; }
 .dlg-body.mono { font-family: var(--mono); font-size: 12.5px; }
+.held-preview { margin: 0; padding: 10px 14px; border-left: 2px solid var(--border-strong); background: var(--side); border-radius: 0 var(--r-sm) var(--r-sm) 0; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 14px; max-height: 40vh; overflow-y: auto; }
+.held-actions { flex-wrap: wrap; }
+.held-actions .btn { flex: 1 1 auto; }
 .options { display: flex; flex-direction: column; gap: 6px; }
 .option { display: flex; align-items: center; gap: 10px; min-height: 46px; padding: 10px 14px; border-radius: var(--r-in); background: var(--raised); text-align: left; font-weight: 550; transition: background .15s, transform .12s var(--ease); }
 .option:hover:not(:disabled) { background: #444139; }

@@ -208,9 +208,11 @@ export function pendingLabel(approvals: number, question: boolean) {
 export function waitLabel(a: { id: string; dialog?: unknown }): string {
   const s = getStateForLabels();
   const mine = s.approvals.filter((p) => p.agentId === a.id && !s.answered[p.id]);
-  const q = mine.filter((p) => p.tool === 'AskUserQuestion').length + (a.dialog && !mine.length ? 1 : 0);
+  const held = !mine.length && !!(a.dialog as { held?: unknown } | null | undefined)?.held;
+  const q = mine.filter((p) => p.tool === 'AskUserQuestion').length + (a.dialog && !mine.length && !held ? 1 : 0);
   const perms = mine.length - mine.filter((p) => p.tool === 'AskUserQuestion').length;
   const parts: string[] = [];
+  if (held) parts.push('held message');
   if (perms) parts.push(`${perms} permission${perms > 1 ? 's' : ''}`);
   if (q) parts.push(`${q} question${q > 1 ? 's' : ''}`);
   return parts.join(' · ') || 'needs you';

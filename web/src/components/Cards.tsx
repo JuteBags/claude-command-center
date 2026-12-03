@@ -174,6 +174,32 @@ export function DialogCard({ agent, dialog, inInbox }: { agent: AgentView; dialo
   };
   // A checkbox menu that draws its own action row ("Enable selected") needs no extra Submit.
   const ownAction = dialog.multi && dialog.options.some((o) => !o.checkbox);
+  // Claude Code holding another session's message for a decision (#20): who sent it, what it says, and the answers.
+  if (dialog.held) {
+    const by = (l: string) => dialog.options.find((o) => o.label === l);
+    const order = ['Deliver', 'Deny', 'Always deliver'].map(by).filter((o): o is NonNullable<typeof o> => !!o);
+    return (
+      <article className="card dialog held" aria-label={`${agent.name}: held message from ${dialog.held.from}`}>
+        {inInbox ? (
+          <a className="card-who" href={`#/agent/${agent.id}`}>
+            <Avatar agent={agent} size={30} waiting />
+            <span className="who-name">{agent.name}</span><span className="faint">{ago(agent.needsSince ?? agent.lastActive)}</span>
+          </a>
+        ) : null}
+        <p className="dlg-title">Message from {dialog.held.from} is waiting</p>
+        <p className="dlg-body faint small">It runs in another permission mode, so Claude holds it until you decide.</p>
+        <blockquote className="held-preview">{dialog.held.preview || '(empty message)'}</blockquote>
+        <div className="actions held-actions">
+          {order.map((o) => (
+            <button key={o.index} className={`btn ${o.label === 'Deliver' ? 'primary' : o.label === 'Deny' ? '' : 'ghost'}`} disabled={busy !== null || stale}
+              onClick={() => void choose(o.index)}>
+              {o.label}{busy === o.index ? <span className="spin" /> : null}
+            </button>
+          ))}
+        </div>
+      </article>
+    );
+  }
   return (
     <article className="card dialog" aria-label={`${agent.name} asks: ${dialog.title}`}>
       {inInbox ? (

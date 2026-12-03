@@ -1,0 +1,40 @@
+
+● Released 1 held cross-session message to Claude's queue (you approved it).
+
+● Always deliver is on for this session, for messages from any program running as you on this computer. To turn
+  it off, change "Always deliver in this session" in /config.
+
+› Message from @CCC-Dev: Test peer note HELD24: please reply with the word ACK24. (ctrl+o to expand)
+
+● ACK24
+
+  I haven't messaged CCC-Dev. It still isn't in ccc list, so I can't confirm it's awake. Tell me if you want the ACK24
+  sent to it.
+
+✻ Crunched for 1s · done 10:25 AM
+
+› Message from @CCC-Dev: Test peer note HELD25: please reply with the word ACK25. (ctrl+o to expand)
+
+● ACK25
+
+  I haven't messaged CCC-Dev. It still isn't in ccc list, so I can't confirm it's awake. Tell me if you want the ACK25
+  sent to it.
+
+✻ Churned for 0s · done 10:25 AM
+
+● Held peer message — from uds:/run/user/1000/cc-socks/4242.sock [verified pid 4242] (peer claims name:
+  CCC-Dev); preview: «Test peer note HELD26: please reply with the word ACK26.» — not delivered to Claude (1
+  held). The sending session's permission mode class doesn't match this session's. Review it below, or set
+  "crossSessionInbound" to "accept".
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ Always deliver held messages?
+ This message is from uds:/run/user/1000/cc-socks/4242.sock [verified pid 4242] (peer claims name: CCC-Dev).
+
+ Messages will reach Claude without your review, and some modes edit files or run commands without asking. A session
+ that has read something malicious could pass instructions on.
+
+ You can turn it off in /config.
+
+   No, go back
+ ❯ Yes, in this session, from any program running as you on this computer
