@@ -9,7 +9,7 @@ export interface FileEntry { name: string; dir: boolean; size: number; mtime: nu
 export interface FileList { root: string; path: string; parent: string | null; entries: FileEntry[] }
 
 /** An uploaded file. image / pdf: Claude opens them itself (sees the image, reads the PDF). Others: by path. */
-export interface LocalArtifact { path: string; kind: 'html' | 'md' | 'pdf' | 'svg' | 'image'; title: string; mtime: number; size: number; via: 'wrote' | 'mentioned' | 'folder' }
+export interface LocalArtifact { path: string; kind: 'html' | 'md' | 'pdf' | 'svg' | 'image'; title: string; mtime: number; size: number; via: 'wrote' | 'shell' | 'mentioned' | 'folder' }
 export interface Upload { path: string; rel: string; kind: 'image' | 'pdf' | 'video' | 'audio' | 'archive' | 'file'; bytes: number; sha256?: string }
 
 /** The line to put in the message for an upload. */

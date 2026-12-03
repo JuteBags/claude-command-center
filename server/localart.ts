@@ -12,11 +12,13 @@ import path from 'node:path';
 import os from 'node:os';
 
 export type LocalKind = 'html' | 'md' | 'pdf' | 'svg' | 'image';
-export interface LocalArtifact { path: string; kind: LocalKind; title: string; mtime: number; size: number; via: 'wrote' | 'mentioned' | 'folder' }
+export interface LocalArtifact { path: string; kind: LocalKind; title: string; mtime: number; size: number; via: 'wrote' | 'shell' | 'mentioned' | 'folder' }
 
 const EXT = /\.(html?|md|markdown|pdf|svg|png|jpe?g|gif|webp)$/i;
 const PATHS = /(?:~|\.{1,2})?(?:\/?[\w@%+=:,.-]+\/)*[\w@%+=,.-]+\.(?:html?|md|markdown|pdf|svg|png|jpe?g|gif|webp)\b/gi;
 const CD = /(?:^|[;&|(]\s*|\n\s*)cd\s+("[^"]+"|'[^']+'|[^\s;&|)]+)/g;
+/** Names never listed, even when written by the agent. */
+const SECRET = /^(\.env|secrets?|credentials?|id_)|\.(key|pem)$/i;
 const SKIP_DIRS = new Set(['node_modules', '.git', 'dist', 'build', '.next', '.cache', '__pycache__', 'venv', '.venv', 'target']);
 const MAX_FILES = 100, MAX_SCAN = 4000, DEPTH = 3;
 
@@ -58,7 +60,14 @@ export function localArtifacts(transcript: string | null, cwd: string, work: str
   const roots = [cwd, work].map((r) => { try { return fs.realpathSync(r); } catch { return path.resolve(r); } });
   // The owner's attachments sit directly in .ccc/uploads: those aren't the agent's (a folder it made in there is).
   const inRoots = (abs: string) => roots.some((r) => abs === r || abs.startsWith(r + path.sep));
-  const allowed = (abs: string) => inRoots(abs) && !path.dirname(abs).endsWith(`${path.sep}.ccc${path.sep}uploads`);
+  // A home folder as the agent's folder takes in ~/.ssh, ~/.config (CCC's own secrets), ~/.claude, .env files:
+  // nothing under a dot-folder, and no dotfile, is listed unless the agent wrote that very file with Write/Edit;
+  // a secret-looking name never is, however it got here.
+  const hidden = (abs: string) => {
+    const root = roots.filter((r) => abs.startsWith(r + path.sep)).sort((a, b) => b.length - a.length)[0];
+    return !!root && path.relative(root, abs).split(path.sep).some((c) => c.startsWith('.'));
+  };
+  const allowed = (abs: string, via: LocalArtifact['via']) => inRoots(abs) && EXT.test(abs) && !path.dirname(abs).endsWith(`${path.sep}.ccc${path.sep}uploads`) && !SECRET.test(path.basename(abs)) && (via === 'wrote' || !hidden(abs));
   const found = new Map<string, LocalArtifact['via']>();
   const dirs = new Set<string>();
   let since = Infinity;
@@ -68,7 +77,7 @@ export function localArtifacts(transcript: string | null, cwd: string, work: str
     const abs = path.resolve(base, home(unq(p)));
     if (!EXT.test(abs)) return;
     dirs.add(path.dirname(abs));
-    if (via === 'wrote' || !found.has(abs)) found.set(abs, via);
+    if (via === 'wrote' || !found.has(abs) || (via === 'shell' && found.get(abs) !== 'wrote')) found.set(abs, via);
   };
 
   let raw = '';
@@ -91,8 +100,8 @@ export function localArtifacts(transcript: string | null, cwd: string, work: str
           dirs.add(start);
           for (const d of cds) dirs.add(d);
           for (const m of cmd.matchAll(PATHS)) {
-            if (m[0].startsWith('/') || m[0].startsWith('~')) consider(m[0], cwd, 'wrote');
-            else for (const b of [start, ...cds]) consider(m[0], b, 'wrote');
+            if (m[0].startsWith('/') || m[0].startsWith('~')) consider(m[0], cwd, 'shell');
+            else for (const b of [start, ...cds]) consider(m[0], b, 'shell');
           }
         }
       } else if (text) {
@@ -118,12 +127,14 @@ export function localArtifacts(transcript: string | null, cwd: string, work: str
     }
   };
   if (Number.isFinite(since)) {
+    dirs.add(roots[0]); // the agent's own folder (the work folder only where it cd'd: other agents work there too)
     for (const d of dirs) {
       let real: string;
       try { real = fs.realpathSync(d); } catch { continue; }
       // Not the whole agent or work folder from the top: only the folders it actually worked in.
-      if (!allowed(real) || roots.includes(real)) continue;
-      walk(real, 1);
+      if (!allowed(path.join(real, 'x.md'), 'folder')) continue;
+      // The agent's or the work folder itself: only the files at its top (a script's ./out.html), not all below.
+      walk(real, roots.includes(real) ? DEPTH : 1);
     }
   }
 
@@ -131,7 +142,9 @@ export function localArtifacts(transcript: string | null, cwd: string, work: str
   for (const [p, via] of found) {
     let real: string, s: fs.Stats;
     try { real = fs.realpathSync(p); s = fs.statSync(real); } catch { continue; }
-    if (!s.isFile() || !allowed(real)) continue;
+    if (!s.isFile() || !allowed(real, via) || (via === 'wrote' && real !== path.resolve(p) && hidden(real))) continue;
+    // Read, listed or mentioned isn't made: a path from a command or a reply counts only if it changed this session.
+    if (via !== 'wrote' && s.mtimeMs < since - 60_000) continue;
     list.push({ path: real, kind: kindOf(real), title: path.basename(real), mtime: Math.round(s.mtimeMs), size: s.size, via });
   }
   const seen = new Set<string>();
