@@ -160,7 +160,7 @@ export type LiveVoiceState =
   | { state: 'listening' | 'transcribing' }
   /** Nothing is ever sent: `heard` goes in the composer at the cursor. `stopped`: what ended it (stop, send, cap,
    *  silence, stalled, claude = Claude's dictation ended by itself). */
-  | { state: 'done'; heard: string; submitted: boolean; held?: boolean; capped?: boolean; stopped?: string }
+  | { state: 'done'; heard: string; submitted: boolean; held?: boolean; capped?: boolean; stopped?: string; pending?: boolean }
   | { state: 'error'; error: string };
 
 export interface LiveVoice {
@@ -198,10 +198,10 @@ type EarlySock = { sock: WebSocket; early: MessageEvent[]; closed: () => boolean
  * The server may refuse right on connect (and close): what arrives before startLiveVoice is ready is kept,
  * not lost, so the refusal reaches the page.
  */
-function openVoiceSocket(agentId: string, timeoutMs = 4000): Promise<EarlySock> {
+function openVoiceSocket(agentId: string, timeoutMs = 4000, retry = false): Promise<EarlySock> {
   return new Promise((resolve, reject) => {
     const proto = location.protocol === 'https:' ? 'wss' : 'ws';
-    const sock = new WebSocket(`${proto}://${location.host}/ws/voice?agent=${encodeURIComponent(agentId)}`);
+    const sock = new WebSocket(`${proto}://${location.host}/ws/voice?agent=${encodeURIComponent(agentId)}${retry ? '&retry=1' : ''}`);
     sock.binaryType = 'arraybuffer';
     const early: MessageEvent[] = [];
     let closed = false;
@@ -333,4 +333,22 @@ export async function startLiveVoice(agentId: string, onState: (s: LiveVoiceStat
     stop(reason) { if (done) return; done = true; flush(); release(); sayCtl('end', reason); },
     cancel() { if (done) return; done = true; release(); settled = true; sayCtl('cancel'); sock.close(); },
   };
+}
+
+/**
+ * Dictate again the note Claude didn't write down in time (a `pending` result): the box kept its audio, so nothing is
+ * recorded here. `onState` gets the same progress as a live note, ending in done or error. Returns a cancel.
+ */
+export async function retryLiveVoice(agentId: string, onState: (s: LiveVoiceState) => void): Promise<() => void> {
+  const { sock, early } = await openVoiceSocket(agentId, 4000, true);
+  let settled = false;
+  sock.onmessage = (e) => {
+    const st = stateOf(e);
+    if (!st) return;
+    onState(st);
+    if (st.state === 'done' || st.state === 'error') { settled = true; sock.close(); }
+  };
+  sock.onclose = () => { if (!settled) { settled = true; onState({ state: 'error', error: 'Lost the voice connection' }); } };
+  for (const e of early.splice(0)) sock.onmessage(e);
+  return () => { if (!settled) { settled = true; sock.close(); } };
 }

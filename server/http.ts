@@ -542,7 +542,9 @@ export function startServer(cfg: Config, secrets: Secrets, store: Store, mgr: Ag
     const say = (m: unknown) => { if (ws.readyState === ws.OPEN) ws.send(JSON.stringify(m)); };
     let take: VoiceTake;
     let ended = false;
-    try { take = mgr.startVoice(agentId, (s) => say({ type: 'voice.state', agentId, ...s })); }
+    // ?retry=1: dictate again the note Claude didn't write down in time (its audio was kept), with no new audio.
+    const onState = (s: unknown) => say({ type: 'voice.state', agentId, ...(s as object) });
+    try { take = url.searchParams.get('retry') === '1' ? mgr.retryVoice(agentId, onState) : mgr.startVoice(agentId, onState); }
     catch (e: any) { say({ type: 'voice.state', agentId, state: 'error', error: e?.message ?? String(e) }); ws.close(); return; }
     // The page closes the socket once it has the result; close it ourselves a little later in case it doesn't.
     void take.result.catch(() => {}).finally(() => setTimeout(() => ws.close(), 2000));

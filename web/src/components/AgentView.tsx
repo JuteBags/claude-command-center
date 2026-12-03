@@ -17,7 +17,7 @@ import { Files } from './Files.tsx';
 import { AgentStats } from './Usage.tsx';
 import { Artifacts, collectArtifacts } from './Artifacts.tsx';
 import { CAP_WARN_MS, HINT_MS } from '../silence.ts';
-import { VoiceRefused, startLiveVoice, startRecording, voiceSupported, type LiveVoice, type LiveVoiceState, type Recorder } from '../voice.ts';
+import { VoiceRefused, retryLiveVoice, startLiveVoice, startRecording, voiceSupported, type LiveVoice, type LiveVoiceState, type Recorder } from '../voice.ts';
 const TerminalLazy = lazy(() => import('./Terminal.tsx').then((m) => ({ default: m.Terminal })));
 const Terminal = (p: { id: string; running: boolean; onWake: () => void }) => <Suspense fallback={<div className="term-wrap" />}><TerminalLazy {...p} /></Suspense>;
 
@@ -599,6 +599,8 @@ function Composer({ agent, desktop, onQueued, dropPending }: { agent: A; desktop
   useEffect(() => { try { boxSeen.current = sessionStorage.getItem(boxKey); } catch { boxSeen.current = null; } }, [boxKey]);
   useEffect(() => {
     if (voiceActive.current) return;
+    // Words of a note Claude wrote down late come back this way: they are in the message now, so no Retry.
+    if (box.trim()) setRetry((r) => { if (r === 'ready') setStopNote(null); return r === 'ready' ? null : r; });
     const last = boxSeen.current;
     boxSeen.current = box;
     try { sessionStorage.setItem(boxKey, box); } catch { /* full */ }
@@ -673,14 +675,25 @@ function Composer({ agent, desktop, onQueued, dropPending }: { agent: A; desktop
   const caret = useRef<number | null>(null);
   const voiceThen = useRef<'stop' | 'send'>('stop');
   const [stopNote, setStopNote] = useState<string | null>(null);
+  // A note Claude hadn't written down in time (the box kept its audio): offer to try again, at the same place.
+  const [retry, setRetry] = useState<null | 'ready' | 'busy'>(null);
+  const retryAt = useRef<number | null>(null);
   const capMin = useVoiceCap();
-  const finishVoice = (res?: { heard?: string } | null) => {
+  const finishVoice = (res?: { heard?: string; pending?: boolean } | null) => {
     voiceActive.current = false;
     const at = voiceAt.current;
     voiceAt.current = null;
     const then = voiceThen.current;
     voiceThen.current = 'stop';
     const heard = res?.heard?.trim() ?? '';
+    if (!heard && res?.pending) {
+      // Never "nothing": the words aren't there yet. Nothing was sent; the audio waits on the box for a retry.
+      retryAt.current = at;
+      setRetry('ready');
+      setStopNote("Claude hasn't written this note down yet · not sent, not lost");
+      reportEvent('voice', `${agent.name}: note not written down in time; kept for a retry`);
+      return;
+    }
     if (!heard) { if (res) toast("Didn't catch that"); return; }
     const r = insertAt(textRef.current, at ?? textRef.current.length, heard);
     textRef.current = r.text;
@@ -693,7 +706,7 @@ function Composer({ agent, desktop, onQueued, dropPending }: { agent: A; desktop
     if (st.state === 'done') {
       setLive(null); setLiveDone(false); finishVoice(st);
       // Ended on the box's side (Claude stopped, a question opened, the server's cap): say so too.
-      if (st.stopped && SERVER_STOPS.has(st.stopped)) { setStopNote(STOP_WHY[st.stopped](capMin)); reportEvent('voice', `${agent.name}: note stopped by ${st.stopped}`); }
+      if (st.stopped && SERVER_STOPS.has(st.stopped) && !st.pending) { setStopNote(STOP_WHY[st.stopped](capMin)); reportEvent('voice', `${agent.name}: note stopped by ${st.stopped}`); }
     }
     if (st.state === 'error') { setLive(null); setLiveDone(false); finishVoice(null); toast(st.error || 'Voice note failed', 'error'); reportEvent('voice', `${agent.name}: note failed: ${st.error || 'unknown'}`); }
   };
@@ -703,10 +716,31 @@ function Composer({ agent, desktop, onQueued, dropPending }: { agent: A; desktop
     onSilence: () => { navigator.vibrate?.([10, 60, 10]); autoStop.current?.('silence'); },
     onStall: () => autoStop.current?.('stalled'),
   });
+  const retryVoice = async () => {
+    if (retry !== 'ready') return;
+    setRetry('busy');
+    setStopNote('Writing your note down again…');
+    voiceActive.current = true;
+    voiceAt.current = retryAt.current;
+    voiceThen.current = 'stop';
+    // A refusal that ends it (no longer kept, or the words came in meanwhile) drops the Retry; anything else keeps it.
+    const fail = (msg: string, final: boolean) => {
+      voiceActive.current = false; voiceAt.current = null;
+      if (final) { setRetry(null); setStopNote(null); } else { setRetry('ready'); setStopNote("Claude hasn't written this note down yet · not sent, not lost"); }
+      toast(msg, 'warn');
+    };
+    try {
+      await retryLiveVoice(agent.id, (st) => {
+        if (st.state === 'done') { setRetry(null); setStopNote(null); finishVoice(st); }
+        if (st.state === 'error') fail(st.error || 'Could not write the note down', /no longer kept|written that note down since/.test(st.error || ''));
+      });
+    } catch { fail('No connection to the box; try again', false); }
+  };
   const startVoice = async () => {
     if (uploading) { toast('Wait for the attachment to finish uploading', 'warn'); return; }
     navigator.vibrate?.(15);
     setStopNote(null);
+    setRetry(null);
     voiceActive.current = true;
     voiceThen.current = 'stop';
     const el = ta.current;
@@ -793,8 +827,9 @@ function Composer({ agent, desktop, onQueued, dropPending }: { agent: A; desktop
         <div className="voice-stopped" role="status">
           <Icon name="mic" size={15} />
           <span className="vs-why">{stopNote}</span>
-          {voiceOn ? <button type="button" className="vs-resume" onClick={() => void startVoice()}>Resume</button> : null}
-          <button type="button" className="icon-btn" onClick={() => setStopNote(null)} aria-label="Dismiss"><Icon name="x" size={14} /></button>
+          {retry === 'ready' ? <button type="button" className="vs-resume" onClick={() => void retryVoice()}>Retry</button>
+            : retry === null && voiceOn ? <button type="button" className="vs-resume" onClick={() => void startVoice()}>Resume</button> : null}
+          {retry !== 'busy' ? <button type="button" className="icon-btn" onClick={() => { setStopNote(null); setRetry(null); }} aria-label="Dismiss"><Icon name="x" size={14} /></button> : null}
         </div>
       ) : null}
       {/* Long or multi-line text (a put-back prompt) gets the full width, the buttons go below it. */}
