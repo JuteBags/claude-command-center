@@ -4,6 +4,7 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import zlib from 'node:zlib';
 import { WebSocketServer, type WebSocket } from 'ws';
 import type { Config, Secrets } from './config.ts';
 import { PERMISSION_MODES } from './config.ts';
@@ -55,9 +56,15 @@ function cookie(req: http.IncomingMessage, name: string): string | undefined {
   return m ? decodeURIComponent(m[1]) : undefined;
 }
 
+/**
+ * JSON replies, gzipped when the browser accepts it and they are worth it. Over a phone link (Tailscale Funnel moves
+ * ~80 KB/s) a chat's history is the slow part: compressed it is several times smaller.
+ */
 function json(res: http.ServerResponse, status: number, body: unknown) {
-  res.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store' });
-  res.end(JSON.stringify(body));
+  const text = JSON.stringify(body);
+  const gzip = text.length > 1400 && /\bgzip\b/.test(String(res.req?.headers['accept-encoding'] ?? ''));
+  res.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store', vary: 'accept-encoding', ...(gzip ? { 'content-encoding': 'gzip' } : {}) });
+  res.end(gzip ? zlib.gzipSync(text, { level: 6 }) : text);
 }
 
 async function readRaw(req: http.IncomingMessage, limit: number): Promise<Buffer> {
