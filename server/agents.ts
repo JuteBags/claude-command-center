@@ -621,7 +621,11 @@ export class AgentManager extends EventEmitter {
     l.closing = true;
     l.queue = [];
     void (async () => {
-      if (l.screenBusy) { l.handle.write('\x1b'); await wait(500); }
+      // A dictation still running would take /exit as speech's neighbour: stop it first.
+      if (l.screenBusy || l.screen.recording() || l.screen.transcribing()) { l.handle.write('\x1b'); await wait(500); }
+      // Whatever is in Claude's box (a voice note's words, a draft) would go out as "<text>/exit". It is mirrored
+      // in the composer already, so empty the box rather than send it.
+      await this.clearInput(l);
       l.handle.write('/exit');
       await wait(300);
       l.handle.write('\r');
