@@ -121,8 +121,9 @@ p { margin: 0; }
 /* ---------- avatar ---------- */
 .avatar { position: relative; display: inline-block; flex: none; --h: 30; }
 .avatar-ring { position: absolute; inset: 0; overflow: visible; }
-.avatar-ring circle { fill: none; stroke-width: 2.2; }
-.ring-base { stroke: transparent; }
+.avatar-ring rect { fill: none; stroke-width: 2.2; }
+/* One shape everywhere (#9): every face sits in the same rounded square; the ring's colour says the state. */
+.ring-base { stroke: rgba(255, 255, 255, .09); }
 .avatar-tile {
   position: absolute; inset: 15%; border-radius: 30%; display: grid; place-items: center;
   background: hsl(var(--h) 34% 25%); color: hsl(var(--h) 85% 77%);
@@ -130,7 +131,8 @@ p { margin: 0; }
 .avatar-tile svg { width: 64%; height: 64%; }
 .st-needs-you .ring-base { stroke: var(--need); animation: breathe 2s ease-in-out infinite; }
 .st-working .ring-base, .st-starting .ring-base, .st-closing .ring-base { stroke: var(--work-soft); }
-.ring-arc { stroke: var(--work) !important; stroke-dasharray: 30 120; stroke-linecap: round; transform-origin: 20px 20px; animation: spin 1.4s linear infinite; }
+.ring-arc { stroke: var(--work) !important; stroke-dasharray: 22 78; stroke-linecap: round; animation: ring-run 1.6s linear infinite; }
+@keyframes ring-run { to { stroke-dashoffset: -100; } }
 .st-closed .avatar-tile { filter: saturate(.25) brightness(.8); }
 .avatar-dot { position: absolute; right: 0; top: 0; width: 26%; height: 26%; border-radius: 50%; background: var(--done); box-shadow: 0 0 0 2.5px var(--side); }
 @keyframes breathe { 50% { opacity: .35; } }
@@ -234,7 +236,7 @@ textarea:focus, input:not([type="checkbox"]):focus { border-color: var(--border-
 .dlg-title { font-size: 16px; font-weight: 650; letter-spacing: -.01em; }
 .dlg-body { color: var(--muted); font-size: 13.5px; overflow-wrap: anywhere; }
 .dlg-body.mono { font-family: var(--mono); font-size: 12.5px; }
-.held-preview { margin: 0; padding: 10px 14px; border-left: 2px solid var(--border-strong); background: var(--side); border-radius: 0 var(--r-sm) var(--r-sm) 0; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 14px; max-height: 40vh; overflow-y: auto; }
+.held-preview { margin: 0; padding: 10px 14px; border: 1px solid var(--border); background: var(--side); border-radius: var(--r-in); white-space: pre-wrap; overflow-wrap: anywhere; font-size: 14px; max-height: 40vh; overflow-y: auto; }
 .held-actions { flex-wrap: wrap; }
 .held-actions .btn { flex: 1 1 auto; }
 .options { display: flex; flex-direction: column; gap: 6px; }
@@ -301,7 +303,7 @@ textarea:focus, input:not([type="checkbox"]):focus { border-color: var(--border-
 .msg.compacted { display: flex; flex-direction: column; align-items: center; gap: 8px; }
 .compacted-head { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: var(--r-ctl); border: 1px dashed var(--border); }
 .compacted-head:not(:disabled):hover { background: var(--hover); color: var(--text); }
-.compacted-body { align-self: stretch; text-align: left; padding: 10px 14px; border-left: 2px solid var(--border-strong); background: var(--side); border-radius: 0 var(--r-sm) var(--r-sm) 0; color: var(--muted); max-height: 60vh; overflow-y: auto; }
+.compacted-body { align-self: stretch; text-align: left; padding: 10px 14px; border: 1px solid var(--border); background: var(--side); border-radius: var(--r-in); color: var(--muted); max-height: 60vh; overflow-y: auto; }
 .typing { display: flex; align-items: center; gap: 10px; color: var(--work); font-size: 13.5px; }
 .jump { position: sticky; bottom: 12px; margin-left: auto; margin-right: 16px; display: flex; align-items: center; gap: 4px; height: 32px; padding: 0 12px; border-radius: var(--r-ctl); background: var(--raised); box-shadow: 0 6px 18px rgba(0,0,0,.35); font-size: 13px; font-weight: 600; }
 
@@ -522,7 +524,6 @@ textarea:focus, input:not([type="checkbox"]):focus { border-color: var(--border-
   background: var(--surface); min-width: 0; min-height: 150px; position: relative; overflow: hidden;
   transition: transform .15s var(--ease), background .15s;
 }
-.tile::before { content: ""; position: absolute; inset: 0 0 auto 0; height: 3px; background: hsl(var(--h) 60% 62%); opacity: .7; }
 .tile:hover { background: #323338; transform: translateY(-2px); }
 .tile:active { transform: scale(.985); }
 .tile.wait { box-shadow: inset 0 0 0 1.5px rgba(242, 180, 69, .55); }
@@ -561,6 +562,9 @@ textarea:focus, input:not([type="checkbox"]):focus { border-color: var(--border-
 @keyframes sweep { from { transform: translateX(-100%); } to { transform: translateX(340%); } }
 .progress.wait { background: var(--need-soft); color: var(--need); }
 .progress.wait .st-dot { background: var(--need); animation: breathe 2s infinite; }
+.progress.paused { background: rgba(255, 255, 255, .04); }
+.progress.paused .st-dot { background: var(--faint); }
+.progress.paused .progress-now { color: var(--muted); }
 .worked-head { display: flex; align-items: center; gap: 8px; padding: 6px 10px 6px 6px; border-radius: var(--r-ctl); color: var(--muted); font-size: 13px; font-weight: 550; }
 .worked-head:hover { background: var(--hover); color: var(--text); }
 .worked.open .worked-head { color: var(--text); }
@@ -793,9 +797,20 @@ textarea:focus, input:not([type="checkbox"]):focus { border-color: var(--border-
   .dock:has(.composer textarea:focus) > .card > :not(.ap-head):not(.dlg-title):not(.card-who) { display: none; }
   .dock:has(.composer textarea:focus) > .card { padding-bottom: 12px; }
   /* Typing: a docked decision keeps only its title line, so the chat stays visible above the keyboard. */
-  .dock:has(.composer textarea:focus) > .decision-dock section > :not(:first-child) { display: none; }
+  /* !important: the dock's children carry Tailwind display utilities, and utilities outrank this legacy layer. */
+  .dock:has(.composer textarea:focus) > .decision-dock section > :not(:first-child) { display: none !important; }
+  /* The folded strip: "Allow a push? 1 of 2 · Review" (docs/ui-proposal/ix-states-keyboard.png). */
+  .dock:has(.composer textarea:focus) .decision-head .fold-full { display: none; }
+  .dock:has(.composer textarea:focus) .decision-head .fold-short { display: inline; }
+  .dock:has(.composer textarea:focus) .decision-head .fold-review { display: inline-flex; align-items: center; }
+  .dock:has(.composer textarea:focus) .decision-head h3 { font-size: 15px; font-weight: 600; }
+  .dock:has(.composer textarea:focus) .decision-head > span:first-child { align-self: center; padding-top: 0; }
+  .dock:has(.composer textarea:focus) > .decision-dock { padding-block: 4px !important; }
   .dock > .card { max-height: 52dvh; }
 }
+
+.decision-head .fold-short, .decision-head .fold-review { display: none; }
+.fold-review:active { background: rgba(255,255,255,.08); }
 
 /* ================= approvals: Deny | Allow, extras as quiet links ================= */
 .actions.decide { display: grid; grid-template-columns: 1fr 1.4fr; gap: 8px; }
@@ -891,6 +906,8 @@ html.solid-chrome .sheet-glass { -webkit-backdrop-filter: none; backdrop-filter:
 }
 .new-pill:hover { background: #fff; }
 .new-pill:active { transform: scale(.97); }
+.new-pill { transition: opacity .14s var(--ease), translate .14s var(--ease), background .14s, transform .14s; }
+.new-pill.away { opacity: 0; translate: 0 8px; pointer-events: none; }
 @media (prefers-reduced-motion: reduce) { .new-pill { transition: background .14s; } .new-pill:active { transform: none; } }
 /* The last rows scroll clear of the pill. */
 .app.phone .main.scroll.t-inbox, .app.phone .main.scroll.t-agents { padding-bottom: calc(150px + var(--safe-b)); }
@@ -1109,8 +1126,8 @@ html.solid-chrome .sheet-glass { -webkit-backdrop-filter: none; backdrop-filter:
 
 /* Messages between agents: a quiet peer style, neither the owner's bubble nor the agent's reply. */
 .peer-msg { display: flex; flex-direction: column; gap: 4px; max-width: min(92%, 640px); padding: 8px 12px; border-radius: var(--r-in); border: 1px solid var(--border); background: var(--side); }
-.peer-msg.in { align-self: flex-start; border-left: 3px solid var(--teal); }
-.peer-msg.out { align-self: flex-end; border-right: 3px solid var(--accent); }
+.peer-msg.in { align-self: flex-start; background: color-mix(in oklab, var(--teal) 9%, var(--surface)); }
+.peer-msg.out { align-self: flex-end; background: color-mix(in oklab, var(--accent) 7%, var(--surface)); }
 .peer-head { display: flex; align-items: center; gap: 6px; font-size: 13px; }
 .peer-dir { color: var(--muted); }
 .peer-name { display: inline-flex; align-items: center; gap: 5px; font-weight: 600; }
@@ -1250,3 +1267,24 @@ html.solid-chrome .app.phone .topbar, html.solid-chrome .app.phone .tabbar, html
 @media (max-width: 899px) { .topbar:has(.update-chip) .limits.compact { display: none; } }
 /* The stats line never wraps into the header's buttons on a phone; "last seen" stays in its label (swap 2 redesigns the header). */
 @media (max-width: 899px) { .agent-stats { flex-wrap: nowrap; white-space: nowrap; max-width: 100%; overflow: hidden; } .agent-stats > .faint.small { display: none; } }
+
+/* ================= Inbox: grouped panels and the state light (docs/ui-proposal/vanta-pearl.png) ================= */
+.inbox > section { position: relative; isolation: isolate; }
+.inbox > section > .list, .inbox > section > ul, .inbox > section > .stack {
+  border-radius: 18px; padding: 4px; background: rgba(30, 32, 36, .56); box-shadow: inset 0 1px 0 rgba(255, 255, 255, .06), 0 0 0 1px rgba(255, 255, 255, .04);
+}
+.inbox > section > .stack { background: none; box-shadow: none; padding: 0; }
+/* Needs you: a soft amber light behind its panel, the one warm thing on the screen. */
+.inbox > section[aria-labelledby="h-needs"]::before { content: ''; position: absolute; z-index: -1; inset: 10px -28px -30px; pointer-events: none;
+  background: radial-gradient(70% 60% at 30% 40%, rgba(245, 190, 79, .16), rgba(245, 190, 79, .05) 55%, transparent 75%); }
+.inbox > section[aria-labelledby="h-needs"] > ul { box-shadow: inset 0 1px 0 rgba(255, 255, 255, .07), 0 0 0 1px rgba(245, 190, 79, .16); }
+.inbox .count-row { border-radius: 14px; }
+.row-sub { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; font-size: 15px; line-height: 1.35; color: var(--muted); font-weight: 400; }
+.count-row:has(.row-sub) { align-items: flex-start; }
+.count-row:has(.row-sub) > .faint { align-self: center; }
+/* Empty Inbox (fix PR): calm, not blank. A soft pearl state light behind the line; New lives in the thumb-zone pill. */
+.quiet.calm { position: relative; isolation: isolate; padding-top: 120px; }
+.quiet.calm::before { content: ''; position: absolute; z-index: -1; left: 50%; top: 40px; width: 320px; height: 240px; translate: -50% 0; pointer-events: none;
+  background: radial-gradient(50% 50% at 50% 50%, rgba(238, 234, 226, .10), rgba(110, 231, 183, .04) 45%, transparent 72%); }
+.quiet.calm .quiet-big { font-size: 24px; }
+.quiet.calm .muted { font-variant-numeric: tabular-nums; }

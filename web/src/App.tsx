@@ -56,6 +56,27 @@ export function App() {
     if (desktop && route.agent) { e.preventDefault(); setDeskTab(t); sessionStorage.setItem('ccc.tab', t); }
   };
   const openNew = useCallback(() => setSheet('new'), []);
+  // The New pill steps aside (fades, 140ms) while an open Inbox decision sits under it, so it never covers
+  // Deny / Hold to allow on a short screen.
+  const [pillAway, setPillAway] = useState(false);
+  useEffect(() => {
+    if (desktop) return;
+    let raf = 0;
+    const check = () => {
+      cancelAnimationFrame(raf);
+      raf = requestAnimationFrame(() => {
+        const pill = document.querySelector('.new-pill');
+        const top = pill ? pill.getBoundingClientRect().top - 12 : window.innerHeight - 140;
+        const away = [...document.querySelectorAll('.inbox li[data-open]')].some((el) => { const r = el.getBoundingClientRect(); return r.bottom > top && r.top < window.innerHeight; });
+        setPillAway(away);
+      });
+    };
+    const mo = new MutationObserver(check);
+    const main = document.querySelector('.main');
+    if (main) mo.observe(main, { subtree: true, childList: true, attributes: true, attributeFilter: ['data-open'] });
+    document.addEventListener('scroll', check, true); window.addEventListener('resize', check); check();
+    return () => { cancelAnimationFrame(raf); mo.disconnect(); document.removeEventListener('scroll', check, true); window.removeEventListener('resize', check); };
+  }, [desktop, route.tab]);
   const closeSheet = useCallback(() => setSheet(null), []);
 
   // #/new opens the new-agent sheet (home-screen shortcut, links).
@@ -170,7 +191,7 @@ export function App() {
           {topbar}
           <main className={`main scroll t-${route.tab}`}><h1 className="page-title">{titles[route.tab]}</h1>{listPane}</main>
           {route.tab === 'inbox' || route.tab === 'agents' ? (
-            <button type="button" className="new-pill" onClick={openNew} aria-label="New agent" title="New agent  N"><Icon name="plus" size={20} />New agent</button>
+            <button type="button" className={`new-pill ${pillAway ? 'away' : ''}`} onClick={openNew} tabIndex={pillAway ? -1 : undefined} aria-label="New agent" title="New agent  N"><Icon name="plus" size={20} />New agent</button>
           ) : null}
           {tabs}
         </>
