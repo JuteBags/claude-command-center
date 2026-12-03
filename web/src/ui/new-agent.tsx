@@ -3,8 +3,8 @@
 // defaults and sit behind a small "Edit". The sheet is a Base UI Drawer: swipe down, Esc or a tap outside closes it.
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronLeft, X } from 'lucide-react';
-import { api } from '../api.ts';
-import { useStore } from '../store.ts';
+import { api, shortError } from '../api.ts';
+import { dismissToast, useStore } from '../store.ts';
 import { MODE_HINT, MODE_LABEL, type PermissionMode } from '../types.ts';
 import { base, go, shortPath, suggestName } from '../util.ts';
 import { Icon } from '../components/Icon.tsx';
@@ -59,7 +59,7 @@ export function NewAgent({ onClose }: { onClose: () => void }) {
       setOpen(false);
       go(`agent/${a.id}`);
     } catch (e: any) {
-      if (/does not exist/i.test(e?.message ?? '')) { setMissing(true); setPanel('main'); }
+      if (/does not exist/i.test(e?.message ?? '')) { setMissing(true); setPanel('main'); dismissToast(shortError(e.message)); } // the inline Create line says it now
       setBusy(false);
     }
   };

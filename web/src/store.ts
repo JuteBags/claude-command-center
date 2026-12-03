@@ -183,11 +183,14 @@ function shallowEq(a: unknown, b: unknown): boolean {
 
 /** Raise a toast (rendered by Sonner, see ui/toaster.tsx). Errors stay longer. */
 export function toast(text: string, level: Toast['level'] = 'info') {
-  const opts = { duration: level === 'error' ? 6000 : 3200 };
+  const opts = { id: text, duration: level === 'error' ? 6000 : 3200 }; // same text: one toast, not a stack
   if (level === 'error') sonner.error(text, opts);
   else if (level === 'warn') sonner.warning(text, opts);
   else sonner(text, opts);
 }
+
+/** Take down the toast showing this exact text, when the screen now explains it inline. */
+export function dismissToast(text: string) { sonner.dismiss(text); }
 
 export function upsertAgent(a: AgentView) {
   setState((s) => {
