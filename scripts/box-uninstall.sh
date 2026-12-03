@@ -32,6 +32,12 @@ say "Funnel"
 # Only CCC's entry (HTTPS 443 → our port). Never `funnel reset`: that would wipe other serve/funnel config too.
 for port in $(items funnel); do run sudo tailscale funnel --https=443 off || note "could not turn off :443 funnel; check \`tailscale funnel status\`"; note "funnel for :$port off"; done
 
+if has "datachannel:installed" || [ -f /etc/ccc/data-channel.installed ]; then
+  say "Direct data channel"
+  # Its own uninstall: only the files it installed, then nginx -t and reload (never a restart).
+  run sudo "$(cd "$(dirname "$0")" && pwd)/data-channel/setup.sh" uninstall || note "could not remove it; run: sudo scripts/data-channel/setup.sh uninstall"
+fi
+
 say "Service"
 if systemctl --user list-unit-files ccc.service >/dev/null 2>&1; then
   run systemctl --user disable --now ccc.service || true

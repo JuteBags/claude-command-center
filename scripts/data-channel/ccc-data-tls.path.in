@@ -1,0 +1,10 @@
+# Claude Command Center (#29): when CCC writes a new certificate, copy it into nginx.
+[Unit]
+Description=CCC direct data channel: watch for a new certificate
+
+[Path]
+PathChanged=@CCC_TLS@/data.crt
+Unit=ccc-data-tls.service
+
+[Install]
+WantedBy=multi-user.target

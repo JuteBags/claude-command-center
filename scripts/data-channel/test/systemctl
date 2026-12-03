@@ -1,0 +1,16 @@
+#!/bin/bash
+# Test stand-in only (scripts/data-channel/test): never installed on a real box.
+# test stand-in for systemctl: nginx is run directly; units are files; a oneshot runs its ExecStart.
+q=0; args=(); for a in "$@"; do case "$a" in --quiet|-q) q=1;; --now) now=1;; *) args+=("$a");; esac; done
+cmd=${args[0]}; set -- "${args[@]:1}"
+echo "systemctl $cmd $*" >> /var/log/systemctl.log
+case "$cmd" in
+  is-active) [ "$1" = nginx ] && pgrep -x nginx >/dev/null && { [ $q = 1 ] || echo active; exit 0; }; [ $q = 1 ] || echo inactive; exit 3 ;;
+  reload) [ "$1" = nginx ] && nginx -s reload ;;
+  daemon-reload|reset-failed) exit 0 ;;
+  enable|disable) for u in "$@"; do [ -f /etc/systemd/system/$u ] || { [ $cmd = disable ] && continue; echo "no $u" >&2; exit 1; }; [ $cmd = enable ] && touch /var/lib/enabled.$u || rm -f /var/lib/enabled.$u; done ;;
+  is-enabled) [ -f /var/lib/enabled.$1 ] && echo enabled || { echo disabled; exit 1; } ;;
+  start) if [ "$1" = ccc-data-tls.service ]; then /usr/local/lib/ccc/ccc-data-tls > /var/log/hook.log 2>&1; r=$?; [ $r = 0 ] && rm -f /var/lib/failed || touch /var/lib/failed; exit $r; fi ;;
+  is-failed) [ -f /var/lib/failed ] ;;
+  cat) [ -f /etc/systemd/system/$1 ] ;;
+esac

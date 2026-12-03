@@ -17,23 +17,35 @@
 #   --linger=yes|no  answer the linger question up front
 #   --hostname=NAME  Tailscale machine name (default ccc-box; passkeys are tied to it)
 #   --no-gh          don't install the GitHub CLI (gh); it is installed by default, login is always yours
+#   --data-channel[=staging]  also set up the direct data channel (#29): pages stream over a direct TLS socket
+#                    to this box (<ip-with-dashes>.sslip.io, a Let's Encrypt certificate) instead of through Funnel.
+#                    Needs nginx already running on ports 80 and 443; adds one site for that name only (sudo, checked:
+#                    scripts/data-channel/setup.sh). =staging uses Let's Encrypt's staging CA (for tests: phones
+#                    won't trust it). Off again: scripts/box-uninstall.sh removes it.
+#   --data-port=N    CCC's local data listener for it (default 7702)
+#   --data-host=NAME serve the channel under this exact name instead of the sslip.io one (an IPv6-only box, say)
 #
 # Production-box safety: installs only the packages listed below with --no-install-recommends, never runs
-# apt upgrade, never touches other services (nginx, docker, vLLM…), never changes DNS or routes
+# apt upgrade, never touches other services (nginx, docker, vLLM…; with --data-channel only: one added nginx site
+# and a reload, checked by scripts/data-channel/setup.sh), never changes DNS or routes
 # (tailscale up --accept-dns=false --accept-routes=false).
 set -euo pipefail
 
-DRY=0 CI=0 PUBLIC=1 LINGER=ask TS_HOST=ccc-box GH=1
+DRY=0 CI=0 PUBLIC=1 LINGER=ask TS_HOST=ccc-box GH=1 DATA=0 DATA_PORT=7702 DATA_HOST=""
 for a in "$@"; do
   case "$a" in
     --dry-run) DRY=1 ;;
     --ci) CI=1; PUBLIC=0; LINGER=no ;;
     --no-public) PUBLIC=0 ;;
     --no-gh) GH=0 ;;
+    --data-channel) DATA=production ;;
+    --data-channel=staging) DATA=staging ;;
+    --data-port=*) DATA_PORT="${a#--data-port=}" ;;
+    --data-host=*) DATA_HOST="${a#--data-host=}" ;;
     --linger=yes) LINGER=yes ;;
     --linger=no) LINGER=no ;;
     --hostname=*) TS_HOST="${a#--hostname=}" ;;
-    -h|--help) sed -n '2,25p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,30p' "$0"; exit 0 ;;
     *) echo "unknown flag $a" >&2; exit 2 ;;
   esac
 done
@@ -315,6 +327,24 @@ if [ "$GH" = 1 ] && [ "$CI" = 0 ] && [ "$DRY" = 0 ] && { ! git config --global u
   say "Git identity (commits made on this box use it)"
   git config --global user.name >/dev/null 2>&1 || note "git config --global user.name \"Your Name\""
   git config --global user.email >/dev/null 2>&1 || note "git config --global user.email you@example.com   (not set: commits would fail or use ubuntu@host)"
+fi
+
+# ---------------------------------------------------------------- direct data channel (optional, #29)
+if [ "$DATA" != 0 ]; then
+  say "Direct data channel ($DATA certificates)"
+  cfg_set dataPort "$DATA_PORT"
+  cfg_set acmeDirectory "\"$DATA\""
+  if [ -n "$DATA_HOST" ]; then cfg_set dataHost "\"$DATA_HOST\""; fi
+  [ "$CI" = 1 ] || RESTART_PENDING=1
+  SETUP=("$REPO/scripts/data-channel/setup.sh" install "--user=$USER" "--home=$CCC_HOME" "--data-port=$DATA_PORT" ${DATA_HOST:+"--host=$DATA_HOST"})
+  if [ "$DRY" = 1 ]; then
+    tmp="$(mktemp -d)"; "$REPO/scripts/data-channel/setup.sh" render "$tmp" "${SETUP[@]:2}" >/dev/null
+    note "[dry-run] would install (sudo) these files, rendered in $tmp:"; ls "$tmp" | sed 's/^/      /'
+  elif sudo_ "${SETUP[@]}"; then record "datachannel:installed"; note "pages switch to it once the certificate is served (ccc doctor shows each step)"
+  else
+    warn "the root part did not run (no sudo without a terminal, or a check refused: see above). Pages keep using Funnel."
+    warn "run it yourself: sudo ${SETUP[*]}"
+  fi
 fi
 
 restart_once
