@@ -297,6 +297,7 @@ function Chat({ items, agent, pending = [], starting, onWake }: { items: ChatIte
         {pending.map((p) => (
           <div key={p.at} className="msg user pending"><div className="bubble">{p.voice ? <span className="voice-pending"><Icon name="mic" size={15} />{p.text}</span> : <Md text={p.text} fileBase={agent.id} />}</div>
             <span className="faint small pending-note"><span className="spin" />{starting || agent.status === 'closed' ? 'Will send when it’s awake'
+              : agent.draft ? 'Waits for the returned text: send or discard it'
               : agent.status === 'working' || agent.status === 'needs-you' ? (p.voice ? 'Writing it down · sends after this turn' : 'Queued · sends after this turn') : p.voice ? 'Writing it down…' : 'Sending…'}</span></div>
         ))}
         {agent.status === 'closed' && ts.length && !starting && !pending.length && onWake ? (
@@ -643,8 +644,10 @@ function Composer({ agent, desktop, onQueued, dropPending }: { agent: A; desktop
     setText(''); setFiles([]);
     navigator.vibrate?.(8);
     const asleepNow = agent.status === 'closed' || agent.status === 'starting';
-    if (asleepNow || busy) onQueued?.(t);
-    try { await api.send(agent.id, t); if (busy) toast(`Queued for ${agent.name}`); } catch { setText(t); }
+    // Held behind text Claude put back after Stop: show it waiting, like a message sent to a busy agent.
+    const held = !!agent.draft;
+    if (asleepNow || busy || held) onQueued?.(t);
+    try { await api.send(agent.id, t); if (busy || held) toast(held ? `Waits until you send or discard the returned text` : `Queued for ${agent.name}`); } catch { setText(t); }
     ta.current?.focus();
   };
 
