@@ -679,6 +679,10 @@ function Composer({ agent, desktop, onQueued, dropPending }: { agent: A; desktop
   useEffect(() => { listRef.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest' }); }, [s, open]);
 
   const pick = (o: Opt) => { setText(o.apply()); setDismissed(true); ta.current?.focus(); };
+  // A message's own key, made once at the tap: the box delivers a key once, so a retry over Funnel after the direct
+  // socket dropped with the answer can't send it twice. Kept with the text a failed send puts back: sending exactly
+  // that again is the same message (it may have arrived), anything else is a new one.
+  const failed = useRef<{ key: string; text: string } | null>(null);
   const send = async (override?: string) => {
     const body = (override ?? text).trim();
     if ((!body && !files.some((f) => f.status === 'done')) || uploading) return;
@@ -691,7 +695,9 @@ function Composer({ agent, desktop, onQueued, dropPending }: { agent: A; desktop
     const asleepNow = agent.status === 'closed' || agent.status === 'starting';
     if (asleepNow || busy) onQueued?.(t);
     // The composer is the source of truth: what Claude had in its box is in here too, so it gets replaced.
-    try { await api.send(agent.id, t, true); if (busy) toast(`Queued for ${agent.name}`); } catch { setText(t); }
+    const key = failed.current?.text === t ? failed.current.key : `m-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+    failed.current = null;
+    try { await api.send(agent.id, t, true, key); if (busy) toast(`Queued for ${agent.name}`); } catch { setText(t); failed.current = { key, text: t }; }
     ta.current?.focus();
   };
 

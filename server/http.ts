@@ -10,6 +10,7 @@ import { WebSocketServer, type WebSocket } from 'ws';
 import { DataChannel } from './datachannel.ts';
 import { Tickets, Throttle, peerIp, replay, refuse, grantHeaders, DIRECT_PROTO, type Grant, type RpcFrame } from './direct.ts';
 import { Spools, parseUpFrame, postFile } from './transfer.ts';
+import { Blobs, SHA256 } from './blobs.ts';
 import type { Config, Secrets } from './config.ts';
 import { PERMISSION_MODES, cleanHostLabel, saveConfigKey } from './config.ts';
 import type { Store } from './db.ts';
@@ -27,6 +28,14 @@ import type { Duplex } from 'node:stream';
 import { passkeyHandler } from './passkeys.ts';
 import { readAuth, writeAuth, matchTotp, useRecoveryCode, Guard, SESSION_COOKIE, sessionHash, newSessionId } from './auth.ts';
 import { claudeConfigDir, CCC_HOME } from './config.ts';
+
+/** Every upload's bytes, once (see blobs.ts). */
+const blobs = new Blobs();
+/** Messages sent by key, lately (the database keeps them too): see the send route. */
+const sentKeys = new Map<string, number>();
+setInterval(() => { const old = Date.now() - 3600_000; for (const [k, t] of sentKeys) if (t < old) sentKeys.delete(k); }, 600_000).unref();
+/** An idempotency key from the page: its own attachment or message id. */
+const cleanKey = (k: unknown): string | null => (typeof k === 'string' && /^[\w.-]{6,100}$/.test(k) ? k : null);
 
 export interface RuleSet { allow: string[]; ask: string[]; deny: string[] }
 
@@ -96,6 +105,21 @@ async function readBody(req: http.IncomingMessage, limit = 1_000_000): Promise<a
 }
 
 export function startServer(cfg: Config, secrets: Secrets, store: Store, mgr: AgentManager, pusher: Pusher, opts: { dataChannel?: DataChannel } = {}) {
+  /**
+   * An attachment already done under this key (for this agent), as the page was told. If its file has since gone
+   * (the agent moved or trashed it) it gets a new name from its blob, never a dead path; with no blob either, the
+   * key is forgotten and the page uploads it again.
+   */
+  const keptUpload = (key: string, agentId: string): files.Upload | null => {
+    let prev: files.Upload | null = null;
+    try { prev = store.uploadByKey(key, agentId) as files.Upload | null; } catch { return null; }
+    if (!prev) return null;
+    if (fs.existsSync(prev.path)) return prev;
+    const agent = mgr.views().find((v) => v.id === agentId);
+    const again = agent && prev.sha256 ? files.linkUpload(agent.cwd, path.basename(prev.path).replace(/^\d{8}T\d{6}-/, '').replace(/-[0-9a-f]{4}(?=\.|$)/, ''), '', blobs, prev.sha256, prev.bytes) : null;
+    try { store.forgetUploadKey(key); if (again) store.claimUploadKey(key, agentId, again); } catch { /* db busy: the next try sorts it */ }
+    return again;
+  };
   // The direct data channel (#29): its address and certificate, and whether pages may use it right now.
   const dataChannel = opts.dataChannel ?? new DataChannel(cfg, CCC_HOME, { problem: (title, body) => void mgr.notifyBox({ title, body, tag: 'ccc-direct', url: '/#/settings' }) });
   // Two listeners. PRIVATE (cfg.port, loopback): owner token, CLI, Claude's hooks, SSH-tunnel access.
@@ -358,16 +382,38 @@ export function startServer(cfg: Config, secrets: Secrets, store: Store, mgr: Ag
         return json(res, 200, out);
       }
     }
-    r = /^\/api\/agents\/([^/]+)\/upload$/.exec(p);
+    r = /^\/api\/agents\/([^/]+)\/upload(\/have)?$/.exec(p);
     if (m === 'POST' && r) {
-      // A file to attach to a message (any type, ≤200 MB): raw body, x-filename. Streamed into the agent's
-      // folder under .ccc/uploads; the reply says its path and kind (image / pdf: Claude reads them itself).
+      // A file to attach to a message (any type, ≤200 MB): raw body, x-filename. Stored once by its hash, with a
+      // name in the agent's folder under .ccc/uploads; the reply says its path and kind (image / pdf: Claude reads
+      // them itself). x-ccc-key: the page's key for this attachment, so a retry (after a drop, a reload) gets the
+      // same answer and no second copy. /have: the page asks first (idem: that key, sha256, size): the reply is the upload
+      // when the box already has it, else { need: true } and the page sends the bytes.
       const agent = mgr.views().find((v) => v.id === decodeURIComponent(r![1]) || v.name === decodeURIComponent(r![1]));
       if (!agent) throw new HttpError(404, 'no such agent');
+      if (r[2]) {
+        const b = await readBody(req);
+        const key = cleanKey(b.idem);
+        const prev = key ? keptUpload(key, agent.id) : null;
+        if (prev) return json(res, 200, prev);
+        const sha = typeof b.sha256 === 'string' ? b.sha256.toLowerCase() : '';
+        const size = Number(b.size);
+        if (!SHA256.test(sha) || !Number.isSafeInteger(size) || size <= 0) return json(res, 200, { need: true });
+        const out = files.linkUpload(agent.cwd, String(b.name ?? 'upload').slice(0, 255), String(b.type ?? ''), blobs, sha, size);
+        if (!out) return json(res, 200, { need: true });
+        if (key && !store.claimUploadKey(key, agent.id, out)) { fs.rmSync(out.path, { force: true }); return json(res, 200, keptUpload(key, agent.id) ?? { need: true }); }
+        store.audit('owner', 'upload', agent.id, { path: out.rel, bytes: out.bytes, kind: out.kind, sha256: out.sha256, had: true });
+        return json(res, 200, out);
+      }
       const len = Number(req.headers['content-length'] ?? 0);
       if (len > files.MAX_UPLOAD) throw new HttpError(413, 'uploads are limited to 200 MB');
-      const out = await files.saveUpload(agent.cwd, decodeURIComponent(String(req.headers['x-filename'] ?? 'upload')), String(req.headers['content-type'] ?? ''), req);
-      store.audit('owner', 'upload', agent.id, { path: out.rel, bytes: out.bytes, kind: out.kind });
+      const key = cleanKey(req.headers['x-ccc-key']);
+      const prev = key ? keptUpload(key, agent.id) : null;
+      if (prev) { req.resume(); return json(res, 200, prev); }
+      const out = await files.saveUpload(agent.cwd, decodeURIComponent(String(req.headers['x-filename'] ?? 'upload')), String(req.headers['content-type'] ?? ''), req, blobs);
+      // Two tries of the same attachment at once (a retry while the first was still arriving): the first one stands.
+      if (key && !store.claimUploadKey(key, agent.id, out)) { fs.rmSync(out.path, { force: true }); const won = keptUpload(key, agent.id); if (won) return json(res, 200, won); }
+      store.audit('owner', 'upload', agent.id, { path: out.rel, bytes: out.bytes, kind: out.kind, sha256: out.sha256 });
       return json(res, 200, out);
     }
     r = /^\/api\/agents\/([^/]+)\/voice$/.exec(p);
@@ -401,7 +447,15 @@ export function startServer(cfg: Config, secrets: Secrets, store: Store, mgr: Ag
       switch (r[2]) {
         case 'open': return json(res, 200, mgr.open(id, 'owner', { mode: b.mode }));
         case 'close': return json(res, 200, mgr.close(id, b.how === 'kill' ? 'kill' : 'graceful'));
-        case 'send': mgr.send(id, String(b.text ?? ''), 'owner', b.replace === true); return json(res, 200, { ok: true });
+        case 'send': {
+          // idem: the page's id for this message, so a retry (over Funnel after the direct socket dropped with the
+          // answer) is delivered once. Recorded only once it was sent; a busy database never stops a send.
+          const key = cleanKey(b.idem);
+          if (key && (sentKeys.has(key) || (() => { try { return store.sentKey(key); } catch { return false; } })())) return json(res, 200, { ok: true, already: true });
+          mgr.send(id, String(b.text ?? ''), 'owner', b.replace === true);
+          if (key) { sentKeys.set(key, Date.now()); try { store.claimSentKey(key, id); } catch { /* kept in memory */ } }
+          return json(res, 200, { ok: true });
+        }
         case 'key': mgr.key(id, String(b.key ?? '')); return json(res, 200, { ok: true });
         case 'draft': await mgr.resolveDraft(id, b.action === 'send' ? 'send' : 'discard'); return json(res, 200, { ok: true });
         case 'choose': await mgr.choose(id, String(b.dialogKey ?? ''), Number(b.index ?? -1), b.action ?? 'select', 'owner', typeof b.label === 'string' ? b.label : undefined); return json(res, 200, { ok: true });
@@ -780,7 +834,7 @@ export function startServer(cfg: Config, secrets: Secrets, store: Store, mgr: Ag
             if (m.type === 'up.start') {
               const agentId = String(m.agent ?? '');
               if (!mgr.views().some((v) => v.id === agentId)) return send(cl, { type: 'up.err', id, status: 404, error: 'no such agent' });
-              const r = spools.start(owner, agentId, { name: String(m.name ?? 'upload').slice(0, 255), ctype: String(m.ctype ?? '').slice(0, 200), size: Number(m.size) }, typeof m.token === 'string' ? m.token : null);
+              const r = spools.start(owner, agentId, { name: String(m.name ?? 'upload').slice(0, 255), ctype: String(m.ctype ?? '').slice(0, 200), size: Number(m.size), key: cleanKey(m.key) ?? undefined }, typeof m.token === 'string' ? m.token : null);
               if ('error' in r) return send(cl, { type: 'up.err', id, status: r.status, error: r.error });
               ups.set(id, r.token);
               send(cl, { type: 'up.ack', id, token: r.token, offset: r.offset });

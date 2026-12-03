@@ -7,7 +7,7 @@
 // An attachment only ever goes with a message in its own chat, and only once: take() hands the finished ones over
 // and forgets them in the same step.
 import { useSyncExternalStore } from 'react';
-import { directUpload, ApiError, type Upload, type UpState } from './api.ts';
+import { api, directUpload, ApiError, type Upload, type UpState } from './api.ts';
 import { getState, toast } from './store.ts';
 
 export interface Att {
@@ -23,6 +23,8 @@ export interface Att {
   error?: string;
   /** Where the direct upload got to (for a resume after a reload). */
   state?: UpState;
+  /** The file's SHA-256 (hex), worked out here before the upload: the box may have these bytes already. */
+  sha256?: string;
   /** A preview for images (an object URL of the blob kept here). */
   url?: string;
   createdAt: number;
@@ -152,12 +154,23 @@ async function run(key: string) {
     if (!r || ac.signal.aborted) return;
     if (!blob) { set(key, { status: 'lost', error: 'The file is no longer on this device: attach it again' }); return; }
     let lastSave = 0;
+    // Asked first: the box may already have it, under this attachment's key (a retry, a reload) or by its bytes
+    // (the same file attached before, in any chat). Then nothing is uploaded at all.
+    if (!r.sha256 && !r.state?.token) { r.sha256 = await sha256(blob); if (r.sha256) void save(r); }
+    if (ac.signal.aborted || !recs.has(key)) return;
+    const had = await api.uploadHave(r.agentId, { idem: key, sha256: r.sha256, size: r.size, name: r.name, type: r.type }).catch(() => null);
+    if (ac.signal.aborted || !recs.has(key)) return;
+    if (had && 'path' in had) {
+      if (!r.type.startsWith('image/')) blobs.delete(key);
+      set(key, { status: 'done', progress: 1, up: had, state: undefined });
+      return;
+    }
     const onProgress = (p: number) => { const x = recs.get(key); if (x && x.status === 'uploading') { x.progress = p; emit(); } };
     try {
       const up = await directUpload(r.agentId, blob, r.name, onProgress, {
-        state: r.state, signal: ac.signal,
+        state: r.state, signal: ac.signal, key,
         onState: (s) => { const x = recs.get(key); if (!x) return; x.state = s; if (Date.now() - lastSave > 1000) { lastSave = Date.now(); void save(x); } },
-      }) ?? await xhrUpload(r.agentId, blob, r.name, onProgress, ac.signal);
+      }) ?? await xhrUpload(r.agentId, blob, r.name, onProgress, ac.signal, key);
       if (ac.signal.aborted || !recs.has(key)) return;
       if (!r.type.startsWith('image/')) blobs.delete(key); // done: the file needn't stay on the phone (images keep their preview)
       set(key, { status: 'done', progress: 1, up, state: undefined });
@@ -176,8 +189,21 @@ async function run(key: string) {
   } finally { if (running.get(key) === ac) running.delete(key); }
 }
 
+/**
+ * A file's SHA-256 (hex), or undefined: no WebCrypto here (a plain-http page), or the file is too big to read into
+ * memory at once on a phone. Without it the box still keeps one copy; only the instant "already there" is lost.
+ */
+const HASH_MAX = 64 * 1024 * 1024;
+async function sha256(b: Blob): Promise<string | undefined> {
+  if (b.size > HASH_MAX || !globalThis.crypto?.subtle) return undefined;
+  try {
+    const d = new Uint8Array(await crypto.subtle.digest('SHA-256', await b.arrayBuffer()));
+    return Array.from(d, (x) => x.toString(16).padStart(2, '0')).join('');
+  } catch { return undefined; }
+}
+
 /** The same upload route over HTTP, with progress (no resume: a new try starts from the beginning). */
-function xhrUpload(agentId: string, file: Blob, name: string, onProgress: (p: number) => void, signal: AbortSignal): Promise<Upload> {
+function xhrUpload(agentId: string, file: Blob, name: string, onProgress: (p: number) => void, signal: AbortSignal, key: string): Promise<Upload> {
   return new Promise((resolve, reject) => {
     const x = new XMLHttpRequest();
     x.open('POST', `/api/agents/${encodeURIComponent(agentId)}/upload`);
@@ -185,6 +211,7 @@ function xhrUpload(agentId: string, file: Blob, name: string, onProgress: (p: nu
     x.setRequestHeader('content-type', file.type || 'application/octet-stream');
     x.setRequestHeader('x-filename', encodeURIComponent(name));
     x.setRequestHeader('x-ccc', '1');
+    x.setRequestHeader('x-ccc-key', key);
     x.upload.onprogress = (e) => { if (e.lengthComputable) onProgress(Math.min(0.99, e.loaded / e.total)); };
     x.onload = () => {
       let data: any = {}; try { data = JSON.parse(x.responseText); } catch { /* ignore */ }

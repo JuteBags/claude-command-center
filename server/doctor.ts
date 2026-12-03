@@ -78,6 +78,16 @@ export async function doctor(opts: { ci?: boolean } = {}): Promise<Check[]> {
   const reach = await fetch(`http://127.0.0.1:${cfg.port}/api/state`).then((r) => r.status).catch(() => 0);
   add(`daemon answers on 127.0.0.1:${cfg.port}`, reach === 401 || reach === 200, reach === 401 ? 'yes (asks for the token, as it should)' : reach ? `HTTP ${reach}` : 'no answer', 'systemctl --user restart ccc (or `ccc serve`)');
 
+  // ---- uploads: each file's bytes stored once (blobs.ts) ----
+  if (fs.existsSync(path.join(CCC_HOME, 'ccc.db'))) {
+    try {
+      const { Store } = await import('./db.ts');
+      const { unlinkedUploads } = await import('./gcuploads.ts');
+      const u = unlinkedUploads(new Store());
+      add('uploads stored once', u.files === 0 ? true : null, u.files ? `${u.files} uploads (${(u.bytes / 1024 / 1024).toFixed(1)} MB) not yet deduplicated` : 'every upload is a link to its one copy', 'ccc gc-uploads (safe any time)');
+    } catch (e: any) { add('uploads stored once', null, `not checked: ${e?.message ?? e}`); }
+  }
+
   // ---- direct data channel (#29; off unless config.json enables it) ----
   const dataMode = !cfg.dataPort ? 'off' : cfg.dataUrl ? 'manual' : directoryUrl(cfg.acmeDirectory) ? 'auto' : 'off';
   if (dataMode === 'off') add('direct data channel', null, 'off (pages use Funnel for everything)');

@@ -22,6 +22,7 @@ const HELP = `ccc: Claude Command Center
   ccc update                         on the box: git pull + re-run the installer (keeps everything you set up)
   ccc deploy [name] [--run]          the SSH command that installs/updates CCC on a box (from $CCC_HOME/deploy.toml)
   ccc doctor [--ci]                  check everything a CCC box needs, with the fix for each problem
+  ccc gc-uploads [--dry-run] [--verify]  keep every upload once: duplicates become links to one copy (safe any time)
 
   Public login (Tailscale Funnel):
   ccc totp [--label EMAIL] [--period 30|60]
@@ -226,6 +227,7 @@ export async function cli(argv: string[]) {
       return;
     }
     case 'deploy': return deploy(pos[0], !!flags.run);
+    case 'gc-uploads': { const { printGcUploads } = await import('./gcuploads.ts'); return printGcUploads(flags); }
     case 'doctor': { const { printDoctor } = await import('./doctor.ts'); process.exitCode = (await printDoctor({ ci: !!flags.ci })) ? 1 : 0; return; }
     case 'totp': return totpSetup(typeof flags.label === 'string' ? flags.label : undefined, flags.period ? Number(flags.period) : 30, !!flags.reset);
     case 'unlock': { (await import('./auth.ts')).unlockGuard(); return console.log('wrong-code counters cleared (restart cccd to apply)'); }

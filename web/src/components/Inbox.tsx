@@ -99,7 +99,7 @@ function ResultCard({ a, lines = 4, reply = true }: { a: AgentView; lines?: numb
   const send = async () => {
     const t = text.trim(); if (!t) return;
     setText('');
-    try { await api.send(a.id, t); void api.seen(a.id); } catch { setText(t); }
+    try { await api.send(a.id, t, false, `m-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`); void api.seen(a.id); } catch { setText(t); }
   };
   return (
     <article className="card result">

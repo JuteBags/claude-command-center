@@ -28,7 +28,7 @@ export function parseUpFrame(b: Buffer): { id: number; offset: number; data: Buf
   return { id: b.readUInt32BE(1), offset: Number(offset), data: b.subarray(UP_HEADER) };
 }
 
-export interface SpoolMeta { name: string; ctype: string; size: number }
+export interface SpoolMeta { name: string; ctype: string; size: number; /** The page's key for this attachment (idempotent upload). */ key?: string }
 /** What the upload route answered: kept with the spool's token for a while, so a page whose socket dropped during
  *  the hand-off learns the result when it resumes instead of sending the file again. */
 export interface UpResult { status: number; body: string }
@@ -149,6 +149,7 @@ export function postFile(port: number, path: string, headers: Record<string, str
       'content-type': meta.ctype || 'application/octet-stream',
       'content-length': String(meta.size),
       'x-filename': encodeURIComponent(meta.name),
+      ...(meta.key ? { 'x-ccc-key': meta.key } : {}),
     };
     const req = http.request({ host: '127.0.0.1', port, method: 'POST', path, headers: h, timeout: 300_000 }, (res) => {
       const chunks: Buffer[] = []; let n = 0;
