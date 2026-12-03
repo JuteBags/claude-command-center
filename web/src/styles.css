@@ -1034,7 +1034,7 @@ textarea:focus, input:not([type="checkbox"]):focus { border-color: var(--border-
 .fx-actions .link-btn.small { font-size: 12.5px; }
 
 /* Text Claude put back into its input box after Stop: shown so it is never lost silently. */
-.draft-card { border: 1px solid var(--border); border-radius: var(--r-ctl); padding: 10px 12px; margin: 0 0 8px; background: var(--side); display: flex; flex-direction: column; gap: 6px; }
+.draft-card { border: 1px solid var(--border); border-radius: var(--r-sm); padding: 10px 12px; margin: 0 0 8px; background: var(--side); display: flex; flex-direction: column; gap: 6px; }
 .draft-text { white-space: pre-wrap; max-height: 30vh; overflow-y: auto; overflow-wrap: anywhere; }
 .voice-pending { display: inline-flex; align-items: center; gap: 6px; }
 
@@ -1050,3 +1050,9 @@ button.peer-name:hover { text-decoration: underline; }
 .peer-body { text-align: left; color: var(--muted); font-size: 13.5px; }
 .peer-msg.open .peer-body { color: var(--text); }
 .peer-preview { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* Live caption while you talk: the newest words stay in view, the meter shrinks to make room. */
+.vb-live { flex: 3; min-width: 0; overflow: hidden; display: flex; justify-content: flex-end; white-space: nowrap; font-size: 14px; color: var(--text); -webkit-mask-image: linear-gradient(to right, transparent, #000 24px); mask-image: linear-gradient(to right, transparent, #000 24px); }
+.voicebar:has(.vb-live) .meter-wave { flex: 0 0 44px; }
+/* Every choice visible on a narrow phone, no hidden sideways scroll. */
+.seg.fit { overflow: visible; }
+.seg.fit button { flex: 1 1 0; min-width: 0; padding: 0 4px; }

@@ -880,6 +880,7 @@ function VoiceBar({ rec, onCancel, onSend, busy, state, sent }: { rec: { level()
   }, [rec]); // eslint-disable-line react-hooks/exhaustive-deps
   const s = Math.floor(ms / 1000);
   const partial = state && state.state === 'transcribing' ? state.partial : undefined;
+  const hearing = state && state.state === 'listening' ? state.partial : undefined; // live caption while you talk
   const label = sent ? (partial ? null : 'Writing it down…')
     : state?.state === 'preparing' ? 'Getting ready… keep talking'
     : state?.state === 'transcribing' ? null
@@ -901,7 +902,8 @@ function VoiceBar({ rec, onCancel, onSend, busy, state, sent }: { rec: { level()
       <span className="rec-dot" aria-hidden="true" />
       <span className="rec-time num">{Math.floor(s / 60)}:{String(s % 60).padStart(2, '0')}</span>
       <span className="meter-wave" aria-hidden="true">{lv.map((v, i) => <span key={i} style={{ transform: `scaleY(${0.12 + v * 0.88})` }} />)}</span>
-      {label ? <span className="faint small rec-note show" role={quiet ? 'status' : undefined}>{label}</span> : busy ? <span className="faint small rec-note">sends when it's idle</span> : null}
+      {label ? <span className="faint small rec-note show" role={quiet ? 'status' : undefined}>{label}</span>
+        : hearing ? <span className="vb-live" aria-live="polite">{hearing}</span> : busy ? <span className="faint small rec-note">sends when it's idle</span> : null}
       <button className="send" onClick={onSend} aria-label="Send voice note"><Icon name="send" size={18} /></button>
     </div>
   );

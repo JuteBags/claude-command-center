@@ -7,7 +7,7 @@ import path from 'node:path';
 // Point the reader at a throwaway Claude config folder before loading it.
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ccc-transcript-'));
 process.env.CLAUDE_CONFIG_DIR = home;
-const { TranscriptReader } = await import('../transcript.ts');
+const { TranscriptReader, unwrapPastes } = await import('../transcript.ts');
 type Item = import('../transcript.ts').ChatItem;
 
 const SUMMARY = 'This session is being continued from a previous conversation that ran out of context. The conversation is summarized below:\n1. Primary request: fix the voice bar.';
@@ -107,7 +107,7 @@ test('a message sent mid-turn (queued_command attachment) shows as the owner\'s 
   assert.deepEqual(users.map((u) => [u.text.slice(0, 26), !!u.midTurn]), [
     ['build the thing', false],
     ['also add tests', true],
-    ['<pasted_content id="x">log', true],
+    ['log what is this?', true],
     ['older build without origin', true],
   ]);
 });
@@ -129,4 +129,17 @@ test('messages from other agents become peer items (meta prompt and mid-turn), o
     ['another agent', 'no name given'],
   ]);
   assert.equal(r.items.filter((i) => i.kind === 'user').length, 1);
+});
+
+test('a bracketed paste shows as its text, without the pasted_content wrapper', () => {
+  assert.equal(unwrapPastes('<pasted_content id="8bb9">\nline 1\nline 2\n</pasted_content id="8bb9">'), 'line 1\nline 2');
+  assert.equal(unwrapPastes('before <pasted_content id="a1">x</pasted_content> after'), 'before x after');
+  assert.equal(unwrapPastes('no paste here'), 'no paste here');
+});
+
+test('a pasted user prompt (string and block content) shows without the wrapper', () => {
+  write('s9', [user('<pasted_content id="8bb9">\nline 1\nline 2\n</pasted_content id="8bb9">')]);
+  const { r } = read('s9');
+  const u = r.items.find((i) => i.kind === 'user') as Extract<Item, { kind: 'user' }>;
+  assert.equal(u.text, 'line 1\nline 2');
 });

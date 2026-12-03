@@ -157,8 +157,9 @@ export async function toWav(audio: Blob): Promise<Blob> {
 // ---------- live voice (streamed while you talk) ----------
 
 export type LiveVoiceState =
-  | { state: 'preparing' | 'listening' }
-  | { state: 'transcribing'; partial?: string }
+  | { state: 'preparing' }
+  /** `partial`: what Claude has heard so far, while you talk and while it finishes writing it down. */
+  | { state: 'listening' | 'transcribing'; partial?: string }
   /** `queued`: it went into Claude's own queue behind the running turn (sent when the turn ends).
    *  `merged`: sent as one message with the draft the note continued. */
   | { state: 'done'; heard: string; submitted: boolean; queued?: boolean; merged?: boolean }

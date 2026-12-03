@@ -9,7 +9,7 @@ import type { Config, PermissionMode, Secrets } from './config.ts';
 import { PERMISSION_MODES } from './config.ts';
 import type { AgentRow, Store } from './db.ts';
 import type { Backend, SessionHandle } from './backend/types.ts';
-import { Screen, type Dialog } from './screen.ts';
+import { Screen, expandPastes, type Dialog } from './screen.ts';
 import { TranscriptReader, summarizeTool, type ChatItem, type Usage } from './transcript.ts';
 import type { Pusher, PushPayload } from './push.ts';
 import { plainText, DEFAULT_NOTIFY, type NotifyPrefs } from './push.ts';
@@ -20,8 +20,9 @@ import { agentCommands } from './commands.ts';
 
 const MAX_VOICE_SECONDS = 180;
 export type VoiceState =
-  | { state: 'preparing' | 'listening' }
-  | { state: 'transcribing'; partial?: string }
+  | { state: 'preparing' }
+  /** `partial`: the words Claude has heard so far (its input box shows them while you talk). */
+  | { state: 'listening' | 'transcribing'; partial?: string }
   /** `queued`: it went into Claude's own queue behind the running turn (sent when that turn ends). */
   | { state: 'done'; heard: string; submitted: boolean; queued?: boolean; merged?: boolean }
   | { state: 'error'; error: string };
@@ -200,6 +201,8 @@ interface Live {
   voiceCatch: { text: string | null } | null;
   /** Text Claude put back into its input box after an interrupt (its queued prompts), until it is sent or cleared. */
   draft: string | null;
+  /** Long texts CCC pasted into Claude (newest last): they come back as "[Pasted text #n]" placeholders. */
+  pasted: { text: string; at: number }[];
 }
 
 /** Distinct agent icons the UI has (look.icon is 0..ICONS-1). */
@@ -453,7 +456,7 @@ export class AgentManager extends EventEmitter {
       handle, screen: new Screen(cols, rows), reader, everReady: false, ready: false, hookBusy: false, screenBusy: false,
       idleChecks: 0, dialog: null, footer: [], activity: null, queue: [], closing: false, killed: false, autoTrust,
       subagents: new Map(), analyzeTimer: null, closeTimer: null, needsSince: null, turnStart: null, dialogKey: null, dialogAt: 0, lastOutputAt: Date.now(), answering: null,
-      voiceBusy: false, submits: 0, lastPrompt: '', interruptAt: 0, draft: null, voiceCatch: null,
+      voiceBusy: false, submits: 0, lastPrompt: '', interruptAt: 0, draft: null, voiceCatch: null, pasted: [],
     };
     this.live.set(row.id, l);
     reader.start();
@@ -684,7 +687,9 @@ export class AgentManager extends EventEmitter {
     const out = tagged.length
       ? `${t}\n\n(Also tagged: ${tagged.map((a) => a.name).join(', ')}. They got this message too. Talk to them directly with your SendMessage tool, to: ${tagged.map((a) => `"${a.name}"`).join(' / ')}.)`
       : t;
-    if (l.ready && !l.dialog && !l.closing && !l.voiceBusy) void this.typeText(row.id, out);
+    // Text Claude put back after an interrupt is in its box: typing now would send it along. Queue instead
+    // (also in the moment between the interrupt and the draft showing up).
+    if (l.ready && !l.dialog && !l.closing && !l.voiceBusy && l.draft === null && !(l.interruptAt && Date.now() - l.interruptAt < 60_000)) void this.typeText(row.id, out);
     else l.queue.push(out);
     this.emitAgent(row.id);
     for (const a of tagged) {
@@ -716,6 +721,7 @@ export class AgentManager extends EventEmitter {
       await wait(350);
       l.handle.write('\r');
     } else {
+      l.pasted = [...l.pasted.slice(-19), { text, at: Date.now() }];
       l.handle.write(`\x1b[200~${text}\x1b[201~`);
       await wait(Math.min(1200, 250 + text.length / 20));
       l.handle.write('\r');
@@ -862,7 +868,13 @@ export class AgentManager extends EventEmitter {
         line = this.voice.stream(row.id);
         line.write(silence(0.3));
         for (const b of pending.splice(0)) line.write(b);
-        while (!ended && !cancelled) await new Promise<void>((r) => { wake = r; setTimeout(r, 1000); });
+        // Claude writes interim words into its input box while you talk: show them on the phone as they come.
+        let heardSoFar = '';
+        while (!ended && !cancelled) {
+          await new Promise<void>((r) => { wake = r; setTimeout(r, 400); });
+          const partial = l.screen.dictationText();
+          if (partial && partial !== heardSoFar && partial !== baseline) { heardSoFar = partial; state({ state: 'listening', partial }); }
+        }
         if (cancelled) throw new HttpError(499, 'cancelled');
         line.write(silence(0.6));
         await line.end();
@@ -1078,7 +1090,7 @@ export class AgentManager extends EventEmitter {
     // silently: show them as a draft (send / edit / discard), and don't type queued text on top of them.
     if (!l.hookBusy && !l.screenBusy && l.ready && !l.voiceBusy && (interrupted || l.draft !== null)) {
       const t = l.screen.recording(lines) || l.screen.transcribing(lines) ? '' : (l.screen.inputText(lines) ?? '');
-      l.draft = t ? t.slice(0, 4000) : null;
+      l.draft = t ? expandPastes(t, [...l.pasted, ...l.reader.recentEnqueued].sort((a, b) => a.at - b.at).map((c) => c.text)).slice(0, 20000) : null;
       if (!t) l.interruptAt = 0;
     }
 
@@ -1088,7 +1100,7 @@ export class AgentManager extends EventEmitter {
     }
     const quiet = Date.now() - l.lastOutputAt > 600;
     if (l.queue.length && !quiet) setTimeout(() => this.scheduleAnalyze(id), 700);
-    if (l.ready && quiet && !l.dialog && !l.closing && !l.voiceBusy && l.draft === null && l.queue.length && !l.screen.recording(lines) && !l.screen.transcribing(lines)) {
+    if (l.ready && quiet && !l.dialog && !l.closing && !l.voiceBusy && l.draft === null && !interrupted && l.queue.length && !l.screen.recording(lines) && !l.screen.transcribing(lines)) {
       const next = l.queue.shift()!;
       void this.typeText(id, next);
     }

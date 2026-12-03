@@ -63,14 +63,22 @@ function cleanUserText(t: string): { kind: 'user' | 'command'; text: string } | 
   const cmd = /<command-name>([^<]*)<\/command-name>[\s\S]*?(?:<command-args>([^<]*)<\/command-args>)?/.exec(t);
   if (cmd) return { kind: 'command', text: `${cmd[1].trim()} ${(cmd[2] ?? '').trim()}`.trim() };
   if (/^<(local-command-stdout|local-command-caveat|system-reminder|task-notification)/.test(t.trim())) return null;
-  return { kind: 'user', text: t };
+  return { kind: 'user', text: unwrapPastes(t) };
 }
 
 /** How Claude Code opens the summary it carries over after a compaction (older transcripts lack isCompactSummary). */
 const COMPACT_RE = /^\s*This session is being continued from a previous conversation/;
 
 /** The plain text of a user record's content (a string, or text blocks). */
+/** Claude records a bracketed paste as <pasted_content id="…">text</pasted_content id="…">: show just the text. */
+export function unwrapPastes(t: string): string {
+  return t.replace(/<pasted_content id="[^"]*">\n?([\s\S]*?)\n?<\/pasted_content(?: id="[^"]*")?>/g, '$1');
+}
+
 function userText(content: unknown): string {
+  return unwrapPastes(rawUserText(content));
+}
+function rawUserText(content: unknown): string {
   if (typeof content === 'string') return content;
   if (!Array.isArray(content)) return '';
   return content.map((c) => (c && typeof c === 'object' && (c as { type?: unknown }).type === 'text' ? String((c as { text?: unknown }).text ?? '') : '')).filter(Boolean).join('\n');
@@ -94,6 +102,8 @@ export class TranscriptReader {
   /** Prompts put in Claude's own queue (typed or dictated while a turn runs), and the last one's text. */
   enqueued = 0;
   lastEnqueued = '';
+  /** The latest queued prompts' full text (newest last): Claude shows long ones as "[Pasted text #n]". */
+  recentEnqueued: { text: string; at: number }[] = [];
   private file: string | null = null;
   private offset = 0;
   private partial = '';
@@ -163,7 +173,8 @@ export class TranscriptReader {
     // Claude's own queue: a prompt sent while a turn runs. Its UserPromptSubmit only comes when it is dequeued,
     // so this is the first sign that a dictated note went in. Task notifications are queued too: not prompts.
     if (rec.type === 'queue-operation') {
-      if (rec.operation === 'enqueue' && typeof rec.content === 'string' && !rec.content.trimStart().startsWith('<')) { this.enqueued++; this.lastEnqueued = rec.content; }
+      const queued = typeof rec.content === 'string' ? unwrapPastes(rec.content) : '';
+      if (rec.operation === 'enqueue' && queued && !queued.trimStart().startsWith('<')) { this.enqueued++; this.lastEnqueued = queued; this.recentEnqueued = [...this.recentEnqueued.slice(-19), { text: queued, at: Date.parse(rec.timestamp ?? '') || Date.now() }]; }
       return;
     }
     const ts: string = rec.timestamp ?? new Date().toISOString();
@@ -235,7 +246,7 @@ export class TranscriptReader {
       // Only the owner's own (origin human); task notifications and other agents' messages are not.
       const a = rec.attachment;
       const kind = a.origin?.kind;
-      const text = typeof a.prompt === 'string' ? a.prompt : userText(a.prompt);
+      const text = userText(a.prompt);
       if (kind === 'peer' || /^\s*<cross-session-message\b/.test(text)) {
         const body = typeof a.origin?.body === 'string' ? a.origin.body.trim() : '';
         const from = String(a.origin?.name ?? '') || peerMessages(text)[0]?.from || 'another agent';

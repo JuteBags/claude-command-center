@@ -185,3 +185,23 @@ export class Screen {
     return { key, title: title.trim(), body: rest, options, cursor, multi, footer: lines[footerIdx].trim() };
   }
 }
+
+/**
+ * Claude shows a long pasted prompt as "[Pasted text #3 +11 lines]" in its input box (also when it puts queued
+ * prompts back after an interrupt). Put the real text back from what we know was sent: the newest candidate
+ * with that many lines, each used once. A placeholder we can't match stays as it is.
+ */
+export function expandPastes(text: string, candidates: string[]): string {
+  const pool = [...candidates];
+  const re = /\[Pasted text #\d+(?: \+(\d+) lines?)?\]/g;
+  const found = [...text.matchAll(re)];
+  // Last placeholder first, taking the newest match: several queued prompts come back oldest first.
+  const subs = new Map<number, string>();
+  for (const m of found.reverse()) {
+    const lines = m[1] ? Number(m[1]) + 1 : 1;
+    for (let i = pool.length - 1; i >= 0; i--) {
+      if (pool[i].split('\n').length === lines) { subs.set(m.index!, pool.splice(i, 1)[0]); break; }
+    }
+  }
+  return text.replace(re, (ph, _n, at: number) => subs.get(at) ?? ph);
+}
