@@ -100,7 +100,21 @@ export function peerMessages(t: string): { from: string; text: string }[] {
 /** One batch of chat changes. `seq` counts batches per reader; `epoch` changes whenever the reader starts over. */
 export interface ChatDelta { epoch: string; prev: number; seq: number; added: ChatItem[]; updated: ChatItem[] }
 /** What a client that last saw `since` is missing: the deltas after it, or (reset) the whole chat. */
-export type ChatSince = { epoch: string; seq: number; reset: true; items: ChatItem[] } | { epoch: string; seq: number; reset: false; added: ChatItem[]; updated: ChatItem[] };
+export type ChatSince = { epoch: string; seq: number; reset: true; items: ChatItem[]; more?: boolean } | { epoch: string; seq: number; reset: false; added: ChatItem[]; updated: ChatItem[] };
+
+/** Where a turn starts: the chat page groups items into turns from here (AgentView's turns()). */
+const startsTurn = (it: ChatItem) => it.kind === 'user' || it.kind === 'command' || it.kind === 'peer' || (it.kind === 'system' && !!it.compact);
+
+/**
+ * At most about `limit` items ending just before index `end` (#27: latest first, older on scroll). The cut is moved
+ * back to where a turn starts, so a page never begins in the middle of one, but never past twice the limit.
+ */
+export function pageOf(items: ChatItem[], end: number, limit: number): { items: ChatItem[]; more: boolean } {
+  const n = Math.max(1, Math.min(limit, 500));
+  let start = Math.max(0, end - n);
+  for (let i = start; i >= Math.max(0, end - 2 * n); i--) if (i === 0 || startsTurn(items[i])) { start = i; break; }
+  return { items: items.slice(start, end), more: start > 0 };
+}
 
 const newEpoch = () => Math.random().toString(36).slice(2, 10);
 /** Safety net only: inotify (fs.watch) and Claude's hooks drive reading; this catches an event either missed. */
@@ -198,11 +212,15 @@ export class TranscriptReader {
   }
 
   /** The changes after `since` (same epoch), or the whole chat when the client is from another epoch or too far behind. */
-  since(since: number, epoch: string | null): ChatSince {
+  since(since: number, epoch: string | null, limit?: number): ChatSince {
     this.poll();
     const first = this.log[0];
     const covered = epoch === this.epoch && since <= this.seq && (since >= this.seq || (first && since >= first.prev));
-    if (!covered) return { epoch: this.epoch, seq: this.seq, reset: true, items: this.items };
+    if (!covered) {
+      // With a limit (#27) only the latest page: the page asks for older ones when the owner scrolls up.
+      if (limit) return { epoch: this.epoch, seq: this.seq, reset: true, ...pageOf(this.items, this.items.length, limit) };
+      return { epoch: this.epoch, seq: this.seq, reset: true, items: this.items };
+    }
     const added: ChatItem[] = [], updated = new Map<string, ChatItem>();
     for (const d of this.log) {
       if (d.seq <= since) continue;
@@ -211,6 +229,13 @@ export class TranscriptReader {
     }
     for (const a of added) updated.delete(a.id); // an item added in the range goes out once, in its latest state
     return { epoch: this.epoch, seq: this.seq, reset: false, added, updated: [...updated.values()] };
+  }
+
+  /** The page of items just before the item `id` (#27, scrolling up). Unknown id: nothing older is held here. */
+  older(id: string, limit: number): { items: ChatItem[]; more: boolean } {
+    this.poll();
+    const at = this.items.findIndex((i) => i.id === id);
+    return at < 0 ? { items: [], more: false } : pageOf(this.items, at, limit);
   }
 
   /** Read everything now (used for closed agents' history). */

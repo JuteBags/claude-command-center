@@ -1,5 +1,7 @@
 // Talking to the daemon: REST for actions, one WebSocket for everything live.
-import { getState, setState, toast, upsertAgent, mergeChat } from './store.ts';
+import { getState, setState, toast, upsertAgent, mergeChat, markKept } from './store.ts';
+import { readChat } from './chatdb.ts';
+import { reconcile, prepend } from './sync.ts';
 import type { AgentView, AuditRow, ChatItem, PermissionMode } from './types.ts';
 import { demoApi, demoFileUrl, startDemo } from './demo.ts';
 
@@ -207,10 +209,17 @@ export const api = {
 // tab is open). Voice notes open their own socket (voice.ts).
 
 type Handler = (m: any) => void;
-/** How often a page asks "still there?", and how long silence may last before the socket counts as dead. */
-const PING_MS = 4000, DEAD_MS = 9000;
+/**
+ * How often a page asks "still there?", and how long silence may last before the socket counts as dead. Links can be
+ * slow (a phone through Tailscale Funnel: 1.5–3 s round trips, each WebSocket its own TLS connection, and the browser
+ * opens WebSockets to one host one at a time), so the limits grow with the round trip actually measured.
+ */
+const PING_MS = 5000, DEAD_MS = 20000;
 /** A socket still connecting after this long went into a black hole (half-open network): drop it and retry. */
-const CONNECT_MS = 5000;
+const CONNECT_MS = 25000;
+/** Round trip of the slowest channel lately (ms), from ping → pong. */
+let rtt = 0;
+const deadAfter = () => Math.max(DEAD_MS, 4 * rtt);
 
 class Channel {
   ws: WebSocket | null = null;
@@ -241,10 +250,13 @@ class Channel {
     this.retry = 0;
     if (this.timer) { clearTimeout(this.timer); this.timer = null; }
     if (!this.ws) { this.connect(); return; }
-    // A socket that slept with the phone may be half-open: ask, and drop it if nothing comes back soon.
+    // Still connecting: leave it (the browser queues WebSocket handshakes to one host; dropping restarts the queue).
+    if (!this.open) return;
+    // A socket that slept with the phone may be half-open: ask, and drop it if nothing comes back in a few round trips.
+    const w = this.ws;
     this.send({ type: 'ping', t: Date.now() });
     const asked = Date.now();
-    setTimeout(() => { if (this.ws && this.lastMsg < asked) this.drop(); }, 3500);
+    setTimeout(() => { if (this.ws === w && this.lastMsg < asked) this.drop(); }, Math.max(8000, 3 * rtt));
   }
   private drop() { const w = this.ws; if (!w) return; this.ws = null; this.stopPing(); w.onclose = null; try { w.close(); } catch { /* gone */ } this.onDown(); this.later(); }
   private stopPing() { if (this.pinger) clearInterval(this.pinger); this.pinger = null; }
@@ -262,7 +274,7 @@ class Channel {
       this.stopPing();
       this.pinger = setInterval(() => {
         if (document.visibilityState !== 'visible') return; // the phone throttles hidden pages; kick() checks on return
-        if (Date.now() - this.lastMsg > DEAD_MS) { this.drop(); return; }
+        if (Date.now() - this.lastMsg > deadAfter()) { this.drop(); return; }
         this.send({ type: 'ping', t: Date.now() });
       }, PING_MS);
       this.onOpen();
@@ -271,6 +283,7 @@ class Channel {
       if (this.ws !== w) return;
       this.lastMsg = Date.now();
       let m: any; try { m = JSON.parse(ev.data); } catch { return; }
+      if (m?.type === 'pong' && typeof m.t === 'number') { const r = Date.now() - m.t; if (r >= 0 && r < 60000) rtt = Math.max(r, rtt * 0.8); }
       if (!m || typeof m !== 'object' || m.type === 'pong' || m.type === 'hello') return;
       try { this.onMsg(m); } catch (e) { console.error('[ccc] bad frame', m?.type, e); }
     };
@@ -294,6 +307,9 @@ const control = new Channel('/ws/control', onControl, () => {
 const chatCh = new Channel('/ws/chat', onChat, () => {
   // Catch up every chat we hold: only what we missed (since=seq), in order with the deltas that follow on this socket.
   for (const id of Object.keys(getState().chats)) syncChat(id);
+}, () => {
+  // A catch-up asked on this socket is lost with it: ask again over HTTP now, or that chat would wait forever.
+  for (const [id, sy] of Object.entries(syncs)) if (sy.pending && sy.viaWs) { sy.pending = false; syncChat(id, true); }
 });
 const termCh = new Channel('/ws/term', (m) => termHandler?.(m), () => termHandler?.({ type: 'reconnected' }));
 
@@ -327,37 +343,99 @@ export async function loadState() {
 // A delta applies only on top of the seq it follows; a gap, a new epoch or a reconnect asks for since=<seq> and gets
 // just the missing part. Deltas that arrive while a catch-up is in flight wait for it, so a snapshot can never wipe
 // them (the "Idle but no reply" race), and nothing is dropped for a chat that is still loading.
-interface Sync { pending: boolean; buf: any[]; again: boolean }
+/** `ticket`: the catch-up in flight; a late answer to an older one (a socket reply after the HTTP retry) is ignored. */
+/** `local`: this device's kept copy was looked for already (#27). */
+interface Sync { pending: boolean; buf: any[]; again: boolean; viaWs: boolean; ticket: number; timer: ReturnType<typeof setTimeout> | null; local: boolean }
 const syncs: Record<string, Sync> = {};
-const syncOf = (id: string) => (syncs[id] ??= { pending: false, buf: [], again: false });
+const syncOf = (id: string) => (syncs[id] ??= { pending: false, buf: [], again: false, viaWs: false, ticket: 0, timer: null, local: false });
+/** A chat this page has no copy of comes as its latest items only; older ones are fetched on scroll-up (#27). */
+const PAGE = 50;
+/** A catch-up asked on the chat socket that hasn't come back in this long is asked again over HTTP. */
+const SYNC_WS_MS = 10000;
 
 /** Load (or catch up) one agent's chat. Safe to call any time; concurrent calls fold into one. */
 export function loadChat(id: string) { syncChat(id); }
 
-function syncChat(id: string) {
+function syncChat(id: string, http = false) {
   if (getState().demo) return;
   const sy = syncOf(id);
   if (sy.pending) { sy.again = true; return; }
   sy.pending = true; sy.again = false;
+  // First, the copy kept on this device (#27): shown at once, then only what's new is asked for. Deltas that arrive
+  // meanwhile wait in the buffer as for any catch-up.
+  if (!sy.local && !getState().chats[id]) {
+    sy.local = true;
+    void readChat(id).then((rec) => {
+      if (rec && !getState().chats[id]) {
+        markKept(id, rec.items);
+        setState((s) => ({ chats: { ...s.chats, [id]: rec.items }, chatSeq: { ...s.chatSeq, [id]: { epoch: rec.epoch, seq: rec.seq } }, chatMore: { ...s.chatMore, [id]: rec.more } }));
+      }
+      sy.pending = false;
+      syncChat(id, http);
+    });
+    return;
+  }
+  sy.local = true;
   const at = getState().chatSeq[id];
   const seq = at && getState().chats[id] ? at.seq : 0, epoch = at && getState().chats[id] ? at.epoch : null;
-  if (chatCh.open) { chatCh.send({ type: 'chat.since', id, seq, epoch }); return; }
-  // No chat socket (yet): the same catch-up over HTTP. Deltas that land meanwhile wait in the buffer.
-  realCall<any>('GET', `/api/agents/${enc(id)}/chat?since=${seq}${epoch ? `&epoch=${enc(epoch)}` : ''}`)
-    .then((r) => applySync(id, r))
-    .catch(() => { sy.pending = false; setState((s) => ({ chats: { ...s.chats, [id]: s.chats[id] ?? [] } })); });
+  // A chat we already hold catches up on the chat socket when it is open; opening a chat we don't hold yet goes
+  // over HTTP straight away (never waits on a socket that may still be connecting on a slow link).
+  const ticket = ++sy.ticket;
+  if (sy.timer) { clearTimeout(sy.timer); sy.timer = null; }
+  if (chatCh.open && seq > 0 && !http) {
+    sy.viaWs = true;
+    chatCh.send({ type: 'chat.since', id, seq, epoch, limit: PAGE });
+    sy.timer = setTimeout(() => { sy.timer = null; if (sy.pending && sy.ticket === ticket) { sy.pending = false; syncChat(id, true); } }, Math.max(SYNC_WS_MS, 4 * rtt));
+    return;
+  }
+  sy.viaWs = false;
+  // The same catch-up over HTTP. Deltas that land meanwhile wait in the buffer.
+  realCall<any>('GET', `/api/agents/${enc(id)}/chat?since=${seq}${epoch ? `&epoch=${enc(epoch)}` : ''}&limit=${PAGE}`)
+    .then((r) => { if (sy.ticket === ticket) applySync(id, r); })
+    .catch((e) => {
+      if (sy.ticket !== ticket) return;
+      sy.pending = false;
+      // The network let us down (a slow or dropped link): try again shortly. A real refusal (404…) shows an empty chat.
+      if (!e?.status) { setTimeout(() => syncChat(id, true), 3000); return; }
+      setState((s) => ({ chats: { ...s.chats, [id]: s.chats[id] ?? [] } }));
+      if (sy.again) syncChat(id);
+    });
 }
 
 function applySync(id: string, r: any) {
   const sy = syncOf(id);
-  sy.pending = false;
+  if (sy.timer) { clearTimeout(sy.timer); sy.timer = null; }
+  sy.pending = false; sy.viaWs = false;
   if (!r || typeof r.epoch !== 'string' || typeof r.seq !== 'number') { setState((s) => ({ chats: { ...s.chats, [id]: s.chats[id] ?? [] } })); return; }
-  if (r.reset) setState((s) => ({ chats: { ...s.chats, [id]: Array.isArray(r.items) ? r.items : s.chats[id] ?? [] }, chatSeq: { ...s.chatSeq, [id]: { epoch: r.epoch, seq: r.seq } } }));
+  // A reset (the server re-read the chat, e.g. it restarted, or this page held none) is the latest page: what this
+  // device holds of the same items before it is kept (#27).
+  if (r.reset) setState((s) => {
+    if (!Array.isArray(r.items)) return { chats: { ...s.chats, [id]: s.chats[id] ?? [] } };
+    const m = reconcile(s.chats[id], !!s.chatMore[id], r.items, !!r.more);
+    return { chats: { ...s.chats, [id]: m.items }, chatSeq: { ...s.chatSeq, [id]: { epoch: r.epoch, seq: r.seq } }, chatMore: { ...s.chatMore, [id]: m.more } };
+  });
   else mergeChat(id, r.added ?? [], r.updated ?? [], { epoch: r.epoch, seq: r.seq });
   const buf = sy.buf; sy.buf = [];
   for (const d of buf) onChatDelta(d);
   if (sy.again) syncChat(id);
   releaseAgent(id);
+}
+
+/** Older items of a chat, before the first one held (#27: the owner scrolled up). Resolves when they are in. */
+const olderInFlight = new Set<string>();
+export async function loadOlder(id: string): Promise<void> {
+  const held = getState().chats[id];
+  if (!held?.length || !getState().chatMore[id] || olderInFlight.has(id) || getState().demo) return;
+  olderInFlight.add(id);
+  try {
+    const r = await realCall<{ items: ChatItem[]; more: boolean }>('GET', `/api/agents/${enc(id)}/chat?before=${enc(held[0].id)}&limit=${PAGE}`);
+    if (!Array.isArray(r?.items)) return;
+    setState((s) => {
+      const cur = s.chats[id];
+      if (!cur?.length || cur[0].id !== held[0].id) return {}; // replaced meanwhile (a reset): ask again on the next scroll
+      return { chats: { ...s.chats, [id]: prepend(cur, r.items) }, chatMore: { ...s.chatMore, [id]: !!r.more && r.items.length > 0 } };
+    });
+  } catch { /* offline: the next scroll asks again */ } finally { olderInFlight.delete(id); }
 }
 
 function onChatDelta(m: any) {
@@ -375,8 +453,8 @@ function onChatDelta(m: any) {
 
 function onChat(m: any) {
   if (m.type === 'chat') onChatDelta(m);
-  else if (m.type === 'chat.sync') applySync(String(m.id), m);
-  else if (m.type === 'chat.sync.error') { const sy = syncOf(String(m.id)); sy.pending = false; sy.buf = []; }
+  else if (m.type === 'chat.sync') { const sy = syncOf(String(m.id)); if (sy.pending && sy.viaWs) applySync(String(m.id), m); } // else: answered over HTTP already
+  else if (m.type === 'chat.sync.error') { const sy = syncOf(String(m.id)); if (sy.viaWs) { if (sy.timer) clearTimeout(sy.timer); sy.timer = null; sy.pending = false; sy.buf = []; } }
 }
 
 // ---------- status after chat ----------

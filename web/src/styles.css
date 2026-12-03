@@ -1094,3 +1094,6 @@ button.peer-name:hover { text-decoration: underline; }
 .voicebar .meter-wave { gap: 2px; justify-content: flex-end; }
 .voicebar .meter-wave span { flex: 1 0 2px; }
 .vb-stop svg path { fill: currentColor; }
+/* #27: above the latest turns; scrolling near it (or a tap, for a chat too short to scroll) shows earlier ones. */
+.chat-older { align-self: center; background: none; border: 0; color: inherit; padding: 6px 12px; cursor: pointer; font: inherit; }
+.chat-older:disabled { cursor: default; }

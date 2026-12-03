@@ -51,7 +51,8 @@ export async function signInWithCode(code: string): Promise<void> {
 }
 
 export async function signOut(): Promise<void> {
-  clearCache();
+  // The chats kept on this device go first (#27), before the page reloads.
+  await Promise.race([clearCache(), new Promise((r) => setTimeout(r, 1500))]);
   await post('/api/logout');
 }
 
