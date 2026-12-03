@@ -25,7 +25,19 @@ export const certPaths = (home: string): CertPaths => {
   return { dir, account: path.join(dir, 'account.key'), key: path.join(dir, 'data.key'), cert: path.join(dir, 'data.crt'), state: path.join(dir, 'state.json') };
 };
 
-const writePrivate = (f: string, data: string) => { fs.mkdirSync(path.dirname(f), { recursive: true, mode: 0o700 }); fs.writeFileSync(`${f}.tmp`, data, { mode: 0o600 }); fs.renameSync(`${f}.tmp`, f); };
+/**
+ * Write a private file (a key, the account, the state) atomically, 0600 in a 0700 folder. A mode given to
+ * writeFileSync only applies when it creates the file, so a .tmp left by a crash (perhaps 0644) is removed first and
+ * the new one created exclusively (never through a link someone put there); the folder is tightened if it exists.
+ */
+export const writePrivate = (f: string, data: string) => {
+  const dir = path.dirname(f), tmp = `${f}.tmp`;
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  fs.chmodSync(dir, 0o700);
+  fs.rmSync(tmp, { force: true });
+  fs.writeFileSync(tmp, data, { mode: 0o600, flag: 'wx' });
+  fs.renameSync(tmp, f);
+};
 
 export function readState(p: CertPaths): CertState {
   try { return { ...EMPTY, ...JSON.parse(fs.readFileSync(p.state, 'utf8')) }; } catch { return { ...EMPTY }; }

@@ -1,7 +1,7 @@
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import type { AgentView, ApprovalView, ChatItem } from './types.ts';
 import { getState as getStateForLabels, useStore as useStoreForSync } from './store.ts';
-import { DEFAULT_SILENCE_S, SILENCE_CHOICES } from './silence.ts';
+import { CAP_CHOICES, DEFAULT_CAP_MIN, DEFAULT_SILENCE_S, SILENCE_CHOICES } from './silence.ts';
 
 // ---------- routing (hash, so the phone's back button and push links just work) ----------
 export type Route = { tab: 'inbox' | 'agents' | 'monitor' | 'files' | 'settings'; agent: string | null; pane: 'chat' | 'changes' | 'files' | 'artifacts' | 'terminal' };
@@ -195,6 +195,20 @@ export function setVoiceSilence(s: number) {
 }
 export function useVoiceSilence(): number {
   return useSyncExternalStore((f) => { silSubs.add(f); return () => { silSubs.delete(f); }; }, getVoiceSilence);
+}
+// ---------- the longest voice note (per device), in minutes ----------
+export function getVoiceCap(): number {
+  try {
+    const n = Number(localStorage.getItem('ccc.voiceCap'));
+    return (CAP_CHOICES as readonly number[]).includes(n) ? n : DEFAULT_CAP_MIN;
+  } catch { return DEFAULT_CAP_MIN; }
+}
+export function setVoiceCap(m: number) {
+  try { localStorage.setItem('ccc.voiceCap', String(m)); } catch { /* private mode */ }
+  for (const f of silSubs) f();
+}
+export function useVoiceCap(): number {
+  return useSyncExternalStore((f) => { silSubs.add(f); return () => { silSubs.delete(f); }; }, getVoiceCap);
 }
 /** "2 permissions", "1 question": the bare count of what an agent waits on. */
 export function pendingLabel(approvals: number, question: boolean) {

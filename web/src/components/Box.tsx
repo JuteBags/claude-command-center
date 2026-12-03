@@ -4,8 +4,8 @@ import { api, linkInfo } from '../api.ts';
 import { disablePush, enablePush, pushStatus, type PushStatus } from '../push.ts';
 import { toast, useStore } from '../store.ts';
 import type { AuditRow } from '../types.ts';
-import { ago, bytes, setVerbosity, setVoiceSilence, shortPath, useVerbosity, useVoiceSilence } from '../util.ts';
-import { SILENCE_CHOICES } from '../silence.ts';
+import { ago, bytes, setVerbosity, setVoiceCap, setVoiceSilence, shortPath, useVerbosity, useVoiceCap, useVoiceSilence } from '../util.ts';
+import { CAP_CHOICES, SILENCE_CHOICES } from '../silence.ts';
 import { Icon } from './Icon.tsx';
 import { SecuritySection } from './Security.tsx';
 import { LimitsBar } from './Usage.tsx';
@@ -174,6 +174,7 @@ export function Box() {
   const [ruleTab, setRuleTab] = useState<'deny' | 'ask' | 'allow'>('deny');
   const verbosity = useVerbosity();
   const silence = useVoiceSilence();
+  const cap = useVoiceCap();
 
   useEffect(() => {
     void pushStatus().then(setPush).catch(() => setPush('unsupported'));
@@ -214,8 +215,16 @@ export function Box() {
             ))}
           </div>
           <p className="faint small">
-            {silence ? `Once you've spoken, ${silence} s of quiet sends the note as if you'd tapped send.` : 'Notes run until you tap send (3 min at most).'}
-            {' '}This device only.
+            {silence ? `Once you've spoken, ${silence} s of quiet stops the note. Its words wait in the box, unsent.` : 'Notes run until you tap Stop or Send.'}
+          </p>
+          <p>Longest note</p>
+          <div className="seg fit" role="radiogroup" aria-label="Longest voice note">
+            {CAP_CHOICES.map((x) => (
+              <button key={x} role="radio" aria-checked={cap === x} onClick={() => setVoiceCap(x)}>{x} min</button>
+            ))}
+          </div>
+          <p className="faint small">
+            The bar counts down for the last 15 s, then stops and keeps the words in the box, unsent. This device only.
           </p>
         </div>
       </section> : null}

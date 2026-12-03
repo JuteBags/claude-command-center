@@ -52,6 +52,17 @@ export function leadIn(seconds = 1.2, amp = 0.2): Buffer {
 
 export const silence = (seconds: number) => Buffer.alloc(Math.round(seconds * RATE) * 2);
 
+/** ms of a 16 kHz s16le chunk that are louder than silence (its 10 ms blocks over a low RMS floor). */
+export function voiced(pcm: Buffer): number {
+  let ms = 0;
+  for (let o = 0; o + 320 <= pcm.length; o += 320) {
+    let sq = 0;
+    for (let i = o; i < o + 320; i += 2) { const v = pcm.readInt16LE(i); sq += v * v; }
+    if (Math.sqrt(sq / 160) > 300) ms += 10;
+  }
+  return ms;
+}
+
 function has(bin: string): boolean {
   try { execFileSync('sh', ['-c', `command -v ${bin}`], { stdio: 'ignore' }); return true; } catch { return false; }
 }
@@ -138,6 +149,19 @@ export class VoiceRig {
     await this.ensureDaemon();
     if (this.pactl(['list', 'short', 'sinks']).split('\n').some((l) => l.split('\t')[1] === sinkName(id))) return;
     this.pactl(['load-module', 'module-null-sink', `sink_name=${sinkName(id)}`, `rate=${RATE}`, 'channels=1']);
+  }
+
+  /**
+   * Is something recording from the agent's mic right now? Claude shows "listening…" before its recorder has started
+   * (it sets the state first, then starts the capture), and audio played into the sink before that is lost: the
+   * first words of a note. Its recorder is a source-output on the sink's monitor.
+   */
+  capturing(id: string): boolean {
+    try {
+      const src = this.pactl(['list', 'short', 'sources']).split('\n').find((l) => l.split('\t')[1] === `${sinkName(id)}.monitor`)?.split('\t')[0];
+      if (src === undefined) return false;
+      return this.pactl(['list', 'short', 'source-outputs']).split('\n').some((l) => l.split('\t')[1] === src);
+    } catch { return false; }
   }
 
   /** An open line into the agent's mic: write PCM as it arrives (live voice), then end() and wait for it to play out. */

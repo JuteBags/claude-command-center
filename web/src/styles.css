@@ -29,6 +29,12 @@
   --bad: #f78a8a;        /* danger, deletions, failures */
   --bad-soft: rgba(242, 115, 115, .13);
   --teal: #4fc4b8;
+  /* Theme tokens for agents' MDX replies (#18): use var(--ok) etc., never hard-coded colours. */
+  --ok: var(--done);       --ok-soft: var(--done-soft);
+  --warn: var(--need);     --warn-soft: var(--need-soft);
+  --asleep: #9aa7b8;       --asleep-soft: rgba(154, 167, 184, .12);
+  --live: var(--work);     --live-soft: var(--work-soft);
+  --decide: #f0965f;       --decide-soft: rgba(240, 150, 95, .12);
   --violet-free: #e08bd0; /* reserved */
 
   --r-card: 16px; --r-ctl: 999px; --r-in: 12px; --r-sm: 8px;
@@ -680,6 +686,24 @@ textarea:focus, input:not([type="checkbox"]):focus { border-color: var(--border-
 .composer textarea:focus-visible { outline: none; }
 
 .topbar .conn { margin-left: 6px; }
+/* The status word never draws over the title: the title keeps its size, the word is clipped, and on a phone (no room
+   for title, word, both limit bars and New at 390 px) "updating…" is its pulsing dot alone; "offline" keeps its word
+   and the limit bars give way while it shows. */
+.topbar .brand { flex: none; }
+/* When the bar is short of room (a 390 px phone is, even with no status), the status gives way first, but never below
+   its dot (overflow: hidden alone would let it shrink to nothing); then the limit bars narrow (34 px down to 10). */
+.topbar .conn { flex: 0 4 auto; min-width: 0; overflow: hidden; white-space: nowrap; }
+.topbar .conn:has(.st-dot) { min-width: 8px; }
+.topbar .conn:empty { display: none; }
+.topbar .limits.compact, .topbar .limits.compact .limit { min-width: 0; }
+.topbar .limits.compact .lim-bar { width: 34px; flex: 0 1 auto; min-width: 10px; }
+.topbar .conn.c-offline { flex-shrink: 0; }
+.app.phone .topbar .limits.compact { gap: 6px; margin-left: 0; }
+.app.phone .topbar .limits.compact .limit { gap: 4px; }
+.conn-word { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.topbar .conn { display: flex; }
+.app.phone .conn.syncing .conn-word { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.app.phone .topbar.is-offline .limits.compact .lim-bar { display: none; }
 .fx-crumbs { padding-left: 12px; padding-right: 10px; }
 
 /* voice note */
@@ -886,7 +910,7 @@ textarea:focus, input:not([type="checkbox"]):focus { border-color: var(--border-
 
 .voicebar.heard { padding: 10px 10px 10px 16px; gap: 12px; }
 .vb-text { flex: 1; min-width: 0; font-size: 15px; line-height: 1.4; color: var(--text); overflow: hidden; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; }
-.rec-note.show { display: inline; color: var(--need); }
+.rec-note.show { display: inline; color: var(--need); flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 
 .muted-glyph { display: inline-flex; color: var(--faint); margin-left: 6px; vertical-align: -1px; }
 /* settings: switches and updates */
@@ -1059,11 +1083,35 @@ button.peer-name:hover { text-decoration: underline; }
 .peer-msg.open .peer-body { color: var(--text); }
 .peer-preview { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* Live caption while you talk: the newest words stay in view, the meter shrinks to make room. */
-.vb-live { flex: 3; min-width: 0; overflow: hidden; display: flex; justify-content: flex-end; white-space: nowrap; font-size: 14px; color: var(--text); -webkit-mask-image: linear-gradient(to right, transparent, #000 24px); mask-image: linear-gradient(to right, transparent, #000 24px); }
-.voicebar:has(.vb-live) .meter-wave { flex: 0 0 44px; }
 /* Every choice visible on a narrow phone, no hidden sideways scroll. */
 .seg.fit { overflow: visible; }
 .seg.fit button { flex: 1 1 0; min-width: 0; padding: 0 4px; }
+
+/* Voice: Stop (keep the words to review) beside Send; the cap countdown; why a note stopped by itself. */
+.vb-stop { flex: 0 0 auto; width: 40px; height: 40px; border-radius: 50%; display: grid; place-items: center; background: var(--hover); border: 1px solid var(--border-strong); color: var(--text); }
+.vb-stop:active { transform: scale(0.94); }
+.rec-time.warn, .cap-warn { color: var(--need); font-weight: 600; }
+.voice-stopped { display: flex; align-items: center; gap: 8px; margin: 0 4px 6px; padding: 6px 6px 6px 12px; border-radius: 14px; background: var(--surface); border: 1px solid var(--border); font-size: 13px; color: var(--muted); }
+.voice-stopped .vs-why { flex: 1; min-width: 0; }
+.voice-stopped .vs-resume { flex: 0 0 auto; padding: 6px 12px; border-radius: 12px; border: 1px solid var(--border-strong); background: transparent; color: var(--accent); font-weight: 600; }
+
+/* MDX replies: the theme tokens as small tinted labels. Colour plus a soft tint, readable at 390 px. */
+.mdx-tag { display: inline-block; padding: 0 .45em; border-radius: 6px; font-weight: 600; line-height: 1.45; white-space: nowrap; max-width: 100%; overflow: hidden; text-overflow: ellipsis; vertical-align: baseline; }
+.mdx-ok { color: var(--ok); background: var(--ok-soft); }
+.mdx-warn { color: var(--warn); background: var(--warn-soft); }
+.mdx-bad { color: var(--bad); background: var(--bad-soft); }
+.mdx-asleep { color: var(--asleep); background: var(--asleep-soft); opacity: .85; font-weight: 500; }
+.mdx-live { color: var(--live); background: var(--live-soft); animation: mdx-pulse 2.4s var(--ease) infinite; }
+.mdx-decide { color: var(--decide); background: var(--decide-soft); box-shadow: inset 0 0 0 1px var(--decide); border-radius: 999px; padding: 0 .6em; }
+@keyframes mdx-pulse { 0%, 100% { opacity: 1; } 50% { opacity: .62; } }
+@media (prefers-reduced-motion: reduce) { .mdx-live { animation: none; } .md.mdx * { animation: none !important; transition: none !important; } }
+.md.mdx > *:first-child { margin-top: 0; }
+/* The level meter always keeps some room: a countdown beside it must not squeeze it away (#19). */
+.voicebar .meter-wave { flex: 1 1 64px; min-width: 64px; }
+.voicebar .rec-note.show { flex: 0 0 auto; }
+.voicebar .meter-wave { gap: 2px; justify-content: flex-end; }
+.voicebar .meter-wave span { flex: 1 0 2px; }
+.vb-stop svg path { fill: currentColor; }
 /* #27: above the latest turns; scrolling near it (or a tap, for a chat too short to scroll) shows earlier ones. */
 .chat-older { align-self: center; background: none; border: 0; color: inherit; padding: 6px 12px; cursor: pointer; font: inherit; }
 .chat-older:disabled { cursor: default; }
