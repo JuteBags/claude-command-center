@@ -1,0 +1,69 @@
+# CCC visual and interaction spec: Vanta Pearl
+
+The owner picked this on 3 Dec 2026, after two mockup rounds. It is dark only. It is not a Claude/Anthropic clone: there is no coral and no warm brown.
+(This file is the visual spec. `docs/DESIGN.md` is the system-design doc.)
+
+## Idea
+A matte black instrument with one pearl control. The field is Vanta black with fine grain and a soft light from the top. Panels are matte graphite. Real frosted glass sits only where content slides underneath it. Colour is spent on agent state; the one primary action is pearl white.
+
+## Colour tokens
+| Token | Value | Use |
+|---|---|---|
+| field | #050506 | page background (under the backdrop) |
+| backdrop | top light `radial(85% 38% at 50% -4%, #fff 13%)`, side light `radial(60% 40% at 105% 55%, #fff 5%)`, brushed lines `repeating-linear 90deg #fff 1.6% 1px / 3px`, base `#0C0C0E → #050506` | fixed layer behind everything |
+| grain | fractal noise, 7% on the field, 22% (baked) on the glass bars, 6% on panels | the matte, textured finish |
+| panel | rgba(30,32,36,.56) + 1px top highlight rgba(255,255,255,.11) + hairline rgba(255,255,255,.06) | cards, row groups, tool cards |
+| panel-2 / panel-3 | rgba(52,55,60,.62) / rgba(72,75,82,.66) | inputs, chips, nested |
+| solid | #18191C | every panel and bar when glass is off |
+| ink / ink-2 / ink-3 | #F3F2EE / #B4B5B9 / #96979C | text; ink-3 is never used on panels |
+| pearl (primary) | #EEEAE2 on #0A0A0B | one primary action per view |
+| needs | #F5BE4F | waiting on you (only) |
+| working | #8CB8FF | working |
+| done | #62D6A0 | new result, additions |
+| failed | #FF7A70 | errors, deletions, risk tags (mixed 55% with white for text) |
+
+## Materials
+- **Matte:** the field and all panels. Panels have no blur; a test showed blur adds nothing on near-black.
+- **Frosted glass:** only the top bar, tab bar, composer and sheets.
+  - Spec: tint rgba(12,12,14,.44), `blur(30px) saturate(140%)`, grain, a top highlight and a hairline.
+  - Content must visibly blur as it scrolls under the glass.
+- **Fallback:** under `prefers-reduced-transparency`, without `backdrop-filter`, or with the Settings switch "Solid chrome", every glass and panel surface becomes `solid` with no blur.
+
+## Type
+- **Family:** Hanken Grotesk, self-hosted, Latin subset. Plex Mono for code and the terminal only.
+- **Scale:** 12 caption · 13 meta · 15 body · 17 title · 20 section · 30 page.
+- **Weights:** 400, 560 and 680. Titles carry weight; labels don't.
+- **Root size:** stays 16px; body text is 15px.
+
+## Shape and motion
+- **Radii:** 26 composer · 24 sheets · 18 cards · 14 rows and buttons · full chips.
+- **Motion:** tap 140ms `cubic-bezier(.2,.8,.2,1)` · sheet 360ms `cubic-bezier(.32,.72,0,1)` · state light 600ms fade. Reduced motion means fades only.
+
+## State light
+A soft amber pool sits behind the Needs-you group and behind a waiting agent's header. It goes dark when nothing waits.
+
+## Interaction rules
+1. **Thumb zones.**
+   - The top 27% of the screen shows status only.
+   - Every decision, and "New agent", sits in the bottom 40%.
+   - "New agent" is a pearl pill at the bottom right, above the tab bar. It is no longer in the top bar.
+2. **Decide from the Inbox.**
+   - A waiting row opens in place to show the full command, the reason, the risk tag, and Deny / Allow / ⋯ (Always allow when offered, Deny with a reason).
+   - After a decision the row shows Sending, then Done, and the next waiting agent sits directly below.
+3. **Risky commands** (any risk tag):
+   - Deny is the primary button.
+   - Allow is press-and-hold for 600ms, with a fill. It also works with a long keyboard press, and there is an accessible "Allow" action for screen readers.
+   - "Always allow" is never offered for these.
+4. **Questions.** Single choice uses numbered buttons. Multi choice uses checkboxes, a "Send N" button and "Or write your own answer". Several questions show one at a time, with "1 of N".
+5. **Honest state.**
+   - Nothing says allowed, sent or done until the box confirms it.
+   - Pending is a readable status ("Allowing", with a spinner), never a faded button.
+   - Failure says "Allow didn't reach the box. Nothing ran." with "Try again", and the decision stays open.
+   - While reconnecting, a banner says answers unlock when the box is back.
+   - There is no undo after Allow.
+6. **Keyboard open.** The header shrinks to one line, the tabs hide, and the decision folds into a one-line strip ("Allow a push? 1 of 2 · Review"). The composer stays above the keyboard.
+7. **Gestures.** Every gesture has a visible tap equivalent. In the terminal, a tap is a click and a long-press is a right click (unchanged).
+8. **Floors.**
+   - Touch targets are 44px or more.
+   - Inputs are 16px, so iOS doesn't zoom on focus.
+   - WCAG AA on every text, including over glass and in the solid fallback.
