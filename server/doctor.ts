@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { CCC_HOME, loadConfig, resolveClaude, claudeConfigDir } from './config.ts';
-import { currentCert } from './certs.ts';
+import { currentCert, dueForRenewal } from './certs.ts';
 import { DataChannel, checkServed, directoryUrl, hookFailed } from './datachannel.ts';
 
 export interface Check { name: string; ok: boolean | null; info: string; fix?: string }
@@ -89,7 +89,10 @@ export async function doctor(opts: { ci?: boolean } = {}): Promise<Check[]> {
       'the box needs a public IPv4 address; or set "dataHost" in config.json');
     const st = disk.state;
     const cert = host ? currentCert(disk.paths, host) : null;
-    const retry = st.lastError ? `${st.lastError}${st.nextTry ? ` (next try ${new Date(st.nextTry).toISOString()})` : ''}` : '';
+    // An error from before the certificate on disk, with no renewal due yet, is history, not a problem.
+    // (Renewal is only tried once due; a different name or CA does need a new certificate, so its error counts.)
+    const stale = !!cert && st.host === host && st.directoryUrl === directoryUrl(cfg.acmeDirectory) && !dueForRenewal(cert, Date.now());
+    const retry = st.lastError && !stale ? `${st.lastError}${st.nextTry ? ` (next try ${new Date(st.nextTry).toISOString()})` : ''}` : '';
     const certInfo = cert ? `valid until ${new Date(cert.notAfter).toISOString().slice(0, 10)}${retry ? `; renewing failed: ${retry}` : ''}`
       : retry ? `none: ${retry}` : 'none yet';
     add('direct channel: certificate', host ? !!cert && cert.notAfter > Date.now() && !retry : null, certInfo, 'the daemon gets it by itself; the error above is the CA\'s own words');

@@ -30,14 +30,26 @@ export const certPaths = (home: string): CertPaths => {
  * writeFileSync only applies when it creates the file, so a .tmp left by a crash (perhaps 0644) is removed first and
  * the new one created exclusively (never through a link someone put there); the folder is tightened if it exists.
  */
-export const writePrivate = (f: string, data: string) => {
+export const writePrivate = (f: string, data: string) => { stagePrivate(f, data); fs.renameSync(`${f}.tmp`, f); };
+function stagePrivate(f: string, data: string) {
   const dir = path.dirname(f), tmp = `${f}.tmp`;
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   fs.chmodSync(dir, 0o700);
   fs.rmSync(tmp, { force: true });
   fs.writeFileSync(tmp, data, { mode: 0o600, flag: 'wx' });
-  fs.renameSync(tmp, f);
-};
+}
+/**
+ * A new key and certificate: both written out in full first, then renamed in place back to back, the certificate
+ * last. Two renames can't be one atomic step, so every reader checks the pair (currentCert here; the root hook
+ * compares public keys and is started by the certificate's change, so it runs once both are in; nginx refuses a
+ * mismatched pair on reload and keeps the one it has).
+ */
+export function writePair(p: CertPaths, keyPem: string, certPem: string) {
+  stagePrivate(p.key, keyPem);
+  stagePrivate(p.cert, certPem);
+  fs.renameSync(`${p.key}.tmp`, p.key);
+  fs.renameSync(`${p.cert}.tmp`, p.cert);
+}
 
 export function readState(p: CertPaths): CertState {
   try { return { ...EMPTY, ...JSON.parse(fs.readFileSync(p.state, 'utf8')) }; } catch { return { ...EMPTY }; }
@@ -78,13 +90,17 @@ export async function ensureCert(p: CertPaths, host: string, directoryUrl: strin
   const cur = currentCert(p, host);
   // A change of name or of CA (staging → production) needs a new certificate, and starts the backoff afresh.
   const same = st.host === host && st.directoryUrl === directoryUrl;
-  if (cur && same && !dueForRenewal(cur, now)) return { status: 'valid', notAfter: cur.notAfter };
+  if (cur && same && !dueForRenewal(cur, now)) {
+    // A valid certificate that isn't due: an error kept from an earlier try (a renewal that failed before this one
+    // was issued, or one put on disk some other way) is history. Clear it, so nothing shows a failure beside it.
+    if (st.lastError || st.failures || st.nextTry) writePrivate(p.state, JSON.stringify({ ...st, lastError: null, failures: 0, nextTry: null, host, directoryUrl }, null, 2) + '\n');
+    return { status: 'valid', notAfter: cur.notAfter };
+  }
   if (same && st.nextTry && now < st.nextTry) return { status: 'waiting', error: st.lastError ?? undefined, nextTry: st.nextTry, notAfter: cur?.notAfter };
   const save = (s: Partial<CertState>) => writePrivate(p.state, JSON.stringify({ ...st, ...s, host, directoryUrl }, null, 2) + '\n');
   try {
     const { certPem, keyPem } = await issue(host);
-    writePrivate(p.key, keyPem);
-    writePrivate(p.cert, certPem);
+    writePair(p, keyPem, certPem);
     const c = currentCert(p, host)!;
     save({ notBefore: c.notBefore, notAfter: c.notAfter, lastTry: now, lastError: null, failures: 0, nextTry: null });
     return { status: 'issued', notAfter: c.notAfter };
