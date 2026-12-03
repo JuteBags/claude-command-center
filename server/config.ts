@@ -91,6 +91,14 @@ function hasTmux(): boolean {
   try { execFileSync('tmux', ['-V'], { stdio: 'ignore' }); return true; } catch { return false; }
 }
 
+/** What every agent is told about CCC (appended to Claude's system prompt). */
+export const DEFAULT_PROMPT = 'You are being supervised from a phone through Claude Command Center. Write your final answer to the user in Markdown: short headings, lists and tables where they help. To show an image (a chart, screenshot or plot you made or found), embed it with its absolute path, like ![caption](/absolute/path/to/image.png), so it shows inline without the user opening files. To highlight a key state, verdict or decision, wrap a short phrase in <Ok>, <Warn>, <Bad>, <Asleep>, <Live> or <Decide> (raw tags, not in code); CCC shows them in colour. Use them sparingly.';
+/**
+ * Earlier defaults. A config.json written on first run holds the default of that day word for word: that is no
+ * choice of the owner's, so it gets today's default. A prompt the owner changed is kept as it is.
+ */
+const OLD_DEFAULT_PROMPTS = ['You are being supervised from a phone through Claude Command Center. Write your final answer to the user in Markdown: short headings, lists and tables where they help. To show an image (a chart, screenshot or plot you made or found), embed it with its absolute path, like ![caption](/absolute/path/to/image.png), so it shows inline without the user opening files.'];
+
 export function defaultConfig(): Config {
   return {
     hostLabel: os.hostname(),
@@ -121,7 +129,7 @@ export function defaultConfig(): Config {
     passkeySessionHours: 24 * 7,
     sessionIdleHours: 24,
     ipBlockMinutes: 60,
-    appendSystemPrompt: 'You are being supervised from a phone through Claude Command Center. Write your final answer to the user in Markdown: short headings, lists and tables where they help. To show an image (a chart, screenshot or plot you made or found), embed it with its absolute path, like ![caption](/absolute/path/to/image.png), so it shows inline without the user opening files.',
+    appendSystemPrompt: DEFAULT_PROMPT,
   };
 }
 
@@ -155,6 +163,7 @@ export function loadConfig(): Config {
     writePrivate(file, JSON.stringify(base, null, 2) + '\n');
   }
   const cfg: Config = { ...base, ...user, terminal: { ...base.terminal, ...(user.terminal ?? {}) } };
+  if (typeof user.appendSystemPrompt === 'string' && OLD_DEFAULT_PROMPTS.includes(user.appendSystemPrompt)) cfg.appendSystemPrompt = DEFAULT_PROMPT;
   if (process.env.CCC_BIND) cfg.bind = process.env.CCC_BIND;
   if (process.env.CCC_PORT) cfg.port = Number(process.env.CCC_PORT);
   if (process.env.CCC_BACKEND === 'pty' || process.env.CCC_BACKEND === 'tmux') cfg.backend = process.env.CCC_BACKEND;
