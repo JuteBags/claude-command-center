@@ -590,6 +590,8 @@ function Composer({ agent, desktop, onQueued, dropPending }: { agent: A; desktop
   // The box text last mirrored is kept with the draft, so a reload knows what it already has.
   const boxKey = `${key}.box`;
   const boxSeen = useRef<string | null>(null);
+  const mirrorAt = useRef<number | null>(null); // where mirrored keys go next, until the owner moves the caret
+  const restoreCaret = useRef<number | null>(null);
   const box = agent.input ?? '';
   const voiceActive = useRef(false);
   useEffect(() => { try { boxSeen.current = sessionStorage.getItem(boxKey); } catch { boxSeen.current = null; } }, [boxKey]);
@@ -599,15 +601,19 @@ function Composer({ agent, desktop, onQueued, dropPending }: { agent: A; desktop
     boxSeen.current = box;
     try { sessionStorage.setItem(boxKey, box); } catch { /* full */ }
     const el = ta.current;
-    const cursor = el && document.activeElement === el ? el.selectionStart : undefined;
+    const focused = !!el && document.activeElement === el;
+    // Keys typed in the Terminal one by one keep going in at the same place: continue from where the last one
+    // went (React has already moved the DOM caret to the end by the time the next update comes).
+    const cursor = focused ? (mirrorAt.current ?? el!.selectionStart) : undefined;
     setText((t) => {
       const r = mirrorBox(t, last, box, cursor ?? t.length);
-      if (r.text !== t && el && cursor !== undefined) requestAnimationFrame(() => { try { el.setSelectionRange(r.cursor, r.cursor); } catch { /* gone */ } });
+      if (r.text !== t && focused) { mirrorAt.current = r.cursor; restoreCaret.current = r.cursor; }
       return r.text;
     });
   }, [box, agent.id]);
   useLayoutEffect(() => {
     const el = ta.current; if (!el) return;
+    if (restoreCaret.current !== null) { const c = restoreCaret.current; restoreCaret.current = null; try { el.setSelectionRange(c, c); } catch { /* gone */ } }
     el.style.height = 'auto';
     el.style.height = `${Math.min(el.scrollHeight, Math.round(innerHeight * 0.4))}px`;
   }, [text]);
@@ -773,13 +779,15 @@ function Composer({ agent, desktop, onQueued, dropPending }: { agent: A; desktop
           <button role="menuitem" onClick={() => { setAttachMenu(false); anyInput.current?.click(); }}><Icon name="folder" size={18} /><span>Any file</span><span className="faint small push">video, audio, zip…</span></button>
         </div>
       ) : null}
-      <form className="composer" onSubmit={(e) => { e.preventDefault(); void send(); }}>
+      {/* Long or multi-line text (a put-back prompt) gets the full width, the buttons go below it. */}
+      <form className={`composer${text.includes('\n') || text.length > 60 ? ' tall' : ''}`} onSubmit={(e) => { e.preventDefault(); void send(); }}>
         <button type="button" className={`icon-btn attach ${attachMenu ? 'on' : ''}`} onClick={() => setAttachMenu(!attachMenu)} aria-label="Attach" aria-expanded={attachMenu} title="Attach"><Icon name="plus" size={20} /></button>
         <input ref={imageInput} type="file" accept="image/*" multiple hidden onChange={(e) => { if (e.target.files) void attach(e.target.files); e.target.value = ''; }} />
         <input ref={pdfInput} type="file" accept="application/pdf" multiple hidden onChange={(e) => { if (e.target.files) void attach(e.target.files); e.target.value = ''; }} />
         <input ref={anyInput} type="file" multiple hidden onChange={(e) => { if (e.target.files) void attach(e.target.files); e.target.value = ''; }} />
-        <textarea ref={ta} rows={1} value={text} onChange={(e) => { setText(e.target.value); caret.current = e.target.selectionStart; }}
+        <textarea ref={ta} rows={1} value={text} onChange={(e) => { setText(e.target.value); caret.current = e.target.selectionStart; mirrorAt.current = null; }}
           onSelect={(e) => { caret.current = e.currentTarget.selectionStart; }}
+          onPointerUp={() => { mirrorAt.current = null; }} onBlur={() => { mirrorAt.current = null; }} onKeyUp={(e) => { if (e.key.startsWith('Arrow') || e.key === 'Home' || e.key === 'End') mirrorAt.current = null; }}
           onPaste={(e) => { const fl = Array.from(e.clipboardData.files); if (fl.length) { e.preventDefault(); void attach(fl); } }}
           placeholder={asleep ? `Message wakes ${agent.name}` : busy ? `Queue a message for ${agent.name}` : `Message ${agent.name}`}
           aria-label={`Message ${agent.name}`} enterKeyHint={coarse ? 'enter' : 'send'}

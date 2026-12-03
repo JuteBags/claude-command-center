@@ -753,6 +753,9 @@ textarea:focus, input:not([type="checkbox"]):focus { border-color: var(--border-
   .composer-row { padding-left: 0; gap: 4px; }
   .composer-tools:empty { display: none; }
   .composer-tools .chip { height: 34px; }
+  .composer.tall { flex-wrap: wrap; }
+  .composer.tall textarea { flex: 1 0 100%; order: -1; }
+  .composer.tall .composer-row { flex: 1; justify-content: flex-end; }
   .send { width: 40px; height: 40px; }
 
   /* while typing, a docked request shrinks to its title so the conversation stays visible */
