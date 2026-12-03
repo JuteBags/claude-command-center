@@ -58,6 +58,17 @@ function rulesFrom(file: string): RuleSet | null {
 const TEST_HOOKS = process.env.CCC_TEST_HOOKS === '1';
 let clientErrs: number[] = [];
 const WEB_DIST = path.resolve(import.meta.dirname, '..', 'web', 'dist');
+/** The web build on disk (dist/build.json, written by the build): sent in every hello so an open page can tell it is
+ *  out of date after `ccc update` and offer a reload. Re-read when the file changes. */
+let buildSeen: { mtime: number; id: string | null } = { mtime: -1, id: null };
+export function webBuild(dist = WEB_DIST): string | null {
+  try {
+    const f = path.join(dist, 'build.json');
+    const m = fs.statSync(f).mtimeMs;
+    if (m !== buildSeen.mtime) buildSeen = { mtime: m, id: String(JSON.parse(fs.readFileSync(f, 'utf8')).build ?? '') || null };
+    return buildSeen.id;
+  } catch { return null; }
+}
 const MIME: Record<string, string> = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml',
   '.png': 'image/png', '.json': 'application/json', '.webmanifest': 'application/manifest+json', '.ico': 'image/x-icon', '.woff2': 'font/woff2',
@@ -546,7 +557,11 @@ export function startServer(cfg: Config, secrets: Secrets, store: Store, mgr: Ag
 
   function serveStatic(res: http.ServerResponse, pathname: string) {
     let file = path.join(WEB_DIST, path.normalize(pathname).replace(/^([/\\])+/, ''));
-    if (!file.startsWith(WEB_DIST) || !fs.existsSync(file) || fs.statSync(file).isDirectory()) file = path.join(WEB_DIST, 'index.html');
+    const missing = !file.startsWith(WEB_DIST) || !fs.existsSync(file) || fs.statSync(file).isDirectory();
+    // A missing built file is a 404, never the page: a 200 HTML answer for a lazy chunk would be cached forever by
+    // the service worker (hashed files are cache-first) and break that chunk until the cache is cleared.
+    if (missing && /^\/assets\//.test(pathname)) { res.writeHead(404, { 'content-type': 'text/plain', 'cache-control': 'no-store' }); return res.end('not found'); }
+    if (missing) file = path.join(WEB_DIST, 'index.html');
     if (!fs.existsSync(file)) {
       res.writeHead(503, { 'content-type': 'text/plain' });
       return res.end('Web UI not built. Run: npm run build');
@@ -709,7 +724,7 @@ export function startServer(cfg: Config, secrets: Secrets, store: Store, mgr: Ag
       const c: Client = { ws, id: crypto.randomBytes(6).toString('hex'), chans: new Set(chans), legacy, term: null, voice: null, alive: true };
       clients.add(c);
       ws.on('pong', () => { c.alive = true; });
-      send(c, { type: 'hello', clientId: c.id, channels: chans, ...extra.hello });
+      send(c, { type: 'hello', clientId: c.id, channels: chans, build: webBuild(), ...extra.hello });
       const has = (ch: Chan) => c.chans.has(ch);
       ws.on('message', (raw, isBinary) => {
         c.alive = true;

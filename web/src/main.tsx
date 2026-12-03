@@ -8,6 +8,7 @@ import { App } from './App.tsx';
 import { initAttachments } from './attachments.ts';
 import { pinToVisualViewport } from './viewport.ts';
 import { Component, type ReactNode } from 'react';
+import { installChunkRecovery, isChunkError, reloadOnce } from './update.ts';
 
 /**
  * If anything throws while rendering, report it to the box, then heal: load fresh state and draw again, once.
@@ -19,6 +20,8 @@ class Boundary extends Component<{ children: ReactNode }, { err: Error | null; h
   static getDerivedStateFromError(err: Error) { return { err }; }
   componentDidCatch(err: Error, info: { componentStack?: string | null }) {
     console.error('[ccc] render error', err);
+    // CCC was updated under this page: its old lazy chunk is gone. Reload once; the screen below covers a repeat.
+    if (isChunkError(err)) { reloadOnce(); return; }
     if (err.message === CRASH_MSG && crashLeft > 0) crashLeft--;
     reportError('render', err, info.componentStack ?? undefined);
     if (Date.now() - this.healedAt > 30_000) { this.healedAt = Date.now(); void this.retry(); }
@@ -31,6 +34,13 @@ class Boundary extends Component<{ children: ReactNode }, { err: Error | null; h
   render() {
     if (!this.state.err) return this.props.children;
     if (this.state.healing) return <div className="login"><p className="muted">Refreshing…</p></div>;
+    if (isChunkError(this.state.err)) return (
+      <div className="login">
+        <h1>CCC was updated</h1>
+        <p className="muted">This page is from before the update. Reload to get the new version. Your agents keep running.</p>
+        <button className="btn primary" onClick={() => location.reload()}>Reload</button>
+      </div>
+    );
     return (
       <div className="login">
         <h1>Something went wrong</h1>
@@ -42,6 +52,8 @@ class Boundary extends Component<{ children: ReactNode }, { err: Error | null; h
     );
   }
 }
+import '@fontsource-variable/hanken-grotesk';
+import '@fontsource/ibm-plex-mono/400.css';
 import './styles.css';
 
 // Test-only (server started with CCC_TEST_HOOKS=1): window.__cccCrash(n) makes rendering throw until the error
@@ -59,6 +71,7 @@ function CrashProbe() {
   crashLeft = n; setState({}); return `rendering throws until the error boundary has caught it ${n} time(s)`;
 };
 installErrorReporting();
+installChunkRecovery();
 
 connect();
 // Attachments left in a composer (a reload, the app killed mid-upload): back in their chats, uploads carrying on.

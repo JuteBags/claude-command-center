@@ -4,6 +4,7 @@ import { readChat } from './chatdb.ts';
 import { reconcile, prepend } from './sync.ts';
 import type { AgentView, AuditRow, ChatItem, PermissionMode } from './types.ts';
 import { demoApi, demoFileUrl, startDemo } from './demo.ts';
+import { isOutdated } from './update.ts';
 
 export interface FileEntry { name: string; dir: boolean; size: number; mtime: number }
 export interface FileList { root: string; path: string; parent: string | null; entries: FileEntry[] }
@@ -372,7 +373,7 @@ class Channel {
       let m: any; try { m = JSON.parse(ev.data); } catch { return; }
       // A pong that waited behind our own upload chunks says nothing about the link: not a round trip.
       if (m?.type === 'pong' && typeof m.t === 'number' && !uploads.size) { const r = Date.now() - m.t; if (r >= 0 && r < 60000) { rtt = Math.max(r, rtt * 0.8); rttShown = rttShown ? rttShown * 0.6 + r * 0.4 : r; } }
-      if (m?.type === 'hello') { this.hello = m; const w = this.helloWaiters; this.helloWaiters = []; for (const f of w) f(); }
+      if (m?.type === 'hello') { this.hello = m; if (isOutdated(m.build) && !getState().updateReady) setState({ updateReady: true }); const w = this.helloWaiters; this.helloWaiters = []; for (const f of w) f(); }
       if (!m || typeof m !== 'object' || m.type === 'pong' || m.type === 'hello') return;
       try { this.onMsg(m); } catch (e) { console.error('[ccc] bad frame', m?.type, e); }
     };

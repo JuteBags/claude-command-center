@@ -28,6 +28,7 @@ export function App() {
   const route = useRoute();
   const desktop = useMedia('(min-width: 900px)');
   const conn = useStore((s) => s.conn);
+  const updateReady = useStore((s) => s.updateReady);
   const demo = useStore((s) => s.demo);
   const host = useStore((s) => s.config?.hostLabel ?? s.host?.label ?? '');
   const approvals = useStore(pendingApprovals);
@@ -125,6 +126,7 @@ export function App() {
       <span className={`conn c-${conn}${syncing && conn !== 'offline' && !demo ? ' syncing' : ''}`} title={conn === 'live' ? (syncing ? 'Updating' : `Connected to ${host}`) : conn === 'offline' ? 'Offline: reconnecting' : 'Connecting'}>
         {conn === 'offline' ? <><span className="st-dot" /><span className="conn-word">offline</span></> : demo ? (desktop ? 'demo' : null) : syncing ? <><span className="st-dot sync" /><span className="conn-word">updating…</span></> : desktop && conn === 'live' ? <span className="conn-word">{host}</span> : null}
       </span>
+      {updateReady ? <button className="update-chip" onClick={() => location.reload()} title="A new version of CCC is on the box">Update ready</button> : null}
       <PingChip />
       <LimitsBar compact />
       <div className="topbar-actions">

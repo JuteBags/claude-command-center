@@ -5,9 +5,9 @@ export function Logo({ size = 28, working = false, waiting = false, title }: { s
   return (
     <svg className={`logo ${working ? 'is-working' : ''} ${waiting ? 'is-waiting' : ''}`} width={size} height={size} viewBox="0 0 64 64"
       fill="none" strokeLinecap="round" strokeWidth={5.5} role={title ? 'img' : undefined} aria-label={title} aria-hidden={title ? undefined : true}>
-      <path className="ring r1" d="M51.92 15.29A26 26 0 1 0 51.92 48.71" stroke="#d97757" />
-      <path className="ring r2" d="M45.79 20.43A18 18 0 1 0 45.79 43.57" stroke="#f2b445" />
-      <path className="ring r3" d="M39.66 25.57A10 10 0 1 0 39.66 38.43" stroke="#f1f1ef" />
+      <path className="ring r1" d="M51.92 15.29A26 26 0 1 0 51.92 48.71" stroke="#eeeae2" />
+      <path className="ring r2" d="M45.79 20.43A18 18 0 1 0 45.79 43.57" stroke="#8e9097" />
+      <path className="ring r3" d="M39.66 25.57A10 10 0 1 0 39.66 38.43" stroke="#f3f2ee" />
     </svg>
   );
 }
