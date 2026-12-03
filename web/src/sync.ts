@@ -53,3 +53,28 @@ export function mirrorBox(text: string, last: string | null, box: string, cursor
   const r = insertAt(text, cursor, box);
   return { ...r, span: { start: r.cursor - box.trim().length, end: r.cursor } };
 }
+
+/** Most items kept per chat on the device (#27); the server holds the same number. */
+export const CHAT_KEEP = 800;
+
+/**
+ * #27: the chat held on this device and the server's latest page after a reset (the server restarted, or this page
+ * has no seq yet). Items have stable ids (from the transcript), so the cached part older than the page is kept when
+ * the page overlaps it; with no overlap the cache is dropped rather than leaving a silent gap in the middle.
+ * `more`: older items exist that are not held here.
+ */
+export function reconcile<T extends { id: string }>(cached: T[] | undefined, cachedMore: boolean, page: T[], pageMore: boolean): { items: T[]; more: boolean } {
+  let items = page, more = pageMore;
+  if (cached?.length && page.length && pageMore) {
+    const k = cached.findIndex((c) => c.id === page[0].id);
+    if (k > 0) { items = cached.slice(0, k).concat(page); more = cachedMore; }
+  }
+  if (items.length > CHAT_KEEP) { items = items.slice(-CHAT_KEEP); more = true; }
+  return { items, more };
+}
+
+/** Older items fetched on scroll-up, put in front of what is held (an item already held is not added twice). */
+export function prepend<T extends { id: string }>(held: T[], older: T[]): T[] {
+  const have = new Set(held.map((h) => h.id));
+  return older.filter((o) => !have.has(o.id)).concat(held);
+}

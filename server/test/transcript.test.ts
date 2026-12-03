@@ -220,3 +220,27 @@ test('#24: owner text then a peer message in one user record, and a meta peer pr
   ]);
   assert.ok(items.every((i) => !JSON.stringify(i).includes('<cross-session-message')), 'no raw XML, even cut off');
 });
+
+test('#27 latest first: a reset with a limit sends the last page, cut where a turn starts; older pages by item id', () => {
+  const id = 'paging-session';
+  const lines: string[] = [];
+  for (let t = 0; t < 40; t++) { lines.push(user(`ask ${t}`)); lines.push(assistant(`answer ${t} a`)); lines.push(assistant(`answer ${t} b`)); }
+  write(id, lines);
+  const { r } = read(id);
+  assert.equal(r.items.length, 120);
+  const s = r.since(0, null, 10);
+  assert.ok(s.reset);
+  if (!s.reset) return;
+  assert.equal(s.more, true);
+  assert.equal(s.items[0].kind, 'user', 'the page starts with a turn');
+  assert.ok(s.items.length >= 10 && s.items.length <= 20, String(s.items.length));
+  assert.equal(s.items[s.items.length - 1].id, r.items[r.items.length - 1].id);
+  // Without a limit (the CLI, pages from before the update): the whole chat, as before.
+  const all = r.since(0, null);
+  assert.ok(all.reset && all.items.length === 120 && all.more === undefined);
+  // Walk back to the start: no item twice, none missing, in order.
+  let got = s.items, more: boolean = s.more;
+  while (more) { const o = r.older(got[0].id, 10); assert.equal(o.items[0].kind, 'user'); got = o.items.concat(got); more = o.more; }
+  assert.deepEqual(got.map((i) => i.id), r.items.map((i) => i.id));
+  assert.deepEqual(r.older('no-such-item', 10), { items: [], more: false });
+});

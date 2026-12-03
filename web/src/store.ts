@@ -3,6 +3,8 @@
 // simulation in demo mode (?demo).
 import { useRef, useSyncExternalStore } from 'react';
 import type { AgentView, ApprovalView, ChatItem, HostInfo, ServerConfig, Limits } from './types.ts';
+import { clearChats, writeChat } from './chatdb.ts';
+import { CHAT_KEEP } from './sync.ts';
 
 export type Conn = 'connecting' | 'live' | 'offline' | 'login';
 export interface Toast { id: number; text: string; level: 'info' | 'warn' | 'error' }
@@ -19,6 +21,8 @@ export interface State {
   chats: Record<string, ChatItem[] | undefined>;
   /** Where each held chat is in the server's stream (#23): its epoch and the last delta seq applied. */
   chatSeq: Record<string, { epoch: string; seq: number }>;
+  /** The server has older items of this chat than the page holds (#27: fetched when the owner scrolls up). */
+  chatMore: Record<string, boolean>;
   /** Approval ids answered locally, hidden until the server confirms (optimistic UI). */
   answered: Record<string, true>;
   toasts: Toast[];
@@ -30,22 +34,27 @@ export interface State {
 
 let state: State = {
   conn: 'connecting', agents: [], approvals: [], host: null, config: null, bypassSkips: [], limits: null,
-  vapidPublicKey: null, pushSubscriptions: 0, chats: {}, chatSeq: {}, answered: {}, toasts: [], demo: false, cached: false,
+  vapidPublicKey: null, pushSubscriptions: 0, chats: {}, chatSeq: {}, chatMore: {}, answered: {}, toasts: [], demo: false, cached: false,
 };
 
 // ---- the last view, kept on this device so a cold start or a resume never shows an empty screen ----
-// Agents, limits, machine info and the last few chats. Not approvals (they may be answered by now). Cleared on
+// Agents, limits and machine info, read synchronously so the first paint has them. Not approvals (they may be
+// answered by now). Chats are kept in IndexedDB instead (chatdb.ts, #27), read when one is opened. Cleared on
 // sign-out and when the server says "login required". Never written in demo mode.
 const CACHE_KEY = 'ccc.cache.v1';
-try {
-  const raw = localStorage.getItem(CACHE_KEY);
-  if (raw) {
-    const c = JSON.parse(raw);
-    if (c && Array.isArray(c.agents)) {
-      state = { ...state, ...clean({ agents: c.agents, host: c.host ?? null, config: c.config ?? null, limits: c.limits ?? null, chats: c.chats ?? {}, chatSeq: c.chatSeq ?? {} }, state), cached: true };
+/** Read the last view. Called at the end of this module: clean() needs the helpers defined below it (calling it up
+ *  here threw a TDZ ReferenceError that the catch swallowed, so the cache was never shown). */
+function hydrate() {
+  try {
+    const raw = localStorage.getItem(CACHE_KEY);
+    if (raw) {
+      const c = JSON.parse(raw);
+      if (c && Array.isArray(c.agents)) {
+        state = { ...state, ...clean({ agents: c.agents, host: c.host ?? null, config: c.config ?? null, limits: c.limits ?? null }, state), cached: true };
+      }
     }
-  }
-} catch { /* private window, quota, or bad JSON: start empty */ }
+  } catch { /* private window, quota, or bad JSON: start empty */ }
+}
 let saveTimer: ReturnType<typeof setTimeout> | null = null;
 function saveSoon() {
   if (saveTimer || state.demo) return;
@@ -53,14 +62,45 @@ function saveSoon() {
     saveTimer = null;
     if (state.demo || state.conn === 'login') return;
     try {
-      const recent = [...state.agents].sort((a, b) => b.lastActive - a.lastActive).slice(0, 6).map((a) => a.id);
-      const chats: Record<string, ChatItem[]> = {}, chatSeq: State['chatSeq'] = {};
-      for (const id of recent) { const c = state.chats[id]; if (c?.length) { chats[id] = c.slice(-60); if (state.chatSeq[id]) chatSeq[id] = state.chatSeq[id]; } }
-      localStorage.setItem(CACHE_KEY, JSON.stringify({ at: Date.now(), agents: state.agents, host: state.host, config: state.config, limits: state.limits, chats, chatSeq }));
+      localStorage.setItem(CACHE_KEY, JSON.stringify({ at: Date.now(), agents: state.agents, host: state.host, config: state.config, limits: state.limits }));
     } catch { /* full or blocked: the cache is only a nicety */ }
   }, 1000);
 }
-export function clearCache() { try { localStorage.removeItem(CACHE_KEY); } catch { /* blocked */ } }
+/** Forget everything kept on this device (sign-out, "login required"). Resolves when the chats are gone too. */
+export function clearCache(): Promise<void> {
+  try { localStorage.removeItem(CACHE_KEY); } catch { /* blocked */ }
+  dirty.clear(); kept.clear();
+  if (chatTimer) { clearTimeout(chatTimer); chatTimer = null; }
+  return clearChats();
+}
+
+// ---- chats kept on this device (#27) ----
+// A chat that changed is written two seconds later (a burst of deltas is one write), and at once when the page is hidden
+// (a phone may never come back to finish a timer). Its items and its seq are written together, so the kept seq never
+// claims items that aren't kept.
+const dirty = new Set<string>();
+/** The items array last read from or written to the device per chat: setting it again is not a change. */
+const kept = new Map<string, ChatItem[]>();
+let chatTimer: ReturnType<typeof setTimeout> | null = null;
+function flushChats() {
+  if (chatTimer) { clearTimeout(chatTimer); chatTimer = null; }
+  if (state.demo || state.conn === 'login') { dirty.clear(); return; }
+  for (const id of dirty) {
+    const items = state.chats[id], at = state.chatSeq[id];
+    if (!items || !at) continue;
+    kept.set(id, items);
+    void writeChat({ id, items: items.length > CHAT_KEEP ? items.slice(-CHAT_KEEP) : items, epoch: at.epoch, seq: at.seq, more: !!state.chatMore[id] || items.length > CHAT_KEEP, at: Date.now() });
+  }
+  dirty.clear();
+}
+function chatsChanged(prev: State) {
+  if (state.demo) return;
+  for (const [id, items] of Object.entries(state.chats)) if (items && items !== prev.chats[id] && items !== kept.get(id)) dirty.add(id);
+  if (dirty.size && !chatTimer) chatTimer = setTimeout(flushChats, 2000);
+}
+/** A chat just read from the device: shown as is, not written back. */
+export function markKept(id: string, items: ChatItem[]) { kept.set(id, items); }
+try { document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') flushChats(); }); } catch { /* not a browser (tests) */ }
 
 // ---- shape checks at the store boundary ----
 // Everything the screens iterate (agents, approvals, chats, an agent's menu) must be an array. A reply cut off on
@@ -92,6 +132,7 @@ function clean(p: Partial<State>, prev: State): Partial<State> {
   if ('bypassSkips' in p && !arr(p.bypassSkips)) out.bypassSkips = [];
   if ('answered' in p && !isObj(p.answered)) delete out.answered;
   if ('chatSeq' in p && !isObj(p.chatSeq)) delete out.chatSeq;
+  if ('chatMore' in p && !isObj(p.chatMore)) delete out.chatMore;
   if ('config' in p && p.config !== null && !isObj(p.config)) delete out.config;
   return out;
 }
@@ -100,9 +141,13 @@ const subs = new Set<() => void>();
 export const getState = () => state;
 export function setState(patch: Partial<State> | ((s: State) => Partial<State>)) {
   const p = clean(typeof patch === 'function' ? patch(state) : patch, state);
+  const prev = state;
   state = { ...state, ...p };
-  if (p.conn === 'login') clearCache();
-  else if (p.agents || p.chats || p.limits || p.host) saveSoon();
+  if (p.conn === 'login') void clearCache();
+  else {
+    if (p.agents || p.limits || p.host) saveSoon();
+    if (p.chats) chatsChanged(prev);
+  }
   for (const f of subs) f();
 }
 const subscribe = (f: () => void) => { subs.add(f); return () => { subs.delete(f); }; };
@@ -153,3 +198,5 @@ export function mergeChat(id: string, added: ChatItem[], updated: ChatItem[], at
 
 /** Approvals still waiting, minus the ones answered here a moment ago. */
 export const pendingApprovals = (s: State) => s.approvals.filter((a) => !s.answered[a.id]);
+
+hydrate();

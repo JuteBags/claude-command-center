@@ -1,5 +1,7 @@
 // Talking to the daemon: REST for actions, one WebSocket for everything live.
-import { getState, setState, toast, upsertAgent, mergeChat } from './store.ts';
+import { getState, setState, toast, upsertAgent, mergeChat, markKept } from './store.ts';
+import { readChat } from './chatdb.ts';
+import { reconcile, prepend } from './sync.ts';
 import type { AgentView, AuditRow, ChatItem, PermissionMode } from './types.ts';
 import { demoApi, demoFileUrl, startDemo } from './demo.ts';
 
@@ -341,9 +343,12 @@ export async function loadState() {
 // just the missing part. Deltas that arrive while a catch-up is in flight wait for it, so a snapshot can never wipe
 // them (the "Idle but no reply" race), and nothing is dropped for a chat that is still loading.
 /** `ticket`: the catch-up in flight; a late answer to an older one (a socket reply after the HTTP retry) is ignored. */
-interface Sync { pending: boolean; buf: any[]; again: boolean; viaWs: boolean; ticket: number; timer: ReturnType<typeof setTimeout> | null }
+/** `local`: this device's kept copy was looked for already (#27). */
+interface Sync { pending: boolean; buf: any[]; again: boolean; viaWs: boolean; ticket: number; timer: ReturnType<typeof setTimeout> | null; local: boolean }
 const syncs: Record<string, Sync> = {};
-const syncOf = (id: string) => (syncs[id] ??= { pending: false, buf: [], again: false, viaWs: false, ticket: 0, timer: null });
+const syncOf = (id: string) => (syncs[id] ??= { pending: false, buf: [], again: false, viaWs: false, ticket: 0, timer: null, local: false });
+/** A chat this page has no copy of comes as its latest items only; older ones are fetched on scroll-up (#27). */
+const PAGE = 50;
 /** A catch-up asked on the chat socket that hasn't come back in this long is asked again over HTTP. */
 const SYNC_WS_MS = 10000;
 
@@ -355,6 +360,21 @@ function syncChat(id: string, http = false) {
   const sy = syncOf(id);
   if (sy.pending) { sy.again = true; return; }
   sy.pending = true; sy.again = false;
+  // First, the copy kept on this device (#27): shown at once, then only what's new is asked for. Deltas that arrive
+  // meanwhile wait in the buffer as for any catch-up.
+  if (!sy.local && !getState().chats[id]) {
+    sy.local = true;
+    void readChat(id).then((rec) => {
+      if (rec && !getState().chats[id]) {
+        markKept(id, rec.items);
+        setState((s) => ({ chats: { ...s.chats, [id]: rec.items }, chatSeq: { ...s.chatSeq, [id]: { epoch: rec.epoch, seq: rec.seq } }, chatMore: { ...s.chatMore, [id]: rec.more } }));
+      }
+      sy.pending = false;
+      syncChat(id, http);
+    });
+    return;
+  }
+  sy.local = true;
   const at = getState().chatSeq[id];
   const seq = at && getState().chats[id] ? at.seq : 0, epoch = at && getState().chats[id] ? at.epoch : null;
   // A chat we already hold catches up on the chat socket when it is open; opening a chat we don't hold yet goes
@@ -363,13 +383,13 @@ function syncChat(id: string, http = false) {
   if (sy.timer) { clearTimeout(sy.timer); sy.timer = null; }
   if (chatCh.open && seq > 0 && !http) {
     sy.viaWs = true;
-    chatCh.send({ type: 'chat.since', id, seq, epoch });
+    chatCh.send({ type: 'chat.since', id, seq, epoch, limit: PAGE });
     sy.timer = setTimeout(() => { sy.timer = null; if (sy.pending && sy.ticket === ticket) { sy.pending = false; syncChat(id, true); } }, Math.max(SYNC_WS_MS, 4 * rtt));
     return;
   }
   sy.viaWs = false;
   // The same catch-up over HTTP. Deltas that land meanwhile wait in the buffer.
-  realCall<any>('GET', `/api/agents/${enc(id)}/chat?since=${seq}${epoch ? `&epoch=${enc(epoch)}` : ''}`)
+  realCall<any>('GET', `/api/agents/${enc(id)}/chat?since=${seq}${epoch ? `&epoch=${enc(epoch)}` : ''}&limit=${PAGE}`)
     .then((r) => { if (sy.ticket === ticket) applySync(id, r); })
     .catch((e) => {
       if (sy.ticket !== ticket) return;
@@ -386,12 +406,35 @@ function applySync(id: string, r: any) {
   if (sy.timer) { clearTimeout(sy.timer); sy.timer = null; }
   sy.pending = false; sy.viaWs = false;
   if (!r || typeof r.epoch !== 'string' || typeof r.seq !== 'number') { setState((s) => ({ chats: { ...s.chats, [id]: s.chats[id] ?? [] } })); return; }
-  if (r.reset) setState((s) => ({ chats: { ...s.chats, [id]: Array.isArray(r.items) ? r.items : s.chats[id] ?? [] }, chatSeq: { ...s.chatSeq, [id]: { epoch: r.epoch, seq: r.seq } } }));
+  // A reset (the server re-read the chat, e.g. it restarted, or this page held none) is the latest page: what this
+  // device holds of the same items before it is kept (#27).
+  if (r.reset) setState((s) => {
+    if (!Array.isArray(r.items)) return { chats: { ...s.chats, [id]: s.chats[id] ?? [] } };
+    const m = reconcile(s.chats[id], !!s.chatMore[id], r.items, !!r.more);
+    return { chats: { ...s.chats, [id]: m.items }, chatSeq: { ...s.chatSeq, [id]: { epoch: r.epoch, seq: r.seq } }, chatMore: { ...s.chatMore, [id]: m.more } };
+  });
   else mergeChat(id, r.added ?? [], r.updated ?? [], { epoch: r.epoch, seq: r.seq });
   const buf = sy.buf; sy.buf = [];
   for (const d of buf) onChatDelta(d);
   if (sy.again) syncChat(id);
   releaseAgent(id);
+}
+
+/** Older items of a chat, before the first one held (#27: the owner scrolled up). Resolves when they are in. */
+const olderInFlight = new Set<string>();
+export async function loadOlder(id: string): Promise<void> {
+  const held = getState().chats[id];
+  if (!held?.length || !getState().chatMore[id] || olderInFlight.has(id) || getState().demo) return;
+  olderInFlight.add(id);
+  try {
+    const r = await realCall<{ items: ChatItem[]; more: boolean }>('GET', `/api/agents/${enc(id)}/chat?before=${enc(held[0].id)}&limit=${PAGE}`);
+    if (!Array.isArray(r?.items)) return;
+    setState((s) => {
+      const cur = s.chats[id];
+      if (!cur?.length || cur[0].id !== held[0].id) return {}; // replaced meanwhile (a reset): ask again on the next scroll
+      return { chats: { ...s.chats, [id]: prepend(cur, r.items) }, chatMore: { ...s.chatMore, [id]: !!r.more && r.items.length > 0 } };
+    });
+  } catch { /* offline: the next scroll asks again */ } finally { olderInFlight.delete(id); }
 }
 
 function onChatDelta(m: any) {
