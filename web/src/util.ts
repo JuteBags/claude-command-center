@@ -236,7 +236,7 @@ export function pendingLabel(approvals: number, question: boolean) {
 /** What an agent waits on, in bare counts: "1 permission · 2 questions". Claude's question forms count as questions. */
 export function waitLabel(a: { id: string; dialog?: unknown }): string {
   const s = getStateForLabels();
-  const mine = s.approvals.filter((p) => p.agentId === a.id && !s.answered[p.id]);
+  const mine = s.approvals.filter((p) => p.agentId === a.id && s.decisions[p.id]?.state !== 'sending');
   const held = !mine.length && !!(a.dialog as { held?: unknown } | null | undefined)?.held;
   const q = mine.filter((p) => p.tool === 'AskUserQuestion').length + (a.dialog && !mine.length && !held ? 1 : 0);
   const perms = mine.length - mine.filter((p) => p.tool === 'AskUserQuestion').length;

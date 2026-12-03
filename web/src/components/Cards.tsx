@@ -1,15 +1,15 @@
-// The two things that wait on you: an approval (Allow / Always / Deny) and a mirrored Claude menu.
-// Both are answerable where they appear: in the Inbox, and docked above an agent's composer.
-import { useEffect, useRef, useState } from 'react';
+// Parts shared by what waits on you: diffs, tool input, Claude's mirrored menus and held messages, the key pad.
+// Approvals and Claude's question form are answered by src/ui/decision.tsx.
+import { useState } from 'react';
 import { api } from '../api.ts';
-import { setState } from '../store.ts';
-import { DANGER, RISK_LABEL, type AgentView, type ApprovalView, type Dialog } from '../types.ts';
-import { ago, diffCount, shortPath, toolDiff, type DiffLine, useSyncing } from '../util.ts';
+import type { AgentView, Dialog } from '../types.ts';
+import { ago, type DiffLine, useSyncing } from '../util.ts';
 import { Icon } from './Icon.tsx';
 import { Avatar } from './Avatar.tsx';
 
 /** The approval the number keys act on: only one whose full card is on screen right now. */
-export const hotkeyTarget: { id: string | null } = { id: null };
+/** The approval number keys answer, and when it took the spot (keys wait ARRIVE_MS after that, see ui/guard.ts). */
+export const hotkeyTarget: { id: string | null; at: number } = { id: null, at: 0 };
 
 export function Diff({ lines, max = 40 }: { lines: DiffLine[]; max?: number }) {
   const [all, setAll] = useState(false);
@@ -24,20 +24,13 @@ export function Diff({ lines, max = 40 }: { lines: DiffLine[]; max?: number }) {
   );
 }
 
-const VERB: Record<string, string> = { Bash: 'Run', PowerShell: 'Run', Monitor: 'Watch', Edit: 'Edit', MultiEdit: 'Edit', Write: 'Create', NotebookEdit: 'Edit', WebFetch: 'Fetch', WebSearch: 'Search', Read: 'Read' };
-function what(a: ApprovalView) {
-  if (VERB[a.tool]) return VERB[a.tool];
-  const mcp = /^mcp__(.+?)__(.+)$/.exec(a.tool);
-  if (mcp) return `${mcp[2].replace(/_/g, ' ')}`;
-  return a.tool;
-}
-const mcpServer = (tool: string) => /^mcp__(.+?)__/.exec(tool)?.[1]?.replace(/[-_]/g, ' ') ?? null;
+export const mcpServer = (tool: string) => /^mcp__(.+?)__/.exec(tool)?.[1]?.replace(/[-_]/g, ' ') ?? null;
 
 /** Fields that hold code or a long text: shown as a block, in full. */
 const CODEY = /^(text|code|script|javascript|js|query|sql|command|content|body|message|prompt|expression)$/i;
 
 /** Any other tool's input, readable: code-like fields in full, the rest as name / value lines. */
-function InputView({ input }: { input: any }) {
+export function InputView({ input }: { input: any }) {
   if (input == null) return null;
   if (typeof input !== 'object') return <pre className="cmd"><code>{String(input)}</code></pre>;
   const entries = Object.entries(input);
@@ -54,94 +47,6 @@ function InputView({ input }: { input: any }) {
         <div key={k}><p className="faint small kv-label">{k}</p><pre className="cmd"><code>{String(v)}</code></pre></div>
       ))}
     </div>
-  );
-}
-
-export function ApprovalCard({ a, agent, inInbox, hotkeys, timeoutSec, compact }: {
-  a: ApprovalView; agent?: AgentView; inInbox?: boolean; hotkeys?: boolean; timeoutSec?: number; compact?: boolean;
-}) {
-  if (a.tool === 'AskUserQuestion') return <QuestionsCard a={a} agent={agent} inInbox={inInbox} />;
-  return <ApprovalBody a={a} agent={agent} inInbox={inInbox} hotkeys={hotkeys} timeoutSec={timeoutSec} compact={compact} />;
-}
-
-function ApprovalBody({ a, agent, inInbox, hotkeys, timeoutSec, compact }: {
-  a: ApprovalView; agent?: AgentView; inInbox?: boolean; hotkeys?: boolean; timeoutSec?: number; compact?: boolean;
-}) {
-  const [denying, setDenying] = useState(false);
-  const [more, setMore] = useState(!compact);
-  const stale = useSyncing();
-  const [reason, setReason] = useState('');
-  const isCmd = a.tool === 'Bash' || a.tool === 'PowerShell' || a.tool === 'Monitor';
-  const diff = toolDiff(a.tool, a.input);
-  const danger = a.risk.filter((r) => DANGER.includes(r));
-  const path = typeof a.input?.file_path === 'string' ? shortPath(a.input.file_path, agent?.cwd) : null;
-  const left = timeoutSec ? Math.max(0, Math.round((a.createdAt + timeoutSec * 1000 - Date.now()) / 60000)) : null;
-  const ref = useRef<HTMLTextAreaElement>(null);
-  const server = mcpServer(a.tool);
-  useEffect(() => { if (denying) ref.current?.focus(); }, [denying]);
-  // Keys answer only what you can read: this card must be showing its full detail.
-  const keys = !!hotkeys && more && !denying;
-  useEffect(() => {
-    if (!keys) return;
-    hotkeyTarget.id = a.id;
-    return () => { if (hotkeyTarget.id === a.id) hotkeyTarget.id = null; };
-  }, [keys, a.id]);
-
-  return (
-    <article className={`card approval ${danger.length ? 'is-danger' : ''}`} aria-label={`${a.agentName} wants to ${what(a)}`}>
-      {inInbox ? (
-        <a className="card-who" href={`#/agent/${a.agentId}`}>
-          <Avatar agent={{ id: a.agentId, status: 'needs-you', unread: false }} size={30} />
-          <span className="who-name">{a.agentName}</span><span className="faint">{ago(a.createdAt)}</span>
-        </a>
-      ) : null}
-      <div className="ap-head">
-        <span className="ap-verb">{what(a)}</span>
-        {path ? <span className="ap-path">{path}</span> : server ? <span className="ap-path">{server}</span> : null}
-        {diff ? <span className="ap-count num"><span className="plus">+{diffCount(diff).add}</span> <span className="minus">−{diffCount(diff).del}</span></span> : null}
-      </div>
-      {!more ? (
-        <button className="ap-line" onClick={() => setMore(true)} title="Show details">
-          <code className="trunc">{isCmd ? String(a.input?.command ?? a.summary) : path ?? a.summary}</code><Icon name="down" size={14} />
-        </button>
-      ) : (<>
-        {isCmd ? <pre className="cmd"><code>{String(a.input?.command ?? a.summary)}</code></pre>
-          : diff ? <Diff lines={diff} max={14} />
-          : !path ? <InputView input={a.input} /> : null}
-        {isCmd && a.input?.description ? <p className="ap-desc">{a.input.description}</p> : null}
-      </>)}
-      {danger.length ? (
-        <p className="risk"><Icon name="shield" size={15} />{danger.map((r) => RISK_LABEL[r]).join(' · ')}</p>
-      ) : null}
-
-      {denying ? (
-        <form className="deny-form" onSubmit={(e) => { e.preventDefault(); void api.decide(a.id, 'deny', reason || undefined); }}>
-          <textarea ref={ref} rows={2} value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Tell Claude why, or what to do instead" aria-label="Reason" />
-          <div className="actions">
-            <button type="submit" className="btn">Deny</button>
-            <button type="button" className="btn" onClick={() => void api.decide(a.id, 'deny', reason || undefined, true)}>Deny and stop</button>
-            <button type="button" className="btn ghost" onClick={() => setDenying(false)}>Back</button>
-          </div>
-        </form>
-      ) : (
-        <>
-          {stale ? <p className="faint small stale-note"><span className="spin" />Reconnecting… answers unlock in a moment</p> : null}
-          <div className="actions decide">
-            <button className="btn" disabled={stale} onClick={() => void api.decide(a.id, 'deny')}>Deny{keys ? <kbd>3</kbd> : null}</button>
-            <button className="btn primary" disabled={stale} onClick={() => void api.decide(a.id, 'allow')}>Allow{keys && !danger.length ? <kbd>1</kbd> : null}</button>
-          </div>
-          <div className="ap-more">
-            {a.canAlways ? (
-              <button className="link-btn" title={`Always allow: ${a.alwaysLabel}`} onClick={() => void api.decide(a.id, 'always')}>
-                <span className="trunc">Always allow{a.alwaysLabel ? ` ${a.alwaysLabel}` : ''}</span>{keys && !danger.length ? <kbd>2</kbd> : null}
-              </button>
-            ) : null}
-            <button className="link-btn" onClick={() => setDenying(true)}>Deny with a reason</button>
-          </div>
-        </>
-      )}
-      {left !== null && left <= 5 ? <p className="faint small">Falls back to the terminal in {left < 1 ? 'under a minute' : `${left}m`}</p> : null}
-    </article>
   );
 }
 
@@ -227,68 +132,6 @@ export function DialogCard({ agent, dialog, inInbox }: { agent: AgentView; dialo
         <button className="btn ghost" onClick={() => void choose(-1, 'cancel')}>{escLabel(dialog.footer)}</button>
         </div>
       <KeyPad agentId={agent.id} />
-    </article>
-  );
-}
-
-// ---------- Claude's question form (AskUserQuestion), answered natively ----------
-
-interface Q { question: string; header?: string; options?: { label: string; description?: string }[]; multiSelect?: boolean }
-
-export function QuestionsCard({ a, agent, inInbox }: { a: ApprovalView; agent?: AgentView; inInbox?: boolean }) {
-  const qs: Q[] = Array.isArray(a.input?.questions) ? a.input.questions : [];
-  const [picked, setPicked] = useState<Record<number, string[]>>({});
-  const [other, setOther] = useState<Record<number, string>>({});
-  const [busy, setBusy] = useState(false);
-  const stale = useSyncing();
-  const answerOf = (i: number) => (other[i]?.trim() ? other[i].trim() : (picked[i] ?? []).join(', '));
-  const ready = qs.length > 0 && qs.every((_, i) => answerOf(i));
-  const toggle = (i: number, label: string, multi?: boolean) => {
-    setOther((o) => ({ ...o, [i]: '' }));
-    setPicked((p) => {
-      const cur = p[i] ?? [];
-      return { ...p, [i]: multi ? (cur.includes(label) ? cur.filter((x) => x !== label) : [...cur, label]) : [label] };
-    });
-  };
-  const send = async () => {
-    if (!ready || busy) return;
-    setBusy(true);
-    const answers = Object.fromEntries(qs.map((q, i) => [q.question, answerOf(i)]));
-    setState((s) => ({ answered: { ...s.answered, [a.id]: true } }));
-    try { await api.answerQuestions(a.id, answers); navigator.vibrate?.(12); }
-    catch { setState((s) => { const x = { ...s.answered }; delete x[a.id]; return { answered: x }; }); }
-    finally { setBusy(false); }
-  };
-  return (
-    <article className="card dialog questions" aria-label={`${a.agentName} asks you`}>
-      {inInbox ? (
-        <a className="card-who" href={`#/agent/${a.agentId}`}>
-          <Avatar agent={agent ?? { id: a.agentId, status: 'needs-you', unread: false }} size={30} waiting />
-          <span className="who-name">{a.agentName}</span><span className="faint">{ago(a.createdAt)}</span>
-        </a>
-      ) : null}
-      {qs.map((q, i) => (
-        <fieldset key={i} className="q">
-          {q.header ? <legend className="q-head">{q.header}</legend> : null}
-          <p className="dlg-title">{q.question}</p>
-          <div className="options">
-            {(q.options ?? []).map((o) => {
-              const on = (picked[i] ?? []).includes(o.label) && !other[i]?.trim();
-              return (
-                <button key={o.label} type="button" className={`option ${q.multiSelect ? 'check' : ''} ${on ? 'on' : ''}`} aria-pressed={on} onClick={() => toggle(i, o.label, q.multiSelect)}>
-                  {q.multiSelect ? <span className="box">{on ? <Icon name="check" size={14} /> : null}</span> : <span className={`radio ${on ? 'on' : ''}`} />}
-                  <span className="opt-text"><span>{o.label}</span>{o.description ? <span className="faint small">{o.description}</span> : null}</span>
-                </button>
-              );
-            })}
-            <input className="q-other" value={other[i] ?? ''} onChange={(e) => setOther((o) => ({ ...o, [i]: e.target.value }))} placeholder="Or write your own answer" aria-label={`Your own answer to: ${q.question}`} />
-          </div>
-        </fieldset>
-      ))}
-      <div className="actions decide">
-        <button className="btn" onClick={() => void api.decide(a.id, 'deny')}>Skip</button>
-        <button className="btn primary" disabled={!ready || busy || stale} onClick={() => void send()}>{busy ? <span className="spin" /> : null}{qs.length > 1 ? 'Send answers' : 'Send answer'}</button>
-      </div>
     </article>
   );
 }

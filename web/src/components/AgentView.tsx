@@ -8,7 +8,8 @@ import { MODE_LABEL, MODE_HINT, type AgentView as A, type ChatItem, type Permiss
 import { ago, base, byAttention, changes, clock, diffCount, getVoiceSilence, useVoiceCap, go, kTokens, pendingLabel, waitLabel, prettyActivity, shortPath, statusLine, toolDiff, useMedia, useTick, useVerbosity, useSyncing } from '../util.ts';
 import { insertAt, mirrorBox, type Span } from '../sync.ts';
 import { Avatar } from './Avatar.tsx';
-import { ApprovalCard, DialogCard, Diff } from './Cards.tsx';
+import { DialogCard, Diff } from './Cards.tsx';
+import { DockedDecision } from '@/ui/decision';
 import { Icon } from './Icon.tsx';
 import { reportEvent } from '../report.ts';
 import { Reply } from './Mdx.tsx';
@@ -94,6 +95,9 @@ export function AgentView({ id, pane, desktop }: { id: string; pane: Pane; deskt
   }
 
   const mine = approvals.filter((p) => p.agentId === agent.id).sort((a, b) => a.createdAt - b.createdAt);
+  // The dock shows one at a time, oldest first, including one whose answer is on its way (it reads "Allowing").
+  const docked = useStore((s) => s.approvals.filter((p) => p.agentId === agent.id).sort((a, b) => a.createdAt - b.createdAt));
+  const dockTotal = docked.length + (agent.dialog && !docked.length ? 1 : 0);
   const files = changes(chat ?? []);
   const setPaneTo = (p: Pane) => {
     if (p === 'terminal' && wide && desktop) { const v = !split; setSplit(v); localStorage.setItem('ccc.split', v ? '1' : '0'); if (pane === 'terminal') go(`agent/${agent.id}`, true); return; }
@@ -167,9 +171,11 @@ export function AgentView({ id, pane, desktop }: { id: string; pane: Pane; deskt
             : <Chat items={chat} agent={agent} pending={pending} starting={starting} onWake={wake} />}
           {(pane !== 'terminal' || showSplit) && pane !== 'files' && pane !== 'artifacts' ? (
             <div className="dock">
-              {mine.map((a, i) => <ApprovalCard key={a.id} a={a} agent={agent} compact={v !== 'detailed' && i > 0} hotkeys={desktop && i === 0} timeoutSec={timeout} />)}
-              {agent.dialog && !mine.length ? <DialogCard key={agent.dialog.key} agent={agent} dialog={agent.dialog} /> : null}
-              {!mine.length && !agent.dialog ? <NextUp current={agent.id} /> : null}
+              {docked[0] ? (
+                <DockedDecision key={docked[0].id} a={docked[0]} agent={agent} of={dockTotal > 1 ? `1 of ${dockTotal}` : undefined} hotkeys={desktop} timeoutSec={timeout} />
+              ) : null}
+              {agent.dialog && !docked.length ? <DialogCard key={agent.dialog.key} agent={agent} dialog={agent.dialog} /> : null}
+              {!docked.length && !agent.dialog ? <NextUp current={agent.id} /> : null}
               <Composer agent={agent} desktop={desktop} onQueued={onQueued} dropPending={dropPending} />
             </div>
           ) : null}

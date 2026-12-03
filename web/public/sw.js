@@ -50,6 +50,7 @@ self.addEventListener('push', (e) => {
   // Claude's one-question form: the options are the buttons. Otherwise a permission: Allow / Deny.
   if (p.approvalId && p.answers) p.answers.slice(0, 2).forEach((a, i) => actions.push({ action: 'answer:' + i, title: String(a.label).slice(0, 30) }));
   else if (p.approvalId) actions.push({ action: 'allow', title: 'Allow' }, { action: 'deny', title: 'Deny' });
+  else if (p.denyId) actions.push({ action: 'deny', title: 'Deny' }); // risky: allowed only in the app, by holding
   else if (p.choices) for (const c of p.choices.slice(0, 2)) actions.push({ action: 'choice:' + c.index, title: c.label.slice(0, 30) });
   e.waitUntil(self.registration.showNotification(p.title || 'CCC', {
     body: p.body || '', tag: p.tag, renotify: !!p.urgent, requireInteraction: !!p.urgent,
@@ -68,8 +69,9 @@ self.addEventListener('notificationclick', (e) => {
   const act = e.action;
   e.waitUntil((async () => {
     if (act === 'allow' || act === 'deny') {
-      const r = await post('/api/approvals/' + encodeURIComponent(p.approvalId), { decision: act });
-      if (r.ok) return;
+      const id = act === 'deny' ? (p.approvalId || p.denyId) : p.approvalId;
+      const r = id ? await post('/api/approvals/' + encodeURIComponent(id), { decision: act }) : null;
+      if (r && r.ok) return;
     } else if (act.startsWith('answer:')) {
       const a = (p.answers || [])[Number(act.slice(7))];
       if (a) {
