@@ -910,7 +910,7 @@ function Composer({ agent, desktop, onQueued, dropPending }: { agent: A; desktop
             : <>
               {/* The mic is always there: a note continues whatever is typed and attached. */}
               {voiceOn ? <button type="button" className="send mic" onClick={() => void startVoice()} disabled={uploading} aria-label={text.trim() || files.length ? 'Continue by voice' : 'Record a voice note'} title={text.trim() || files.length ? 'Continue by voice: your words are added to this message' : 'Voice note'}><Icon name="mic" size={19} /></button> : null}
-              {!voiceOn || text.trim() || files.length ? <button className="send" disabled={(!text.trim() && !files.some((f) => f.status === 'done')) || uploading || held} aria-label="Send" title={held ? 'An attachment failed: retry it, attach it again or remove it first' : undefined}><Icon name="send" size={18} /></button> : null}
+              {!voiceOn || text.trim() || files.length ? <button className="send" disabled={(!text.trim() && !files.some((f) => f.status === 'done')) || uploading || held} aria-label="Send" title={held ? (files.some((f) => f.status === 'lost') ? 'A file is no longer on this device: attach it again or remove it first' : 'An upload failed: retry it or remove it first') : undefined}><Icon name="send" size={18} /></button> : null}
             </>}
         </div>
       </form>
