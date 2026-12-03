@@ -243,6 +243,8 @@ export function Box() {
         </div>
       </section>
 
+      <AwaySection />
+
       {cfg?.voice ? <section aria-labelledby="h-voice">
         <h2 id="h-voice" className="sec-h">Voice notes</h2>
         <div className="card">
@@ -349,6 +351,33 @@ function ConnectionSection() {
         <span className="faint num push">{p.live && p.rtt ? `${p.rtt} ms` : '…'}</span>
       </div>
       {p.route === 'funnel' ? <p className="faint small">Slower: the box's direct address isn't set up or can't be reached from this network. It is tried again in the background and when the network changes. Tap to try now.</p> : null}
+    </section>
+  );
+}
+
+/** Away mode: what happens to a request nobody answers. For the whole box, not this device. */
+function AwaySection() {
+  const cfg = useStore((s) => s.config);
+  const [busy, setBusy] = useState(false);
+  const min = cfg?.awayAfterMin ?? 0;
+  const pick = async (x: number) => { if (busy || x === min) return; setBusy(true); try { await api.setAway(x); } catch { /* toast shown */ } finally { setBusy(false); } };
+  return (
+    <section aria-labelledby="h-away">
+      <h2 id="h-away" className="sec-h">Away mode</h2>
+      <div className="card">
+        <p>If I don't answer in</p>
+        <div className="seg fit" role="radiogroup" aria-label="If I don't answer in">
+          {[2, 4, 10, 0].map((x) => (
+            <button key={x} role="radio" aria-checked={min === x} disabled={busy} onClick={() => void pick(x)}>{x ? `${x} min` : 'Never'}</button>
+          ))}
+        </div>
+        <p className="faint small">
+          {min
+            ? `After ${min} min, a permission or question nobody answered is denied, and the agent is told you're away: it picks the best way on that doesn't need you and notes it in its report. Nothing is ever allowed for you.`
+            : 'Requests wait for you (then for the terminal), as before.'}
+          {' '}Applies to requests from now on, on this box.
+        </p>
+      </div>
     </section>
   );
 }

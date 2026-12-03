@@ -192,6 +192,7 @@ export async function demoApi(method: string, path: string, body: any): Promise<
     { id: 2, ts: now - 30 * min, actor: 'owner', action: 'prompt', agent_id: 'a4', detail: null },
     { id: 1, ts: now - 41 * min, actor: 'owner', action: 'create', agent_id: 'a1', detail: null },
   ];
+  if (method === 'POST' && path === '/api/away') return { ok: true, awayAfterMin: Number(body.min) };
   const ap = /^\/api\/approvals\/([^/]+)$/.exec(path);
   if (ap) {
     const a = getState().approvals.find((x) => x.id === ap[1]);

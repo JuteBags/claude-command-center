@@ -6,7 +6,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { Config, PermissionMode, Secrets } from './config.ts';
-import { PERMISSION_MODES } from './config.ts';
+import { PERMISSION_MODES, awayMessage } from './config.ts';
 import type { AgentRow, Store } from './db.ts';
 import type { Backend, SessionHandle } from './backend/types.ts';
 import { Screen, expandPastes, type Dialog } from './screen.ts';
@@ -1478,8 +1478,19 @@ export class AgentManager extends EventEmitter {
         this.emitAgent(row.id);
       };
       a.resolve = finish;
-      // Nobody answered in time: return no decision, so the normal terminal prompt stays and nothing is auto-approved.
-      const timer = setTimeout(() => finish(undefined), this.cfg.approvalTimeoutSec * 1000);
+      // Nobody answered in time. Away mode on: deny, telling the agent to carry on without you (never an allow).
+      // Off: return no decision, so the normal terminal prompt stays and nothing is auto-approved. The away wait is
+      // capped by approvalTimeoutSec, since the hook itself gives up 30 s after that.
+      const awayMs = this.cfg.awayAfterMin > 0 ? Math.min(this.cfg.awayAfterMin * 60_000, this.cfg.approvalTimeoutSec * 1000) : 0;
+      const timer = setTimeout(() => {
+        if (!awayMs) return finish(undefined);
+        const min = Math.max(1, Math.round(awayMs / 60_000));
+        this.store.audit('away', 'approval:away-deny', a.agentId, { tool: a.tool, summary: a.summary, awayAfterMin: min });
+        if (!this.muted(row.id)) this.emit('toast', { level: 'info', text: `${row.name}: denied ${a.tool} (away ${min} min)`.slice(0, 200) });
+        const lv = this.live.get(row.id);
+        if (lv) lv.activity = null;
+        finish({ hookSpecificOutput: { hookEventName: 'PermissionRequest', decision: { behavior: 'deny', message: awayMessage(min) } } });
+      }, awayMs || this.cfg.approvalTimeoutSec * 1000);
       // Answered in the terminal (Claude cancels the hook request).
       signal.addEventListener('abort', () => finish(undefined));
       this.approvals.set(a.id, a);

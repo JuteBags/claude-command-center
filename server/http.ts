@@ -12,7 +12,7 @@ import { Tickets, Throttle, peerIp, replay, refuse, grantHeaders, DIRECT_PROTO, 
 import { Spools, parseUpFrame, postFile, type SpoolMeta } from './transfer.ts';
 import { Blobs, SHA256 } from './blobs.ts';
 import type { Config, Secrets } from './config.ts';
-import { PERMISSION_MODES, cleanHostLabel, saveConfigKey } from './config.ts';
+import { AWAY_CHOICES, PERMISSION_MODES, cleanHostLabel, saveConfigKey } from './config.ts';
 import type { Store } from './db.ts';
 import type { Pusher } from './push.ts';
 import { AgentManager, HttpError, MAX_VOICE_SECONDS, type VoiceTake } from './agents.ts';
@@ -265,7 +265,7 @@ export function startServer(cfg: Config, secrets: Secrets, store: Store, mgr: Ag
     if (m === 'GET' && p === '/api/state') {
       return json(res, 200, {
         agents: mgr.views(), approvals: mgr.approvalViews(), host, limits: mgr.limits,
-        config: { voice: mgr.voice.available, voiceReason: mgr.voice.reason, hostLabel: cfg.hostLabel, workRoot: cfg.workRoot, defaultMode: cfg.defaultMode, modes: cfg.allowedModes, backend: cfg.backend, approvalTimeoutSec: cfg.approvalTimeoutSec, testHooks: TEST_HOOKS, direct: !!dataChannel.url() || dataChannel.pending() },
+        config: { voice: mgr.voice.available, voiceReason: mgr.voice.reason, hostLabel: cfg.hostLabel, workRoot: cfg.workRoot, defaultMode: cfg.defaultMode, modes: cfg.allowedModes, backend: cfg.backend, approvalTimeoutSec: cfg.approvalTimeoutSec, awayAfterMin: cfg.awayAfterMin, testHooks: TEST_HOOKS, direct: !!dataChannel.url() || dataChannel.pending() },
         // Shown when Bypass is picked: these "ask first" rules are skipped in bypass (deny rules still apply).
         bypassSkips: rulesFrom(path.join(claudeConfigDir(), 'settings.json'))?.ask ?? [],
         vapidPublicKey: secrets.vapidPublicKey, pushSubscriptions: pusher.count(),
@@ -346,6 +346,17 @@ export function startServer(cfg: Config, secrets: Secrets, store: Store, mgr: Ag
       store.audit('owner', 'box:label', null, { from: before, to: cfg.hostLabel });
       if (host) { host = { ...host, label: cfg.hostLabel }; broadcast('control', { type: 'host', host }); }
       return json(res, 200, { ok: true, hostLabel: cfg.hostLabel });
+    }
+    if (m === 'POST' && p === '/api/away') {
+      // Away mode (minutes, 0 = never). Applies to requests that start waiting from now on.
+      const b = await readBody(req, 256);
+      const min = Number(b.min);
+      if (!AWAY_CHOICES.includes(min)) throw new HttpError(400, `min must be one of ${AWAY_CHOICES.join(', ')}`);
+      saveConfigKey('awayAfterMin', min || undefined);
+      const before = cfg.awayAfterMin;
+      cfg.awayAfterMin = min;
+      store.audit('owner', 'away', null, { from: before, to: min });
+      return json(res, 200, { ok: true, awayAfterMin: min });
     }
     if (m === 'GET' && p === '/api/update/log') return json(res, 200, { log: update.updateLog() });
     if (p === '/api/notify-prefs') {

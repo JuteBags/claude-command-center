@@ -30,6 +30,11 @@ export interface Config {
   allowedModes: PermissionMode[];
   /** How long a phone approval may take before the terminal prompt is left to answer it. */
   approvalTimeoutSec: number;
+  /**
+   * Away mode: minutes after which an unanswered approval or question is denied with a note telling the agent to go
+   * on without you (AWAY_CHOICES). 0 = never: the terminal prompt stays, as before.
+   */
+  awayAfterMin: number;
   /** Extra Host header values allowed (e.g. a Tailscale name "box.tailnet.ts.net"). */
   allowedHosts: string[];
   disks: string[];
@@ -99,6 +104,13 @@ export const DEFAULT_PROMPT = 'You are being supervised from a phone through Cla
  */
 const OLD_DEFAULT_PROMPTS = ['You are being supervised from a phone through Claude Command Center. Write your final answer to the user in Markdown: short headings, lists and tables where they help. To show an image (a chart, screenshot or plot you made or found), embed it with its absolute path, like ![caption](/absolute/path/to/image.png), so it shows inline without the user opening files.'];
 
+/** Away mode's choices, in minutes; 0 = never. */
+export const AWAY_CHOICES = [0, 2, 4, 10];
+
+/** What an agent is told when you don't answer in time with Away mode on. */
+export const awayMessage = (min: number) =>
+  `The owner is away and didn't answer in ${min} min. Don't wait on him: pick the best option that doesn't need his approval, note the decision in your report, and carry on.`;
+
 export function defaultConfig(): Config {
   return {
     hostLabel: os.hostname(),
@@ -110,6 +122,7 @@ export function defaultConfig(): Config {
     defaultMode: 'manual',
     allowedModes: [...PERMISSION_MODES],
     approvalTimeoutSec: 600,
+    awayAfterMin: 0,
     allowedHosts: [],
     disks: [process.platform === 'win32' ? path.parse(os.homedir()).root : '/'],
     gpu: 'auto',
@@ -193,6 +206,7 @@ export function loadConfig(): Config {
   if (process.env.CCC_PORT) cfg.port = Number(process.env.CCC_PORT);
   if (process.env.CCC_BACKEND === 'pty' || process.env.CCC_BACKEND === 'tmux') cfg.backend = process.env.CCC_BACKEND;
   if (process.env.CCC_WORK_ROOT) cfg.workRoot = process.env.CCC_WORK_ROOT;
+  if (!AWAY_CHOICES.includes(cfg.awayAfterMin)) cfg.awayAfterMin = 0;
   cfg.allowedModes = (cfg.allowedModes ?? PERMISSION_MODES).filter((m) => PERMISSION_MODES.includes(m));
   if (!cfg.allowedModes.length) cfg.allowedModes = ['manual'];
   if (!cfg.allowedModes.includes(cfg.defaultMode)) cfg.defaultMode = cfg.allowedModes[0];

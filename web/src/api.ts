@@ -216,6 +216,12 @@ export const api = {
     setState({ config: s.config ? { ...s.config, hostLabel: r.hostLabel } : s.config, host: s.host ? { ...s.host, label: r.hostLabel } : s.host });
     return r.hostLabel;
   },
+  /** Away mode for the whole box (minutes, 0 = never). */
+  setAway: async (min: number) => {
+    const r = await act(call<{ ok: boolean; awayAfterMin: number }>('POST', '/api/away', { min }));
+    const s = getState();
+    setState({ config: s.config ? { ...s.config, awayAfterMin: r.awayAfterMin } : s.config });
+  },
   pushTest: () => act(call('POST', '/api/push/test', {})),
 
   /** Answer an approval. Hidden at once; brought back if the server refuses. */

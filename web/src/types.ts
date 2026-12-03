@@ -61,6 +61,8 @@ export interface HostInfo {
 export interface ServerConfig {
   hostLabel: string; workRoot: string; defaultMode: PermissionMode; modes: PermissionMode[];
   backend: string; approvalTimeoutSec: number;
+  /** Away mode: an unanswered request is denied after this many minutes, telling the agent to go on. 0 = never. */
+  awayAfterMin?: number;
   /** Voice notes available (Linux box with PulseAudio); voiceReason says why not. */
   voice?: boolean; voiceReason?: string | null;
   /** Server started with CCC_TEST_HOOKS=1: test-only switches such as window.__cccCrash. */
