@@ -1164,3 +1164,6 @@ button.peer-name:hover { text-decoration: underline; }
 .host-edit-row input { flex: 1; min-width: 0; }
 .host-edit .mono { font-family: var(--mono, ui-monospace, monospace); font-size: 12px; overflow-wrap: anywhere; }
 .host-edit .link-btn { padding: 0; font-size: inherit; }
+/* A snapshot painted at the box's width (120) keeps the cells past the phone's width in its rows after the fit;
+   xterm draws them past its own screen. Clip them there, not at the edge of the page. */
+.term .xterm-screen { overflow: hidden; }
