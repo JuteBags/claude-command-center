@@ -244,8 +244,18 @@ class Channel {
   private timer: ReturnType<typeof setTimeout> | null = null;
   private pinger: ReturnType<typeof setInterval> | null = null;
   private lastMsg = 0;
-  /** What the server said it can do when this socket opened. */
+  /** What the server said it can do when this socket opened (its first frame, just after open). */
   hello: any = null;
+  private helloWaiters: (() => void)[] = [];
+  /** This socket's hello: now, or once it comes (null if it doesn't within `ms`). */
+  whenHello(ms: number): Promise<any> {
+    if (this.hello || !this.open) return Promise.resolve(this.hello);
+    return new Promise((resolve) => {
+      const done = () => { clearTimeout(t); resolve(this.hello); };
+      const t = setTimeout(() => { this.helloWaiters = this.helloWaiters.filter((w) => w !== done); resolve(this.hello); }, ms);
+      this.helloWaiters.push(done);
+    });
+  }
   /** bufferedAmount at the last check: our own outgoing bytes draining is progress, not silence. */
   private lastBuffered = 0;
   wanted = false;
@@ -346,7 +356,7 @@ class Channel {
       let m: any; try { m = JSON.parse(ev.data); } catch { return; }
       // A pong that waited behind our own upload chunks says nothing about the link: not a round trip.
       if (m?.type === 'pong' && typeof m.t === 'number' && !uploads.size) { const r = Date.now() - m.t; if (r >= 0 && r < 60000) rtt = Math.max(r, rtt * 0.8); }
-      if (m?.type === 'hello') this.hello = m;
+      if (m?.type === 'hello') { this.hello = m; const w = this.helloWaiters; this.helloWaiters = []; for (const f of w) f(); }
       if (!m || typeof m !== 'object' || m.type === 'pong' || m.type === 'hello') return;
       try { this.onMsg(m); } catch (e) { console.error('[ccc] bad frame', m?.type, e); }
     };
@@ -505,33 +515,46 @@ function upFrame(id: number, offset: number, data: ArrayBuffer): Uint8Array<Arra
   b.set(new Uint8Array(data), 13);
   return b;
 }
-/** Thrown when the upload should go over HTTP instead (no direct socket, or it went away for good). */
+/** Thrown when the upload should go over HTTP instead (no direct socket for good, or the box can't spool it now). */
 class UseHttp extends Error {}
+/** Refusals from the spool, not from the upload itself: HTTP may still take the file. */
+const SPOOL_BUSY = new Set([429, 503, 507]);
 /**
  * Upload `file` over the direct socket, with progress. null: there's no direct socket (or it went to Funnel
- * mid-file): the caller uploads over HTTP. An error the box gave (too big, no such agent) is thrown as ApiError.
+ * mid-file, or the box can't spool it now): the caller uploads over HTTP. An error the upload itself got (too big,
+ * no such agent) is thrown as ApiError.
  */
 export async function directUpload(agentId: string, file: Blob, name: string, onProgress: (p: number) => void): Promise<Upload | null> {
-  if (!directOn || !direct.open || !direct.hello?.upload) return null;
-  let token: string | null = null;
-  let offset = 0;
-  for (let attempt = 0; ; attempt++) {
+  if (!directOn || !direct.open || !file.size) return null;
+  if (!(await direct.whenHello(Math.max(5000, 2 * rtt)))?.upload) return null;
+  const st = { token: null as string | null, offset: 0 };
+  // Whatever happens, an upload the page gives up on doesn't keep its space on the box until it expires.
+  const abandon = () => { if (st.token && direct.open) direct.send({ type: 'up.cancel', token: st.token }); };
+  let tries = 0;
+  for (;;) {
     // Wait out a dropped socket (the page reconnects on its own); a fall-back to Funnel means HTTP from here.
-    if (!direct.open && !(await directReady(Math.max(30_000, 4 * rtt)))) return null;
-    if (!direct.hello?.upload) return null;
+    if (!direct.open && !(await directReady(Math.max(30_000, 4 * rtt)))) { abandon(); return null; }
+    if (!(await direct.whenHello(Math.max(5000, 2 * rtt)))?.upload) { abandon(); return null; }
+    const before = st.offset;
     try {
-      return await uploadOnce(agentId, file, name, onProgress, token, offset, (t, o) => { token = t; offset = o; });
+      return await uploadOnce(agentId, file, name, onProgress, st);
     } catch (e) {
-      if (e instanceof UseHttp) return null;
-      if (!(e instanceof ApiError) || e.status !== 0 || attempt >= 5) throw e;
-      // The socket went: try again on the next one, from what the box acknowledged.
+      if (e instanceof UseHttp) { abandon(); return null; }
+      if (!(e instanceof ApiError)) { abandon(); throw e; }
+      if (e.status === 410) { st.token = null; st.offset = 0; } // the box forgot it (restarted, or too long ago): from the start
+      else if (SPOOL_BUSY.has(e.status)) { abandon(); return null; }
+      else if (e.status !== 0) { abandon(); throw e; }
+      // The socket went (status 0): carry on from what the box acknowledged. Give up only after drops in a row
+      // that moved nothing; a long file on a shaky link may drop many times and still get there.
+      tries = st.offset > before ? 0 : tries + 1;
+      if (tries >= 4) { abandon(); throw e; }
     }
   }
 }
-function uploadOnce(agentId: string, file: Blob, name: string, onProgress: (p: number) => void, token: string | null, from: number, keep: (token: string, offset: number) => void): Promise<Upload> {
+function uploadOnce(agentId: string, file: Blob, name: string, onProgress: (p: number) => void, st: { token: string | null; offset: number }): Promise<Upload> {
   const id = ++upId >>> 0;
   return new Promise<Upload>((resolve, reject) => {
-    let done = false, sentAt = 0, acked = from;
+    let done = false, sentAt = 0, acked = st.offset;
     const base = rtt; // the round trip measured before our chunks started to share the link
     let stall: ReturnType<typeof setTimeout> | null = null;
     const finish = (err: unknown, up?: Upload) => {
@@ -545,8 +568,15 @@ function uploadOnce(agentId: string, file: Blob, name: string, onProgress: (p: n
     const watch = setInterval(() => { if (!direct.open || direct.ws !== ws0) finish(directOn ? new ApiError(0, 'connection lost') : new UseHttp()); }, 250);
     const armStall = () => {
       if (stall) clearTimeout(stall);
-      // No acknowledgement for this long while the socket still looks open: treat it as lost and resume.
-      stall = setTimeout(() => finish(new ApiError(0, 'no answer')), Math.max(DEAD_MS, 4 * base));
+      let buf = direct.buffered;
+      const check = () => {
+        // Our own chunk still draining out is the link being slow, not the box being silent: keep waiting.
+        const b = direct.buffered;
+        if (b > 0 && b < buf) { buf = b; stall = setTimeout(check, Math.max(DEAD_MS, 4 * base)); return; }
+        upChunk = UP_MIN; // whatever size we were sending was too much for this link
+        finish(new ApiError(0, 'no answer'));
+      };
+      stall = setTimeout(check, Math.max(DEAD_MS, 4 * base));
     };
     const next = async () => {
       if (done) return;
@@ -559,6 +589,7 @@ function uploadOnce(agentId: string, file: Blob, name: string, onProgress: (p: n
       if (!direct.sendBinary(upFrame(id, at, data))) { finish(new ApiError(0, 'connection lost')); return; }
       armStall();
     };
+    const go = () => { next().catch((e) => finish(e instanceof Error ? e : new Error(String(e)))); };
     uploads.set(id, (m) => {
       if (done) return;
       if (m.type === 'up.err') { finish(new ApiError(Number(m.status) || 500, String(m.error ?? 'upload failed'))); return; }
@@ -569,21 +600,21 @@ function uploadOnce(agentId: string, file: Blob, name: string, onProgress: (p: n
         return;
       }
       if (m.type !== 'up.ack') return;
-      if (typeof m.token === 'string') { token = m.token; }
+      if (typeof m.token === 'string') st.token = m.token;
       const off = Number(m.offset) || 0;
       if (sentAt && off > acked) {
         // Link speed from this chunk: its bytes over the time they took, less one round trip. Next chunk ≈ 250 ms of it.
-        const secs = Math.max((performance.now() - sentAt - base) / 1000, (performance.now() - sentAt) / 4000, 0.005);
+        const ms = performance.now() - sentAt;
+        const secs = Math.max((ms - base) / 1000, ms / 4000, 0.005);
         const bw = (off - acked) / secs;
         upChunk = Math.round(Math.min(UP_MAX, Math.max(UP_MIN, upChunk * 0.5 + bw * UP_SLICE_S * 0.5)));
         sentAt = 0;
       }
-      acked = off;
-      keep(token!, acked);
+      acked = off; st.offset = off;
       onProgress(file.size ? Math.min(0.99, acked / file.size) : 0.99);
-      void next();
+      go();
     });
-    direct.send({ type: 'up.start', id, agent: agentId, name, ctype: file.type || 'application/octet-stream', size: file.size, ...(token ? { token } : {}) });
+    direct.send({ type: 'up.start', id, agent: agentId, name, ctype: file.type || 'application/octet-stream', size: file.size, ...(st.token ? { token: st.token } : {}) });
     armStall();
   });
 }
