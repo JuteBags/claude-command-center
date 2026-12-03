@@ -753,6 +753,9 @@ textarea:focus, input:not([type="checkbox"]):focus { border-color: var(--border-
   .composer-row { padding-left: 0; gap: 4px; }
   .composer-tools:empty { display: none; }
   .composer-tools .chip { height: 34px; }
+  .composer.tall { flex-wrap: wrap; }
+  .composer.tall textarea { flex: 1 0 100%; order: -1; }
+  .composer.tall .composer-row { flex: 1; justify-content: flex-end; }
   .send { width: 40px; height: 40px; }
 
   /* while typing, a docked request shrinks to its title so the conversation stays visible */
@@ -1038,8 +1041,6 @@ textarea:focus, input:not([type="checkbox"]):focus { border-color: var(--border-
 .fx-actions .link-btn.small { font-size: 12.5px; }
 
 /* Text Claude put back into its input box after Stop: shown so it is never lost silently. */
-.draft-card { border: 1px solid var(--border); border-radius: var(--r-sm); padding: 10px 12px; margin: 0 0 8px; background: var(--side); display: flex; flex-direction: column; gap: 6px; }
-.draft-text { white-space: pre-wrap; max-height: 30vh; overflow-y: auto; overflow-wrap: anywhere; }
 .voice-pending { display: inline-flex; align-items: center; gap: 6px; }
 
 /* Messages between agents: a quiet peer style, neither the owner's bubble nor the agent's reply. */

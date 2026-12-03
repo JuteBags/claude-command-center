@@ -71,7 +71,8 @@ async function act<T>(p: Promise<T>): Promise<T> {
 export const api = {
   create: (b: { name: string; cwd?: string; mode?: PermissionMode; model?: string | null; prompt?: string; mkdir?: boolean }) =>
     act(call<AgentView>('POST', '/api/agents', b)),
-  send: (id: string, text: string) => act(call('POST', `/api/agents/${enc(id)}/send`, { text })),
+  /** `replace`: from the composer, which mirrors Claude's input box: the server empties the box first. */
+  send: (id: string, text: string, replace = false) => act(call('POST', `/api/agents/${enc(id)}/send`, replace ? { text, replace } : { text })),
   key: (id: string, key: string) => act(call('POST', `/api/agents/${enc(id)}/key`, { key })),
   draft: (id: string, action: 'send' | 'discard') => act(call('POST', `/api/agents/${enc(id)}/draft`, { action })),
   /** Wake (or reopen) an agent. Errors read "Couldn't wake <name>: <reason>", one line. */
@@ -146,7 +147,7 @@ export const api = {
    * transcribed it: `heard` is the text ('' = nothing understood), `submitted` whether it went in as a message.
    * Only when state.config.voice is true (the Linux box); 501 otherwise.
    */
-  async voice(id: string, wav: Blob, draft?: { text: string; attach: string[] } | null): Promise<{ heard: string; submitted: boolean; queued?: boolean; merged?: boolean }> {
+  async voice(id: string, wav: Blob, draft?: { text: string; attach: string[] } | null): Promise<{ heard: string; submitted: boolean; queued?: boolean; merged?: boolean; held?: boolean }> {
     if (getState().demo) return { heard: '(demo) voice note', submitted: true };
     const q = draft && (draft.text || draft.attach.length) ? `?draft=${encodeURIComponent(JSON.stringify(draft))}` : '';
     const r = await fetch(`/api/agents/${enc(id)}/voice${q}`, {

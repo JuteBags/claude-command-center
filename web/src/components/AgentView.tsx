@@ -5,6 +5,7 @@ import { api, attachmentText, loadChat, setFocus, type Upload } from '../api.ts'
 import { getState, pendingApprovals, toast, useStore } from '../store.ts';
 import { MODE_LABEL, MODE_HINT, type AgentView as A, type ChatItem, type PermissionMode } from '../types.ts';
 import { ago, base, byAttention, changes, clock, diffCount, getVoiceSilence, go, kTokens, pendingLabel, waitLabel, prettyActivity, shortPath, statusLine, toolDiff, useMedia, useTick, useVerbosity, useSyncing } from '../util.ts';
+import { insertAt, mirrorBox, type Span } from '../sync.ts';
 import { Avatar } from './Avatar.tsx';
 import { ApprovalCard, DialogCard, Diff } from './Cards.tsx';
 import { Icon } from './Icon.tsx';
@@ -162,7 +163,6 @@ export function AgentView({ id, pane, desktop }: { id: string; pane: Pane; deskt
               {mine.map((a, i) => <ApprovalCard key={a.id} a={a} agent={agent} compact={v !== 'detailed' && i > 0} hotkeys={desktop && i === 0} timeoutSec={timeout} />)}
               {agent.dialog && !mine.length ? <DialogCard key={agent.dialog.key} agent={agent} dialog={agent.dialog} /> : null}
               {!mine.length && !agent.dialog ? <NextUp current={agent.id} /> : null}
-              {agent.draft ? <DraftCard agent={agent} /> : null}
               <Composer agent={agent} desktop={desktop} onQueued={onQueued} dropPending={dropPending} />
             </div>
           ) : null}
@@ -231,30 +231,6 @@ function dur(ms: number) {
 
 /** A message sent while the agent can't take it yet; `voice` is a voice note still being written down. */
 interface Pending { text: string; at: number; voice?: boolean }
-
-/** After an interrupt, Claude puts the prompts it had queued back into its input box: never drop them silently. */
-function DraftCard({ agent }: { agent: A }) {
-  const [busy, setBusy] = useState(false);
-  const act = async (action: 'send' | 'discard', edit = false) => {
-    const text = agent.draft ?? '';
-    setBusy(true);
-    try {
-      await api.draft(agent.id, action);
-      if (edit) window.dispatchEvent(new CustomEvent('ccc:compose', { detail: { agentId: agent.id, text } }));
-    } catch { /* toasted by the data layer */ } finally { setBusy(false); }
-  };
-  return (
-    <div className="draft-card" role="status">
-      <p className="faint small">Returned to Claude's input box after Stop</p>
-      <p className="draft-text">{agent.draft}</p>
-      <div className="actions tight">
-        <button className="btn small primary" disabled={busy} onClick={() => void act('send')}>Send</button>
-        <button className="btn small" disabled={busy} onClick={() => void act('discard', true)}>Edit</button>
-        <button className="btn small ghost" disabled={busy} onClick={() => void act('discard')}>Discard</button>
-      </div>
-    </div>
-  );
-}
 
 function Chat({ items, agent, pending = [], starting, onWake }: { items: ChatItem[] | undefined; agent: A; pending?: Pending[]; starting?: boolean; onWake?: () => void }) {
   const scroller = useRef<HTMLDivElement>(null);
@@ -609,8 +585,36 @@ function Composer({ agent, desktop, onQueued, dropPending }: { agent: A; desktop
   const [sending, setSending] = useState(false);
   useEffect(() => { try { sessionStorage.setItem(key, text); } catch { /* ignore */ } }, [key, text]);
   useEffect(() => { setText(() => { try { return sessionStorage.getItem(key) ?? ''; } catch { return ''; } }); }, [key]);
+  // Claude's own input box, mirrored: text put back after Esc, typed in the Terminal or pulled up with ↑ lands
+  // here. Not while a voice note is being taken (its words show in the voice bar).
+  // The box text last mirrored is kept with the draft, so a reload knows what it already has.
+  const boxKey = `${key}.box`;
+  const boxSeen = useRef<string | null>(null);
+  const boxSpan = useRef<Span | null>(null); // where the mirrored box text sits in the composer
+  const restoreCaret = useRef<number | null>(null);
+  const box = agent.input ?? '';
+  const voiceActive = useRef(false);
+  useEffect(() => { try { boxSeen.current = sessionStorage.getItem(boxKey); } catch { boxSeen.current = null; } }, [boxKey]);
+  useEffect(() => {
+    if (voiceActive.current) return;
+    const last = boxSeen.current;
+    boxSeen.current = box;
+    try { sessionStorage.setItem(boxKey, box); } catch { /* full */ }
+    const el = ta.current;
+    const focused = !!el && document.activeElement === el;
+    const cursor = focused ? el!.selectionStart : undefined;
+    setText((t) => {
+      // The span says where the box text sits in the composer, so Terminal edits (Backspace, Ctrl-W, ↑)
+      // replace exactly that part and never touch the owner's own text.
+      const r = mirrorBox(t, last, box, cursor ?? t.length, boxSpan.current);
+      boxSpan.current = r.span;
+      if (r.text !== t && focused) restoreCaret.current = r.cursor;
+      return r.text;
+    });
+  }, [box, agent.id]);
   useLayoutEffect(() => {
     const el = ta.current; if (!el) return;
+    if (restoreCaret.current !== null) { const c = restoreCaret.current; restoreCaret.current = null; try { el.setSelectionRange(c, c); } catch { /* gone */ } }
     el.style.height = 'auto';
     el.style.height = `${Math.min(el.scrollHeight, Math.round(innerHeight * 0.4))}px`;
   }, [text]);
@@ -644,10 +648,9 @@ function Composer({ agent, desktop, onQueued, dropPending }: { agent: A; desktop
     setText(''); setFiles([]);
     navigator.vibrate?.(8);
     const asleepNow = agent.status === 'closed' || agent.status === 'starting';
-    // Held behind text Claude put back after Stop: show it waiting, like a message sent to a busy agent.
-    const held = !!agent.draft;
-    if (asleepNow || busy || held) onQueued?.(t);
-    try { await api.send(agent.id, t); if (busy || held) toast(held ? `Waits until you send or discard the returned text` : `Queued for ${agent.name}`); } catch { setText(t); }
+    if (asleepNow || busy) onQueued?.(t);
+    // The composer is the source of truth: what Claude had in its box is in here too, so it gets replaced.
+    try { await api.send(agent.id, t, true); if (busy) toast(`Queued for ${agent.name}`); } catch { setText(t); }
     ta.current?.focus();
   };
 
@@ -667,11 +670,11 @@ function Composer({ agent, desktop, onQueued, dropPending }: { agent: A; desktop
   }, [agent.id]);
   const onLive = (st: LiveVoiceState) => {
     setVs(st);
-    if (st.state === 'done') { voiceDone(st.heard, st.submitted, st.queued); settleDraft(!!st.merged); }
-    if (st.state === 'error') { voiceDone(); settleDraft(false); }
+    if (st.state === 'done') { voiceDone(st.heard, st.submitted, st.queued); settleDraft(st); }
+    if (st.state === 'error') { voiceDone(); settleDraft(); }
     if (st.state === 'done') {
       setLive(null); setLiveDone(false);
-      toast(!st.heard ? "Didn't catch that" : st.queued ? `Queued: “${st.heard.slice(0, 80)}” · sends after this turn` : st.submitted ? `Sent: “${st.heard.slice(0, 80)}”` : `Heard: “${st.heard.slice(0, 80)}” · it's in the input box`);
+      toast(!st.heard ? "Didn't catch that" : st.held ? `Added: “${st.heard.slice(0, 80)}”` : st.queued ? `Queued: “${st.heard.slice(0, 80)}” · sends after this turn` : st.submitted ? `Sent: “${st.heard.slice(0, 80)}”` : `Heard: “${st.heard.slice(0, 80)}” · it's in the input box`);
     }
     if (st.state === 'error') { setLive(null); setLiveDone(false); toast(st.error || 'Voice note failed', 'error'); }
   };
@@ -680,30 +683,21 @@ function Composer({ agent, desktop, onQueued, dropPending }: { agent: A; desktop
   // says it went out; if nothing was heard, it comes back.
   const voiceDraft = useRef<{ text: string; files: Att[] } | null>(null);
   const draftOf = (d: { text: string; files: Att[] } | null) => (d ? { text: d.text, attach: d.files.filter((f) => f.up).map((f) => attachmentText(f.up!, f.name)) } : null);
-  const holdDraft = () => {
-    const d = voiceDraft.current;
-    if (!d) return;
-    try { sessionStorage.setItem(heldKey, JSON.stringify({ text: d.text, files: d.files.map(({ url: _u, ...f }) => f), at: Date.now() })); } catch { /* full */ }
-    setText(''); setFiles([]);
-  };
-  const settleDraft = (merged: boolean) => {
+  // The composer keeps its text while you talk: the note's words come back and go in where the cursor was.
+  const voiceAt = useRef<number | null>(null);
+  // Where the owner's cursor last was in the composer (tapping the mic takes the focus away first).
+  const caret = useRef<number | null>(null);
+  const settleDraft = (res?: { heard?: string; held?: boolean; merged?: boolean }) => {
     const d = voiceDraft.current;
     voiceDraft.current = null;
+    voiceActive.current = false;
     try { sessionStorage.removeItem(heldKey); } catch { /* ignore */ }
-    if (d && !merged) { setText((t) => (t.trim() ? `${d.text} ${t}` : d.text)); setFiles((f) => [...d.files, ...f]); }
+    if (res?.held && res.heard) {
+      const at = voiceAt.current;
+      setText((t) => { const r = insertAt(t, at ?? t.length, res.heard!); requestAnimationFrame(() => { const el = ta.current; if (el) { el.focus(); el.setSelectionRange(r.cursor, r.cursor); } }); return r.text; });
+    } else if (d && res?.merged) { setText(''); setFiles([]); }
+    voiceAt.current = null;
   };
-  // After a reload mid-note: a held draft that never made it into the conversation comes back.
-  const chatNow = useStore((st) => st.chats[agent.id]);
-  useEffect(() => {
-    if (!chatNow || live || rec || voiceDraft.current) return;
-    let held: { text: string; files: Att[]; at: number } | null = null;
-    try { held = JSON.parse(sessionStorage.getItem(heldKey) ?? 'null'); } catch { /* none */ }
-    if (!held) return;
-    try { sessionStorage.removeItem(heldKey); } catch { /* ignore */ }
-    const probe = held.text.trim().slice(0, 60);
-    const landed = probe && chatNow.some((c) => (c.kind === 'user' || c.kind === 'command') && Date.parse(c.ts) >= held!.at - 5000 && c.text.includes(probe));
-    if (!landed) { setText((t) => (t.trim() ? `${held!.text} ${t}` : held!.text)); setFiles((f) => [...held!.files, ...f]); }
-  }, [!!chatNow]); // eslint-disable-line react-hooks/exhaustive-deps
   // Sustained silence after speech ends the note like tapping send (Settings → Voice notes; per device).
   const autoStop = useRef<(() => void) | null>(null);
   const voiceOpts = () => ({
@@ -716,36 +710,40 @@ function Composer({ agent, desktop, onQueued, dropPending }: { agent: A; desktop
     navigator.vibrate?.(15);
     const ready = files.filter((f) => f.up);
     voiceDraft.current = text.trim() || ready.length ? { text: text.trim(), files: ready } : null;
+    voiceActive.current = true;
+    const el = ta.current;
+    // A textarea keeps its selection after losing focus (tapping the mic blurs it first).
+    voiceAt.current = el ? el.selectionStart : caret.current ?? text.length;
     try { setVs({ state: 'preparing' }); setLive(await startLiveVoice(agent.id, onLive, voiceOpts())); return; }
     catch { setVs(null); /* no live connection: record, then upload */ }
     try { setRec(await startRecording(voiceOpts())); }
-    catch (e: any) { voiceDraft.current = null; toast(e?.name === 'NotAllowedError' ? 'Microphone blocked. Allow it in the browser to send voice notes.' : 'Could not start the microphone', 'warn'); }
+    catch (e: any) { voiceDraft.current = null; voiceActive.current = false; toast(e?.name === 'NotAllowedError' ? 'Microphone blocked. Allow it in the browser to send voice notes.' : 'Could not start the microphone', 'warn'); }
   };
   const sendVoice = async () => {
     if (!rec) return;
     const r = rec; setRec(null); setSending(true);
     voiceQueued();
     const draft = draftOf(voiceDraft.current);
-    holdDraft();
-    let res: { heard: string; submitted: boolean; queued?: boolean; merged?: boolean } | null = null;
+    let res: { heard: string; submitted: boolean; queued?: boolean; merged?: boolean; held?: boolean } | null = null;
     try {
       const wav = await r.stop();
       res = await api.voice(agent.id, wav, draft);
       if (!res.heard) toast("Didn't catch that");
+      else if (res.held) toast(`Added: “${res.heard.slice(0, 80)}”`);
       else if (!res.submitted) toast(`Heard: “${res.heard.slice(0, 80)}” · it's in the input box; finish it in Terminal`);
       else toast(res.queued ? `Queued: “${res.heard.slice(0, 80)}” · sends after this turn` : `Heard: “${res.heard.slice(0, 80)}”`);
-    } catch { /* errors are toasted by the data layer */ } finally { setSending(false); voiceDone(res?.heard, res?.submitted, res?.queued); settleDraft(!!res?.merged); }
+    } catch { /* errors are toasted by the data layer */ } finally { setSending(false); voiceDone(res?.heard, res?.submitted, res?.queued); settleDraft(res ?? undefined); }
   };
 
-  const stopLive = () => { if (live && !liveDone) { live.stop(); setLiveDone(true); voiceQueued(); holdDraft(); navigator.vibrate?.(10); } };
+  const stopLive = () => { if (live && !liveDone) { live.stop(); setLiveDone(true); voiceQueued(); navigator.vibrate?.(10); } };
   autoStop.current = live ? stopLive : rec ? () => void sendVoice() : null;
 
   if (live) {
     return <VoiceBar rec={live} state={vs} sent={liveDone} busy={busy}
-      onCancel={() => { live.cancel(); setLive(null); setLiveDone(false); setVs(null); voiceDone(); settleDraft(false); }}
+      onCancel={() => { live.cancel(); setLive(null); setLiveDone(false); setVs(null); voiceDone(); settleDraft(); }}
       onSend={stopLive} />;
   }
-  if (rec) return <VoiceBar rec={rec} onCancel={() => { rec.cancel(); setRec(null); settleDraft(false); }} onSend={() => void sendVoice()} busy={busy} />;
+  if (rec) return <VoiceBar rec={rec} onCancel={() => { rec.cancel(); setRec(null); settleDraft(); }} onSend={() => void sendVoice()} busy={busy} />;
 
   return (
     <div className="composer-wrap">
@@ -782,12 +780,14 @@ function Composer({ agent, desktop, onQueued, dropPending }: { agent: A; desktop
           <button role="menuitem" onClick={() => { setAttachMenu(false); anyInput.current?.click(); }}><Icon name="folder" size={18} /><span>Any file</span><span className="faint small push">video, audio, zip…</span></button>
         </div>
       ) : null}
-      <form className="composer" onSubmit={(e) => { e.preventDefault(); void send(); }}>
+      {/* Long or multi-line text (a put-back prompt) gets the full width, the buttons go below it. */}
+      <form className={`composer${text.includes('\n') || text.length > 60 ? ' tall' : ''}`} onSubmit={(e) => { e.preventDefault(); void send(); }}>
         <button type="button" className={`icon-btn attach ${attachMenu ? 'on' : ''}`} onClick={() => setAttachMenu(!attachMenu)} aria-label="Attach" aria-expanded={attachMenu} title="Attach"><Icon name="plus" size={20} /></button>
         <input ref={imageInput} type="file" accept="image/*" multiple hidden onChange={(e) => { if (e.target.files) void attach(e.target.files); e.target.value = ''; }} />
         <input ref={pdfInput} type="file" accept="application/pdf" multiple hidden onChange={(e) => { if (e.target.files) void attach(e.target.files); e.target.value = ''; }} />
         <input ref={anyInput} type="file" multiple hidden onChange={(e) => { if (e.target.files) void attach(e.target.files); e.target.value = ''; }} />
-        <textarea ref={ta} rows={1} value={text} onChange={(e) => setText(e.target.value)}
+        <textarea ref={ta} rows={1} value={text} onChange={(e) => { setText(e.target.value); caret.current = e.target.selectionStart; }}
+          onSelect={(e) => { caret.current = e.currentTarget.selectionStart; }}
           onPaste={(e) => { const fl = Array.from(e.clipboardData.files); if (fl.length) { e.preventDefault(); void attach(fl); } }}
           placeholder={asleep ? `Message wakes ${agent.name}` : busy ? `Queue a message for ${agent.name}` : `Message ${agent.name}`}
           aria-label={`Message ${agent.name}`} enterKeyHint={coarse ? 'enter' : 'send'}
