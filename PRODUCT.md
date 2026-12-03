@@ -79,7 +79,7 @@ It is self-hosted on a private network with no third-party relay, and there is n
 5. **Honest state.** Never claim done, sent or allowed until the box confirms it. Never auto-approve.
 
 ## Accessibility & Inclusion
-- Readable in bright sunlight and in a dark room, which rules out low-contrast-only themes. WCAG AA contrast is the floor.
+- Readable in bright sunlight and in a dark room. The owner does **not** want a light mode (confirmed 3 Dec 2026): one dark theme whose contrast holds up outdoors. WCAG AA is the floor.
 - Touch targets of 44 px or more.
 - Must work with the soft keyboard open (the layout resizes).
 - Reduced motion is respected.
