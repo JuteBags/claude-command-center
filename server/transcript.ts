@@ -72,7 +72,8 @@ const COMPACT_RE = /^\s*This session is being continued from a previous conversa
 /** The plain text of a user record's content (a string, or text blocks). */
 /** Claude records a bracketed paste as <pasted_content id="…">text</pasted_content id="…">: show just the text. */
 export function unwrapPastes(t: string): string {
-  return t.replace(/<pasted_content id="[^"]*">\n?([\s\S]*?)\n?<\/pasted_content(?: id="[^"]*")?>/g, '$1');
+  const out = t.replace(/<pasted_content id="[^"]*">\s*([\s\S]*?)\s*<\/pasted_content(?: id="[^"]*")?>/g, '$1');
+  return out === t ? t : out.trim();
 }
 
 function userText(content: unknown): string {

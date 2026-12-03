@@ -5,7 +5,7 @@ import { api, attachmentText, loadChat, setFocus, type Upload } from '../api.ts'
 import { getState, pendingApprovals, toast, useStore } from '../store.ts';
 import { MODE_LABEL, MODE_HINT, type AgentView as A, type ChatItem, type PermissionMode } from '../types.ts';
 import { ago, base, byAttention, changes, clock, diffCount, getVoiceSilence, go, kTokens, pendingLabel, waitLabel, prettyActivity, shortPath, statusLine, toolDiff, useMedia, useTick, useVerbosity, useSyncing } from '../util.ts';
-import { insertAt, mirrorBox } from '../sync.ts';
+import { insertAt, mirrorBox, type Span } from '../sync.ts';
 import { Avatar } from './Avatar.tsx';
 import { ApprovalCard, DialogCard, Diff } from './Cards.tsx';
 import { Icon } from './Icon.tsx';
@@ -590,7 +590,7 @@ function Composer({ agent, desktop, onQueued, dropPending }: { agent: A; desktop
   // The box text last mirrored is kept with the draft, so a reload knows what it already has.
   const boxKey = `${key}.box`;
   const boxSeen = useRef<string | null>(null);
-  const mirrorAt = useRef<number | null>(null); // where mirrored keys go next, until the owner moves the caret
+  const boxSpan = useRef<Span | null>(null); // where the mirrored box text sits in the composer
   const restoreCaret = useRef<number | null>(null);
   const box = agent.input ?? '';
   const voiceActive = useRef(false);
@@ -602,12 +602,13 @@ function Composer({ agent, desktop, onQueued, dropPending }: { agent: A; desktop
     try { sessionStorage.setItem(boxKey, box); } catch { /* full */ }
     const el = ta.current;
     const focused = !!el && document.activeElement === el;
-    // Keys typed in the Terminal one by one keep going in at the same place: continue from where the last one
-    // went (React has already moved the DOM caret to the end by the time the next update comes).
-    const cursor = focused ? (mirrorAt.current ?? el!.selectionStart) : undefined;
+    const cursor = focused ? el!.selectionStart : undefined;
     setText((t) => {
-      const r = mirrorBox(t, last, box, cursor ?? t.length);
-      if (r.text !== t && focused) { mirrorAt.current = r.cursor; restoreCaret.current = r.cursor; }
+      // The span says where the box text sits in the composer, so Terminal edits (Backspace, Ctrl-W, ↑)
+      // replace exactly that part and never touch the owner's own text.
+      const r = mirrorBox(t, last, box, cursor ?? t.length, boxSpan.current);
+      boxSpan.current = r.span;
+      if (r.text !== t && focused) restoreCaret.current = r.cursor;
       return r.text;
     });
   }, [box, agent.id]);
@@ -785,9 +786,8 @@ function Composer({ agent, desktop, onQueued, dropPending }: { agent: A; desktop
         <input ref={imageInput} type="file" accept="image/*" multiple hidden onChange={(e) => { if (e.target.files) void attach(e.target.files); e.target.value = ''; }} />
         <input ref={pdfInput} type="file" accept="application/pdf" multiple hidden onChange={(e) => { if (e.target.files) void attach(e.target.files); e.target.value = ''; }} />
         <input ref={anyInput} type="file" multiple hidden onChange={(e) => { if (e.target.files) void attach(e.target.files); e.target.value = ''; }} />
-        <textarea ref={ta} rows={1} value={text} onChange={(e) => { setText(e.target.value); caret.current = e.target.selectionStart; mirrorAt.current = null; }}
+        <textarea ref={ta} rows={1} value={text} onChange={(e) => { setText(e.target.value); caret.current = e.target.selectionStart; }}
           onSelect={(e) => { caret.current = e.currentTarget.selectionStart; }}
-          onPointerUp={() => { mirrorAt.current = null; }} onBlur={() => { mirrorAt.current = null; }} onKeyUp={(e) => { if (e.key.startsWith('Arrow') || e.key === 'Home' || e.key === 'End') mirrorAt.current = null; }}
           onPaste={(e) => { const fl = Array.from(e.clipboardData.files); if (fl.length) { e.preventDefault(); void attach(fl); } }}
           placeholder={asleep ? `Message wakes ${agent.name}` : busy ? `Queue a message for ${agent.name}` : `Message ${agent.name}`}
           aria-label={`Message ${agent.name}`} enterKeyHint={coarse ? 'enter' : 'send'}

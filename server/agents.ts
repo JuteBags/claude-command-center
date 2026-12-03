@@ -722,7 +722,10 @@ export class AgentManager extends EventEmitter {
 
   /** Texts a "[Pasted text #n]" placeholder may stand for, oldest first. */
   private pasteCandidates(l: Live): string[] {
-    return [...l.pasted, ...l.reader.recentEnqueued].sort((a, b) => a.at - b.at).map((c) => c.text);
+    // Also the owner's recent prompts from the transcript: ↑ in Claude's box brings back a long one as
+    // "[Pasted text #n]", and after a restart CCC no longer remembers what it pasted.
+    const prompts = l.reader.items.filter((i) => i.kind === 'user').slice(-20).map((i) => ({ text: (i as { text: string }).text, at: Date.parse(i.ts) || 0 }));
+    return [...prompts, ...l.pasted, ...l.reader.recentEnqueued].sort((a, b) => a.at - b.at).map((c) => c.text.trim());
   }
 
   private async typeText(id: string, text: string, replace = false) {
