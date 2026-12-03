@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { parseWav, leadIn, RATE } from '../voice.ts';
+import { parseWav, leadIn, voiced, silence, RATE } from '../voice.ts';
 
 function wav(pcm: Buffer, rate = RATE, channels = 1, bits = 16): Buffer {
   const h = Buffer.alloc(44);
@@ -29,4 +29,14 @@ test('lead-in tone is 1.2 s, quiet, and fades in and out', () => {
   for (let i = 0; i < t.length; i += 2) peak = Math.max(peak, Math.abs(t.readInt16LE(i)));
   assert.ok(peak <= 0.2 * 32767 + 1 && peak > 0.15 * 32767);
   assert.equal(t.readInt16LE(0), 0);
+});
+
+test('#26: voiced() counts sound, not silence (an empty read of a note with sound is never "nothing")', () => {
+  assert.equal(voiced(silence(1)), 0);
+  const tone = Buffer.alloc(RATE * 2 / 2); // 0.5 s
+  for (let i = 0; i < tone.length / 2; i++) tone.writeInt16LE(Math.round(3000 * Math.sin(i / 8)), i * 2);
+  assert.equal(voiced(tone), 500);
+  const faint = Buffer.alloc(RATE * 2 / 10); // 0.1 s of hiss well under speech
+  for (let i = 0; i < faint.length / 2; i++) faint.writeInt16LE(i % 2 ? 60 : -60, i * 2);
+  assert.equal(voiced(faint), 0);
 });

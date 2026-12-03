@@ -30,3 +30,18 @@ export function installErrorReporting() {
   window.addEventListener('error', (ev) => { if (ev.error || ev.message) reportError('error', ev.error ?? ev.message); });
   window.addEventListener('unhandledrejection', (ev) => reportError('rejection', ev.reason));
 }
+
+/** Something worth a line in the box's client log that isn't a crash (e.g. why a voice note stopped, #19). */
+export function reportEvent(kind: 'voice', message: string) {
+  try {
+    const now = Date.now();
+    sent = sent.filter((t) => now - t < 60_000);
+    if (sent.length >= 5 || new URLSearchParams(location.search).has('demo')) return;
+    sent.push(now);
+    void fetch('/api/client-error', {
+      method: 'POST', credentials: 'same-origin', keepalive: true,
+      headers: { 'content-type': 'application/json', 'x-ccc': '1' },
+      body: JSON.stringify({ kind, message, route: location.hash || location.pathname, version: appVersion() }),
+    }).catch(() => {});
+  } catch { /* reporting must never throw */ }
+}

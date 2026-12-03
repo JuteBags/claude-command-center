@@ -10,7 +10,7 @@ import type { Config, Secrets } from './config.ts';
 import { PERMISSION_MODES } from './config.ts';
 import type { Store } from './db.ts';
 import type { Pusher } from './push.ts';
-import { AgentManager, HttpError, type VoiceTake } from './agents.ts';
+import { AgentManager, HttpError, MAX_VOICE_SECONDS, type VoiceTake } from './agents.ts';
 import type { ChatDelta } from './transcript.ts';
 import { hostInfo, type HostInfo } from './host.ts';
 import * as files from './files.ts';
@@ -355,14 +355,13 @@ export function startServer(cfg: Config, secrets: Secrets, store: Store, mgr: Ag
     }
     r = /^\/api\/agents\/([^/]+)\/voice$/.exec(p);
     if (m === 'POST' && r) {
-      // Body: a 16 kHz mono 16-bit WAV (the web app converts the phone's recording). Up to 3 minutes.
-      const wav = await readRaw(req, 44 + 180 * 16000 * 2 + 1024);
+      // Body: a 16 kHz mono 16-bit WAV (the web app converts the phone's recording). Up to 10 minutes.
+      const wav = await readRaw(req, 44 + (MAX_VOICE_SECONDS + 5) * 16000 * 2 + 1024);
       let pcm: Buffer;
       try { pcm = parseWav(wav); } catch (e: any) { throw new HttpError(415, e.message); }
-      // The typed draft (and attachment lines) the note continues, if any: ?draft=<JSON {text, attach}>.
-      let draft: { text: string; attach: string[] } | undefined;
-      try { const d = JSON.parse(url.searchParams.get('draft') ?? 'null'); if (d) draft = { text: String(d.text ?? '').slice(0, 20_000), attach: Array.isArray(d.attach) ? d.attach : [] }; } catch { /* none */ }
-      return json(res, 200, await mgr.dictate(decodeURIComponent(r[1]), pcm, 'owner', draft));
+      // ?reason=: what ended the recording (stop, send, cap, silence…), for the log. The words come back unsent.
+      const why = (url.searchParams.get('reason') ?? '').replace(/[^a-z-]/g, '').slice(0, 20) || undefined;
+      return json(res, 200, await mgr.dictate(decodeURIComponent(r[1]), pcm, 'owner', why));
     }
     r = /^\/api\/agents\/([^/]+)\/chat$/.exec(p);
     if (m === 'GET' && r) {
@@ -556,7 +555,9 @@ export function startServer(cfg: Config, secrets: Secrets, store: Store, mgr: Ag
     const say = (m: unknown) => { if (ws.readyState === ws.OPEN) ws.send(JSON.stringify(m)); };
     let take: VoiceTake;
     let ended = false;
-    try { take = mgr.startVoice(agentId, (s) => say({ type: 'voice.state', agentId, ...s })); }
+    // ?retry=1: dictate again the note Claude didn't write down in time (its audio was kept), with no new audio.
+    const onState = (s: unknown) => say({ type: 'voice.state', agentId, ...(s as object) });
+    try { take = url.searchParams.get('retry') === '1' ? mgr.retryVoice(agentId, onState) : mgr.startVoice(agentId, onState); }
     catch (e: any) { say({ type: 'voice.state', agentId, state: 'error', error: e?.message ?? String(e) }); ws.close(); return; }
     // The page closes the socket once it has the result; close it ourselves a little later in case it doesn't.
     void take.result.catch(() => {}).finally(() => setTimeout(() => ws.close(), 2000));
@@ -564,8 +565,7 @@ export function startServer(cfg: Config, secrets: Secrets, store: Store, mgr: Ag
       if (isBinary) { take.push(Buffer.isBuffer(raw) ? raw : Buffer.from(raw as ArrayBuffer)); return; }
       let m: any;
       try { m = JSON.parse(String(raw)); } catch { return; }
-      if (m.type === 'draft') take.draft({ text: String(m.text ?? '').slice(0, 20_000), attach: Array.isArray(m.attach) ? m.attach : [] });
-      else if (m.type === 'end') { ended = true; take.end(); } else if (m.type === 'cancel') take.cancel();
+      if (m.type === 'end') { ended = true; take.end(typeof m.reason === 'string' ? m.reason.slice(0, 20) : undefined); } else if (m.type === 'cancel') take.cancel();
     });
     // A note the owner finished is written down even if the page goes away; one dropped mid-sentence is not.
     ws.on('close', () => { if (!ended) take.cancel(); });

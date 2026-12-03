@@ -136,11 +136,15 @@ export class Screen {
     return HINT_RE.test(t) ? '' : t;
   }
 
-  /** Claude's /voice is recording: the input box shows a level meter (❯ ▁▂▃…) instead of text. */
+  /**
+   * Claude's /voice is recording. Claude draws its voice state in one of two places: right-aligned above the input
+   * box ("listening…", or "● REC" in tap mode), or, when its footer hint row is free, as a hint under the box
+   * ("listening…"). The box itself shows a level meter, then the words so far with the meter at their end.
+   */
   recording(lines = this.lines()): boolean {
     const t = this.inputText(lines);
     if (t !== null && t !== '' && /^[▁▂▃▄▅▆▇█\s]+$/.test(t)) return true;
-    return lines.some((l) => /●\s*REC\b/.test(l));
+    return lines.some((l) => /●\s*REC\b/.test(l) || /^\s{20,}listening…\s*$/.test(l)) || this.footer(lines).some((l) => /(^|\s)listening…/.test(l));
   }
 
   /** Claude lost its microphone (our PulseAudio died mid-recording). */
@@ -148,9 +152,19 @@ export class Screen {
     return lines.some((l) => /dictation stopped: lost the microphone/i.test(l));
   }
 
-  /** Claude is turning a recording into text (the input box holds interim text until this goes away). */
+  /**
+   * Claude is turning a recording into text: "Transcribing…" right-aligned above the box, or "processing…" as the
+   * footer hint under it (the same state, drawn where Claude has room). The box holds interim text until it goes.
+   */
   transcribing(lines = this.lines()): boolean {
-    return lines.some((l) => /^\s{20,}Transcribing…\s*$/.test(l));
+    return lines.some((l) => /^\s{20,}Transcribing…\s*$/.test(l)) || this.footer(lines).some((l) => /(^|\s)(processing|Transcribing)…/.test(l));
+  }
+
+  /** Where Claude is drawing its voice state right now: right-aligned above the box, as the footer hint, or nowhere. */
+  voiceDrawnAt(lines = this.lines()): 'above' | 'footer' | null {
+    if (lines.some((l) => /^\s{20,}(listening|Transcribing)…\s*$/.test(l) || /●\s*REC\b/.test(l))) return 'above';
+    if (this.footer(lines).some((l) => /(^|\s)(listening|processing|Transcribing)…/.test(l))) return 'footer';
+    return null;
   }
 
   /** The status lines under the prompt box (mode, background tasks, cost…). */

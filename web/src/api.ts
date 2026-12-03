@@ -150,13 +150,14 @@ export const api = {
   /** Slash commands this agent understands: built-ins + the user's and project's commands and skills. */
   commands: (id: string) => call<{ name: string; description: string; source: 'built-in' | 'user' | 'project' | 'skill' | 'plugin'; hint?: string }[]>('GET', `/api/agents/${enc(id)}/commands`),
   /**
-   * Send a voice note (a 16 kHz mono WAV from voice.ts) to Claude's own dictation. Resolves when Claude has
-   * transcribed it: `heard` is the text ('' = nothing understood), `submitted` whether it went in as a message.
+   * Dictate a recorded voice note (a 16 kHz mono WAV from voice.ts) with Claude's own dictation. Resolves when
+   * Claude has written it down: `heard` is the text ('' = nothing understood). Nothing is sent: the words go in
+   * the composer. `reason`: what ended the recording (stop, send, cap, silence…), for the box log.
    * Only when state.config.voice is true (the Linux box); 501 otherwise.
    */
-  async voice(id: string, wav: Blob, draft?: { text: string; attach: string[] } | null): Promise<{ heard: string; submitted: boolean; queued?: boolean; merged?: boolean; held?: boolean }> {
-    if (getState().demo) return { heard: '(demo) voice note', submitted: true };
-    const q = draft && (draft.text || draft.attach.length) ? `?draft=${encodeURIComponent(JSON.stringify(draft))}` : '';
+  async voice(id: string, wav: Blob, reason?: string): Promise<{ heard: string; submitted: boolean; held?: boolean; stopped?: string }> {
+    if (getState().demo) return { heard: '(demo) voice note', submitted: false, held: true };
+    const q = reason ? `?reason=${encodeURIComponent(reason)}` : '';
     const r = await fetch(`/api/agents/${enc(id)}/voice${q}`, {
       method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'audio/wav', 'x-ccc': '1' }, body: wav,
     });
