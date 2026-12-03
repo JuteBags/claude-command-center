@@ -535,6 +535,7 @@ export function startServer(cfg: Config, secrets: Secrets, store: Store, mgr: Ag
   // sized: the agent whose terminal this viewer resized (a phone fits it to its screen).
   interface Client { ws: WebSocket; id: string; chans: Set<Chan>; legacy: boolean; term: string | null; sized?: string | null; voice: { rid: string; take: VoiceTake } | null; alive: boolean }
   const clients = new Set<Client>();
+  const RESIZE_GRACE_MS = 3000;
   /**
    * A viewer that resized a terminal is leaving it: put back the configured size, unless someone else still
    * watches (their next fit sizes it). Claude's menus are read from that screen, and the next viewer may be a
@@ -543,8 +544,14 @@ export function startServer(cfg: Config, secrets: Secrets, store: Store, mgr: Ag
   function releaseSize(c: Client) {
     const id = c.sized;
     c.sized = null;
-    if (!id || [...clients].some((o) => o !== c && o.term === id)) return;
-    mgr.resize(id, cfg.terminal.cols, cfg.terminal.rows);
+    if (!id) return;
+    // A moment's grace: the same page often comes straight back on another socket (a reconnect, or the move from
+    // Funnel to the direct channel, where the old socket's close can arrive after the new one's term.sub). Putting
+    // the wide size back in between makes Claude redraw at it, and the phone shows its lines wrapped.
+    setTimeout(() => {
+      if ([...clients].some((o) => o !== c && o.term === id)) return;
+      mgr.resize(id, cfg.terminal.cols, cfg.terminal.rows);
+    }, RESIZE_GRACE_MS).unref();
   }
   const send = (c: Client, msg: unknown) => { if (c.ws.readyState === c.ws.OPEN) c.ws.send(JSON.stringify(msg)); };
   const broadcast = (chan: Chan, msg: unknown) => {
