@@ -17,6 +17,7 @@ class Boundary extends Component<{ children: ReactNode }, { err: Error | null; h
   static getDerivedStateFromError(err: Error) { return { err }; }
   componentDidCatch(err: Error, info: { componentStack?: string | null }) {
     console.error('[ccc] render error', err);
+    if (err.message === CRASH_MSG && crashLeft > 0) crashLeft--;
     reportError('render', err, info.componentStack ?? undefined);
     if (Date.now() - this.healedAt > 30_000) { this.healedAt = Date.now(); void this.retry(); }
   }
@@ -41,17 +42,19 @@ class Boundary extends Component<{ children: ReactNode }, { err: Error | null; h
 }
 import './styles.css';
 
-// Test-only (server started with CCC_TEST_HOOKS=1): window.__cccCrash(n) makes the next n renders throw, to check
-// error reporting and self-heal. n = 1 heals unseen; n = 2 shows the error screen.
+// Test-only (server started with CCC_TEST_HOOKS=1): window.__cccCrash(n) makes rendering throw until the error
+// boundary has caught it n times (React's own retry doesn't count), to check error reporting and self-heal.
+// n = 1: the boundary heals unseen. n = 2: the error screen shows (its Try again then draws normally).
+const CRASH_MSG = 'CCC test hook: forced render error';
 let crashLeft = 0;
 function CrashProbe() {
   useStore((s) => s); // redraw on any change, so a forced crash fires at once
-  if (crashLeft > 0) { crashLeft--; throw new Error('CCC test hook: forced render error'); }
+  if (crashLeft > 0) throw new Error(CRASH_MSG);
   return null;
 }
 (window as any).__cccCrash = (n = 1) => {
   if (!getState().config?.testHooks) return 'test hooks are off (start the server with CCC_TEST_HOOKS=1)';
-  crashLeft = n; setState({}); return `next ${n} render(s) throw`;
+  crashLeft = n; setState({}); return `rendering throws until the error boundary has caught it ${n} time(s)`;
 };
 installErrorReporting();
 
