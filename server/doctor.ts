@@ -89,9 +89,10 @@ export async function doctor(opts: { ci?: boolean } = {}): Promise<Check[]> {
       'the box needs a public IPv4 address; or set "dataHost" in config.json');
     const st = disk.state;
     const cert = host ? currentCert(disk.paths, host) : null;
-    const certInfo = cert ? `valid until ${new Date(cert.notAfter).toISOString().slice(0, 10)}`
-      : st.lastError ? `none: ${st.lastError}${st.nextTry ? ` (next try ${new Date(st.nextTry).toISOString()})` : ''}` : 'none yet';
-    add('direct channel: certificate', host ? !!cert && cert.notAfter > Date.now() : null, certInfo, 'the daemon gets it by itself; the error above is the CA\'s own words');
+    const retry = st.lastError ? `${st.lastError}${st.nextTry ? ` (next try ${new Date(st.nextTry).toISOString()})` : ''}` : '';
+    const certInfo = cert ? `valid until ${new Date(cert.notAfter).toISOString().slice(0, 10)}${retry ? `; renewing failed: ${retry}` : ''}`
+      : retry ? `none: ${retry}` : 'none yet';
+    add('direct channel: certificate', host ? !!cert && cert.notAfter > Date.now() && !retry : null, certInfo, 'the daemon gets it by itself; the error above is the CA\'s own words');
     const site = ['/etc/nginx/sites-enabled/zz-ccc-data', '/etc/nginx/conf.d/zz-ccc-data.conf'].find((f) => fs.existsSync(f));
     add('direct channel: nginx site (zz-ccc-data)', !!site, site ?? 'not installed', 'sudo scripts/box-install.sh --data-channel');
     if (linux) {

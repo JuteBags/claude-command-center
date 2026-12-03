@@ -140,6 +140,8 @@ export interface DataStatus {
 }
 
 const HOUR = 3600_000;
+/** The hook copies a new certificate within seconds; after this long unserved, it is a problem. */
+const UNSERVED_MS = 10 * 60_000;
 /**
  * Keeps the channel's name and certificate current, and says when pages may use it. Off unless config.json has
  * dataPort and either dataUrl (manual: as given, nothing checked) or acmeDirectory (auto).
@@ -154,6 +156,8 @@ export class DataChannel {
   private log: (m: string) => void;
   private problem: (title: string, body: string) => void;
   private lastProblem = '';
+  /** Since when a certificate is on disk but the proxy doesn't serve it (the hook or site missing, or not run yet). */
+  private unservedSince: number | null = null;
   /** Extra CA to trust (tests: Pebble's) for the ACME server's TLS, and for the served-certificate check. */
   private acmeCa?: string; private trustCa?: string;
 
@@ -204,7 +208,10 @@ export class DataChannel {
       }
       const host = this.st.host;
       if (!host) { this.st.ready = false; this.st.url = null; this.raise('no address', `The direct channel has no address: ${this.st.ipWhy ?? 'unknown'}. Pages use Funnel.`); return; }
-      this.st.url = `wss://${host}${this.cfg.dataPublicPort === 443 ? '' : `:${this.cfg.dataPublicPort}`}/ws`;
+      const url = `wss://${host}${this.cfg.dataPublicPort === 443 ? '' : `:${this.cfg.dataPublicPort}`}/ws`;
+      // A new name has no certificate served yet: stop telling pages about the channel until it is checked again.
+      if (url !== this.st.url) { if (this.st.ready) this.log(`direct channel not used until ${host} is served`); this.st.ready = false; this.unservedSince = null; }
+      this.st.url = url;
       const dir = directoryUrl(this.cfg.acmeDirectory)!;
       this.st.cert = await ensureCert(this.p, host, dir, acmeIssuer(this.p, dir, this.solver, { ca: this.acmeCa, log: this.log }));
       if (this.st.cert.status === 'issued') this.log(`direct channel: certificate issued for ${host}, valid until ${new Date(this.st.cert.notAfter!).toISOString()}`);
@@ -227,10 +234,19 @@ export class DataChannel {
     const was = this.st.ready;
     this.st.ready = !!pem && this.st.served.ok;
     if (this.st.ready !== was) this.log(`direct channel ${this.st.ready ? `ready: ${this.st.url}` : `not used: ${this.st.served.why}`}`);
-    if (this.st.ready) { this.lastProblem = ''; return; }
     const c = this.st.cert;
-    if (this.st.hookFailed) this.raise('hook', 'Installing the direct channel\'s certificate into nginx failed (journalctl -t ccc-data-tls). Pages use Funnel.');
-    else if (c?.status === 'failed' || c?.status === 'waiting') this.raise('cert', `No certificate for the direct channel yet: ${c.error ?? 'waiting'}. Pages use Funnel.`);
+    const failing = (c?.status === 'failed' || c?.status === 'waiting') && !!c.error;
+    const haveCert = !!pem;
+    if (this.st.ready || !haveCert) this.unservedSince = null;
+    else this.unservedSince ??= Date.now();
+    let problem: [string, string] | null = null;
+    if (this.st.ready) {
+      // Still working on the current certificate, but renewing it fails: say so well before it runs out.
+      if (failing) problem = ['renew', `Renewing the direct channel's certificate failed: ${c!.error}. It works until ${new Date(c!.notAfter ?? 0).toISOString().slice(0, 10)}; CCC keeps trying.`];
+    } else if (this.st.hookFailed) problem = ['hook', 'Installing the direct channel\'s certificate into nginx failed (journalctl -t ccc-data-tls). Pages use Funnel.'];
+    else if (!haveCert && (c?.status === 'failed' || c?.status === 'waiting')) problem = ['cert', `No certificate for the direct channel yet: ${c.error ?? 'waiting'}. Pages use Funnel.`];
+    else if (this.unservedSince && Date.now() - this.unservedSince >= UNSERVED_MS) problem = ['unserved', `The direct channel has its certificate, but nginx isn't serving it: ${this.st.served?.why}. Is the nginx site and its hook installed (ccc doctor)? Pages use Funnel.`];
+    if (problem) this.raise(...problem); else this.lastProblem = '';
   }
 
   /** A problem notification, once per distinct problem (not on every check). */

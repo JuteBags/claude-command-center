@@ -90,6 +90,49 @@ test('off and manual modes need no address or certificate', () => {
   assert.equal(m.url(), 'ws://127.0.0.1:1/ws');
 });
 
+test('problems: a failing renewal while it works, a certificate nginx never serves, a new name', { skip: !hasOpenssl && 'no openssl' }, async () => {
+  const h = fs.mkdtempSync(path.join(home, 'dc-'));
+  const NAME = '192-0-2-20.sslip.io';
+  const tlsDir = path.join(h, 'tls'); fs.mkdirSync(tlsDir, { mode: 0o700 });
+  const c = selfSigned(NAME, tlsDir);
+  fs.copyFileSync(path.join(tlsDir, `${NAME}.crt`), path.join(tlsDir, 'data.crt')); fs.copyFileSync(path.join(tlsDir, `${NAME}.key`), path.join(tlsDir, 'data.key'));
+  const port = await freePort();
+  const proxy = tls.createServer({ key: c.key, cert: c.crt }, (s) => s.end());
+  await new Promise<void>((r) => proxy.listen(port, '127.0.0.1', () => r()));
+  const { defaultConfig } = await import('../config.ts');
+  const cfg = { ...defaultConfig(), dataPort: 1, acmeDirectory: 'https://127.0.0.1:1/dir', dataHost: NAME, dataPublicPort: port };
+  const problems: string[] = [];
+  const dc = new DataChannel(cfg, h, { trustCa: c.crt, problem: (_t, b) => problems.push(b), log: () => {} });
+  const st = (dc as any).st;
+  st.host = NAME; st.url = `wss://${NAME}:${port}/ws`;
+
+  // Served and working, but the renewal fails: one notification (not one per check), and the channel stays on.
+  st.cert = { status: 'failed', error: 'urn:ietf:params:acme:error:connection: boom', notAfter: Date.now() + 86400_000 };
+  await dc.checkServing(); await dc.checkServing();
+  assert.equal(dc.url(), st.url);
+  assert.equal(problems.length, 1); assert.match(problems[0], /Renewing .* boom/);
+
+  // nginx stops serving it: pages leave the channel at once; a notification only after 10 minutes of that.
+  await new Promise<void>((r) => proxy.close(() => r()));
+  st.cert = { status: 'valid', notAfter: Date.now() + 86400_000 };
+  await dc.checkServing();
+  assert.equal(dc.url(), null); assert.equal(problems.length, 1);
+  (dc as any).unservedSince = Date.now() - 11 * 60_000;
+  await dc.checkServing();
+  assert.equal(problems.length, 2); assert.match(problems[1], /isn't serving it: nothing serves/);
+
+  // A new name (the address changed): not used before its own certificate is served, even if the order fails.
+  proxy.listen(port, '127.0.0.1'); await new Promise((r) => proxy.once('listening', r));
+  st.cert = { status: 'valid', notAfter: Date.now() + 86400_000 }; (dc as any).unservedSince = null;
+  await dc.checkServing();
+  assert.equal(dc.url(), st.url);
+  cfg.dataHost = '192-0-2-21.sslip.io';
+  await dc.tick();
+  assert.equal(dc.url(), null);
+  assert.equal(dc.status().url, `wss://192-0-2-21.sslip.io:${port}/ws`);
+  proxy.close();
+});
+
 // ---- the whole loop against Pebble: CCC_PEBBLE=<dir with pebble and pebble-challtestsrv> ----
 const PEBBLE = process.env.CCC_PEBBLE;
 test('end to end against Pebble: the data listener answers the challenge, the proxy serves the certificate, pages are told', { skip: (!PEBBLE || !hasOpenssl) && 'set CCC_PEBBLE to run against Pebble' }, async () => {
