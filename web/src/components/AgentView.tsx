@@ -1,7 +1,7 @@
 // Depth 1: one agent. Header (who, what it's doing), panes Chat · Changes · Terminal, then what waits on
 // you docked above the composer so your thumb finds it in the same place every time.
 import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { api, attachmentText, loadChat, setFocus, type Upload } from '../api.ts';
+import { api, attachmentText, loadChat, loadOlder, setFocus, type Upload } from '../api.ts';
 import { getState, pendingApprovals, toast, useStore } from '../store.ts';
 import { MODE_LABEL, MODE_HINT, type AgentView as A, type ChatItem, type PermissionMode } from '../types.ts';
 import { ago, base, byAttention, changes, clock, diffCount, getVoiceSilence, go, kTokens, pendingLabel, waitLabel, prettyActivity, shortPath, statusLine, toolDiff, useMedia, useTick, useVerbosity, useSyncing } from '../util.ts';
@@ -229,6 +229,9 @@ function dur(ms: number) {
   return m < 60 ? `${m}m ${s % 60 ? `${s % 60}s` : ''}`.trim() : `${Math.floor(m / 60)}h ${m % 60}m`;
 }
 
+/** Turns drawn at first, and added each time the owner scrolls near the top (#27). */
+const WINDOW = 30;
+
 /** A message sent while the agent can't take it yet; `voice` is a voice note still being written down. */
 interface Pending { text: string; at: number; voice?: boolean }
 
@@ -238,12 +241,37 @@ function Chat({ items, agent, pending = [], starting, onWake }: { items: ChatIte
   const [below, setBelow] = useState(false);
   const live = agent.status === 'working' || agent.status === 'starting' || agent.status === 'needs-you';
   const ts = useMemo(() => turns(items ?? [], live), [items, live]);
+  // Only the latest turns are drawn (#27): a long chat paints at once on a phone. Scrolling near the top shows more,
+  // then asks the server for older items when this page holds no more.
+  const more = useStore((s) => !!s.chatMore[agent.id]);
+  const [win, setWin] = useState(WINDOW);
+  const [older, setOlder] = useState(false);
+  /** Set just before turns are added at the top: the row at the top of the screen, and where it was. Each layout until
+   *  the bigger window is drawn puts that row back where it was, so what you were reading never moves. */
+  const anchor = useRef<{ node: Element; y: number; win: number } | null>(null);
+  const pin = (el: HTMLElement, w: number) => {
+    const top = el.getBoundingClientRect().top;
+    const node = [...(el.firstElementChild?.children ?? [])].find((c) => !c.classList.contains('chat-older') && c.getBoundingClientRect().bottom > top + 1);
+    anchor.current = node ? { node, y: node.getBoundingClientRect().top, win: w } : null;
+  };
+  const shown = ts.length > win ? ts.slice(-win) : ts;
 
+  // "New" shows only for something new at the bottom, not for older items put in at the top.
+  const tail = `${items?.[items.length - 1]?.id ?? ''}|${pending.length}`;
+  const lastTail = useRef(tail);
   useLayoutEffect(() => {
     const el = scroller.current; if (!el) return;
-    if (stick.current) el.scrollTop = el.scrollHeight; else setBelow(true);
-  }, [ts.length, items, pending.length]);
-  useLayoutEffect(() => { stick.current = true; const el = scroller.current; if (el) el.scrollTop = el.scrollHeight; }, [agent.id]);
+    const grew = tail !== lastTail.current; lastTail.current = tail;
+    // Only the render that draws the bigger window moves the position (items arriving first change nothing on screen).
+    const a = anchor.current;
+    if (a) {
+      if (a.node.isConnected) el.scrollTop += a.node.getBoundingClientRect().top - a.y;
+      if (a.win === win || !a.node.isConnected) anchor.current = null;
+      return;
+    }
+    if (stick.current) el.scrollTop = el.scrollHeight; else if (grew) setBelow(true);
+  }, [ts.length, items, pending.length, win]);
+  useLayoutEffect(() => { stick.current = true; anchor.current = null; setWin(WINDOW); const el = scroller.current; if (el) el.scrollTop = el.scrollHeight; }, [agent.id]);
   // An image that finishes loading grows the log: stay pinned to the bottom if we were there.
   useEffect(() => {
     const f = () => { const el = scroller.current; if (el && stick.current) el.scrollTop = el.scrollHeight; };
@@ -251,10 +279,24 @@ function Chat({ items, agent, pending = [], starting, onWake }: { items: ChatIte
     return () => window.removeEventListener('ccc:grew', f);
   }, []);
 
+  /** Show earlier turns: more of what's held, or (none left here) the next older page from the server. */
+  const earlier = () => {
+    const el = scroller.current;
+    if (!el || anchor.current || older) return;
+    if (ts.length > win) { pin(el, win + WINDOW); setWin(win + WINDOW); }
+    else if (more) {
+      // Older items land above the window (not drawn yet), then the window grows with the position kept.
+      const target = win + WINDOW;
+      setOlder(true);
+      pin(el, target);
+      void loadOlder(agent.id).finally(() => { setOlder(false); setWin((w) => Math.max(w, target)); });
+    }
+  };
   const onScroll = () => {
     const el = scroller.current!;
     stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
     if (stick.current) setBelow(false);
+    if (el.scrollTop <= 400) earlier();
   };
   const toEnd = () => { const el = scroller.current!; el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' }); setBelow(false); };
 
@@ -269,7 +311,8 @@ function Chat({ items, agent, pending = [], starting, onWake }: { items: ChatIte
             {agent.status === 'closed' && !starting && onWake ? <button className="btn primary" onClick={onWake}><Icon name="power" size={16} />Wake {agent.name}</button> : null}
           </div>
         ) : null}
-        {ts.map((t, i) => <TurnView key={t.id} t={t} agent={agent} running={live && i === ts.length - 1 && !t.done} />)}
+        {items?.length && (ts.length > win || more) ? <button className="chat-older faint small" onClick={earlier} disabled={older}>{older ? <><span className="spin" /> Loading earlier messages…</> : 'Earlier messages'}</button> : null}
+        {shown.map((t, i) => <TurnView key={t.id} t={t} agent={agent} running={live && i === shown.length - 1 && !t.done} />)}
         {pending.map((p) => (
           <div key={p.at} className="msg user pending"><div className="bubble">{p.voice ? <span className="voice-pending"><Icon name="mic" size={15} />{p.text}</span> : <Md text={p.text} fileBase={agent.id} />}</div>
             <span className="faint small pending-note"><span className="spin" />{starting || agent.status === 'closed' ? 'Will send when it’s awake'

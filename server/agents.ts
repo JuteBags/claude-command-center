@@ -1076,11 +1076,19 @@ export class AgentManager extends EventEmitter {
   }
 
   /** What a page that last saw `since` (in `epoch`) is missing from this agent's chat. */
-  chatSince(idOrName: string, since: number, epoch: string | null): ChatSince {
+  chatSince(idOrName: string, since: number, epoch: string | null, limit?: number): ChatSince {
+    return this.reader(idOrName).since(since, epoch, limit);
+  }
+
+  /** Older chat items, before the item `before` (#27: the page asks when the owner scrolls up). */
+  chatOlder(idOrName: string, before: string, limit: number) {
+    return this.reader(idOrName).older(before, limit);
+  }
+
+  private reader(idOrName: string): TranscriptReader {
     const row = this.row(idOrName);
     this.chat(row.id);
-    const r = this.live.get(row.id)?.reader ?? this.history.get(row.id)!;
-    return r.since(since, epoch);
+    return this.live.get(row.id)?.reader ?? this.history.get(row.id)!;
   }
 
   /** Is this final reply text (Stop's last_assistant_message) in the chat yet? */

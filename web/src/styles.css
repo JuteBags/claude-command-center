@@ -1064,3 +1064,6 @@ button.peer-name:hover { text-decoration: underline; }
 /* Every choice visible on a narrow phone, no hidden sideways scroll. */
 .seg.fit { overflow: visible; }
 .seg.fit button { flex: 1 1 0; min-width: 0; padding: 0 4px; }
+/* #27: above the latest turns; scrolling near it (or a tap, for a chat too short to scroll) shows earlier ones. */
+.chat-older { align-self: center; background: none; border: 0; color: inherit; padding: 6px 12px; cursor: pointer; font: inherit; }
+.chat-older:disabled { cursor: default; }

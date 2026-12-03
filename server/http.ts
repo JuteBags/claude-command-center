@@ -368,8 +368,12 @@ export function startServer(cfg: Config, secrets: Secrets, store: Store, mgr: Ag
     if (m === 'GET' && r) {
       // ?since=<seq>&epoch=<e>: only what a page that last saw that seq is missing ({epoch, seq, reset, …}).
       // Without since: the whole chat as a plain array (the CLI and older pages read that).
-      const since = url.searchParams.get('since');
-      if (since !== null) return json(res, 200, mgr.chatSince(decodeURIComponent(r[1]), Number(since) || 0, url.searchParams.get('epoch')));
+      // &limit=N (#27): a reset sends only the latest ~N items, with more:true when older ones exist.
+      // ?before=<item id>&limit=N: the page of items before that one ({items, more}), for scrolling up.
+      const since = url.searchParams.get('since'), before = url.searchParams.get('before');
+      const limit = Math.max(0, Math.min(500, Number(url.searchParams.get('limit')) || 0)) || undefined;
+      if (before !== null) return json(res, 200, mgr.chatOlder(decodeURIComponent(r[1]), before, limit ?? 50));
+      if (since !== null) return json(res, 200, mgr.chatSince(decodeURIComponent(r[1]), Number(since) || 0, url.searchParams.get('epoch'), limit));
       return json(res, 200, mgr.chat(decodeURIComponent(r[1])));
     }
     r = /^\/api\/agents\/([^/]+)\/screen$/.exec(p);
@@ -521,7 +525,9 @@ export function startServer(cfg: Config, secrets: Secrets, store: Store, mgr: Ag
   // before an update keeps working until it reloads.
   type Chan = 'control' | 'chat' | 'term';
   const CHANNELS: Record<string, Chan[]> = { '/ws': ['control', 'chat', 'term'], '/ws/control': ['control'], '/ws/chat': ['chat'], '/ws/term': ['term'] };
-  const wss = new WebSocketServer({ noServer: true, maxPayload: 1_000_000 });
+  // permessage-deflate (#27): chat deltas and catch-ups are JSON, several times smaller compressed on a slow phone link.
+  // Frames under 1 KB (pings, status, most terminal output) go as they are; the voice socket carries PCM and stays plain.
+  const wss = new WebSocketServer({ noServer: true, maxPayload: 1_000_000, perMessageDeflate: { threshold: 1024, zlibDeflateOptions: { level: 6 }, concurrencyLimit: 4 } });
   // sized: the agent whose terminal this viewer resized (a phone fits it to its screen).
   interface Client { ws: WebSocket; id: string; chans: Set<Chan>; legacy: boolean; term: string | null; sized?: string | null; voice: { rid: string; take: VoiceTake } | null; alive: boolean }
   const clients = new Set<Client>();
@@ -587,7 +593,7 @@ export function startServer(cfg: Config, secrets: Secrets, store: Store, mgr: Ag
         if (m.type === 'ping') { send(c, { type: 'pong', t: m.t ?? null }); return; }
         if (has('chat') && m.type === 'chat.since') {
           // A page catching up after a gap or a reconnect: only what it missed, in order with the deltas that follow.
-          try { send(c, { type: 'chat.sync', id: String(m.id), ...mgr.chatSince(String(m.id), Number(m.seq) || 0, typeof m.epoch === 'string' ? m.epoch : null) }); }
+          try { send(c, { type: 'chat.sync', id: String(m.id), ...mgr.chatSince(String(m.id), Number(m.seq) || 0, typeof m.epoch === 'string' ? m.epoch : null, Math.min(500, Number(m.limit) || 0) || undefined) }); }
           catch (e: any) { send(c, { type: 'chat.sync.error', id: String(m.id), error: e?.message ?? 'error' }); }
           return;
         }
