@@ -755,6 +755,32 @@ export class AgentManager extends EventEmitter {
     this.emitAgent(row.id);
   }
 
+  /**
+   * Change an asleep agent's permission mode or model without waking it (`ccc set`): they apply on its next wake.
+   * An awake one is refused: its running session wouldn't follow (use Shift+Tab or /model in it).
+   */
+  setSettings(idOrName: string, s: { mode?: unknown; model?: unknown }, actor = 'owner'): AgentView {
+    const row = this.row(idOrName);
+    if (this.live.has(row.id)) throw new HttpError(409, `${row.name} is awake: change it there (Shift+Tab for the mode, /model), or close it first`);
+    const patch: Partial<AgentRow> = {};
+    if (s.mode !== undefined) {
+      const mode = String(s.mode) as PermissionMode;
+      if (!PERMISSION_MODES.includes(mode)) throw new HttpError(400, `mode: ${PERMISSION_MODES.join(' | ')}`);
+      if (!this.cfg.allowedModes.includes(mode)) throw new HttpError(403, `mode ${mode} is turned off on this host`);
+      patch.mode = mode;
+    }
+    if (s.model !== undefined) {
+      const model = s.model === null ? '' : String(s.model).trim();
+      if (model && !/^[A-Za-z0-9][A-Za-z0-9._\-\[\]:/]{0,79}$/.test(model)) throw new HttpError(400, 'model: a model name or alias, e.g. sonnet, opus, haiku');
+      patch.model = model || null; // '' or null: Claude's default
+    }
+    if (!Object.keys(patch).length) throw new HttpError(400, 'nothing to change: give a mode and/or a model');
+    this.store.updateAgent(row.id, patch);
+    this.store.audit(actor, 'settings', row.id, patch);
+    this.emitAgent(row.id);
+    return this.view(this.store.agent(row.id)!);
+  }
+
   setPrefs(idOrName: string, prefs: { pinned?: boolean; notify?: boolean; label?: string | null }, actor = 'owner') {
     const row = this.row(idOrName);
     const patch: Partial<AgentRow> = {};
@@ -1256,6 +1282,10 @@ export class AgentManager extends EventEmitter {
   }
 
   private onChat(id: string, added: ChatItem[], updated: ChatItem[], delta: ChatDelta) {
+    // One failed write (the database busy past its timeout, say) must not take the daemon and every agent down.
+    try { this.chatArrived(id, added, delta); } catch (e: any) { console.error(`[ccc] chat update for ${id} failed:`, e?.message ?? e); }
+  }
+  private chatArrived(id: string, added: ChatItem[], delta: ChatDelta) {
     const lw = this.live.get(id);
     if (lw?.replyWait && this.replyIn(lw, lw.replyWait.text)) { clearTimeout(lw.replyWait.timer); lw.replyWait = null; }
     const last = [...added].reverse().find((i) => i.kind === 'assistant');
