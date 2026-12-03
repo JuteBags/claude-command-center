@@ -115,14 +115,14 @@ export function App() {
   const titles = { inbox: 'Inbox', agents: 'Agents', monitor: 'Monitor', files: 'Files', settings: 'Settings' } as const;
 
   const topbar = (
-    <header className="topbar">
+    <header className={`topbar${conn === 'offline' ? ' is-offline' : ''}`}>
       <a className="brand" href="#/inbox" aria-label="CCC, Inbox">
         <Logo size={28} working={working} waiting={needs > 0} />
         <span className="brand-name">CCC</span>
       </a>
       {/* Reconnects are quiet: only a real outage (8 s+) says anything, and only as a word, never a banner. */}
-      <span className={`conn c-${conn}`} title={conn === 'live' ? `Connected to ${host}` : conn === 'offline' ? 'Offline: reconnecting' : 'Connecting'}>
-        {conn === 'offline' ? <><span className="st-dot" />offline</> : demo ? 'demo' : syncing ? <><span className="st-dot sync" />updating…</> : desktop && conn === 'live' ? host : null}
+      <span className={`conn c-${conn}${syncing && conn !== 'offline' && !demo ? ' syncing' : ''}`} title={conn === 'live' ? (syncing ? 'Updating' : `Connected to ${host}`) : conn === 'offline' ? 'Offline: reconnecting' : 'Connecting'}>
+        {conn === 'offline' ? <><span className="st-dot" /><span className="conn-word">offline</span></> : demo ? 'demo' : syncing ? <><span className="st-dot sync" /><span className="conn-word">updating…</span></> : desktop && conn === 'live' ? <span className="conn-word">{host}</span> : null}
       </span>
       <LimitsBar compact />
       <div className="topbar-actions">
