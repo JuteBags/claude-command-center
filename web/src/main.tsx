@@ -5,6 +5,7 @@ import { installErrorReporting, reportError } from './report.ts';
 import { getState, setState, useStore } from './store.ts';
 import { registerServiceWorker } from './push.ts';
 import { App } from './App.tsx';
+import { initAttachments } from './attachments.ts';
 import { Component, type ReactNode } from 'react';
 
 /**
@@ -59,6 +60,8 @@ function CrashProbe() {
 installErrorReporting();
 
 connect();
+// Attachments left in a composer (a reload, the app killed mid-upload): back in their chats, uploads carrying on.
+if (!getState().demo) void initAttachments();
 // Android Chrome offers "Install" through this event; keep it for the Install button in Settings.
 window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); (window as any).__cccInstall = e; window.dispatchEvent(new Event('ccc:installable')); });
 void registerServiceWorker();

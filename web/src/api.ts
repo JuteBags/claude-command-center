@@ -524,10 +524,16 @@ const SPOOL_BUSY = new Set([429, 503, 507]);
  * mid-file, or the box can't spool it now): the caller uploads over HTTP. An error the upload itself got (too big,
  * no such agent) is thrown as ApiError.
  */
-export async function directUpload(agentId: string, file: Blob, name: string, onProgress: (p: number) => void): Promise<Upload | null> {
-  if (!directOn || !direct.open || !file.size) return null;
+export interface UpState { token: string | null; offset: number }
+export async function directUpload(agentId: string, file: Blob, name: string, onProgress: (p: number) => void,
+  o: { state?: UpState; onState?: (s: UpState) => void; signal?: AbortSignal } = {}): Promise<Upload | null> {
+  if (!file.size || o.signal?.aborted) return null;
+  // Just opened (a reload resuming an upload): give the direct socket a moment to come up before using HTTP.
+  if (directOn && !direct.open) await directReady(8000);
+  if (!directOn || !direct.open) return null;
   if (!(await direct.whenHello(Math.max(5000, 2 * rtt)))?.upload) return null;
-  const st = { token: null as string | null, offset: 0 };
+  // `state`: where an earlier try (before a reload) got to: the box carries on from there if it still has it.
+  const st: UpState = { token: o.state?.token ?? null, offset: o.state?.token ? o.state.offset : 0 };
   // Whatever happens, an upload the page gives up on doesn't keep its space on the box until it expires.
   const abandon = () => { if (st.token && direct.open) direct.send({ type: 'up.cancel', token: st.token }); };
   let tries = 0;
@@ -537,8 +543,9 @@ export async function directUpload(agentId: string, file: Blob, name: string, on
     if (!(await direct.whenHello(Math.max(5000, 2 * rtt)))?.upload) { abandon(); return null; }
     const before = st.offset;
     try {
-      return await uploadOnce(agentId, file, name, onProgress, st);
+      return await uploadOnce(agentId, file, name, onProgress, st, o.onState, o.signal);
     } catch (e) {
+      if (o.signal?.aborted) { abandon(); throw new DOMException('cancelled', 'AbortError'); }
       if (e instanceof UseHttp) { abandon(); return null; }
       if (!(e instanceof ApiError)) { abandon(); throw e; }
       if (e.status === 410) { st.token = null; st.offset = 0; } // the box forgot it (restarted, or too long ago): from the start
@@ -551,7 +558,7 @@ export async function directUpload(agentId: string, file: Blob, name: string, on
     }
   }
 }
-function uploadOnce(agentId: string, file: Blob, name: string, onProgress: (p: number) => void, st: { token: string | null; offset: number }): Promise<Upload> {
+function uploadOnce(agentId: string, file: Blob, name: string, onProgress: (p: number) => void, st: UpState, onState?: (s: UpState) => void, signal?: AbortSignal): Promise<Upload> {
   const id = ++upId >>> 0;
   return new Promise<Upload>((resolve, reject) => {
     let done = false, sentAt = 0, acked = st.offset;
@@ -560,12 +567,14 @@ function uploadOnce(agentId: string, file: Blob, name: string, onProgress: (p: n
     const finish = (err: unknown, up?: Upload) => {
       if (done) return; done = true;
       uploads.delete(id); if (stall) clearTimeout(stall);
-      clearInterval(watch);
+      clearInterval(watch); signal?.removeEventListener('abort', onAbort);
       if (err) reject(err); else resolve(up!);
     };
     // The socket closed (or the page fell back to Funnel) under this upload.
     const ws0 = direct.ws;
     const watch = setInterval(() => { if (!direct.open || direct.ws !== ws0) finish(directOn ? new ApiError(0, 'connection lost') : new UseHttp()); }, 250);
+    const onAbort = () => finish(new DOMException('cancelled', 'AbortError'));
+    signal?.addEventListener('abort', onAbort, { once: true });
     const armStall = () => {
       if (stall) clearTimeout(stall);
       let buf = direct.buffered;
@@ -611,6 +620,7 @@ function uploadOnce(agentId: string, file: Blob, name: string, onProgress: (p: n
         sentAt = 0;
       }
       acked = off; st.offset = off;
+      onState?.({ ...st });
       onProgress(file.size ? Math.min(0.99, acked / file.size) : 0.99);
       go();
     });
