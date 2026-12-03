@@ -43,7 +43,7 @@
   --ease: cubic-bezier(.2, .8, .2, 1);
   --safe-b: env(safe-area-inset-bottom, 0px);
   --safe-t: env(safe-area-inset-top, 0px);
-  --glass: rgba(12, 12, 14, .44); --glass-bf: blur(30px) saturate(140%); --solid: #18191c;
+  --glass: rgba(12, 12, 14, .9); --glass-bf: blur(30px) saturate(140%); --solid: #18191c;
   --glass-edge: inset 0 1px 0 rgba(255, 255, 255, .10), 0 0 0 1px rgba(255, 255, 255, .06);
   color-scheme: dark;
 }
@@ -1190,7 +1190,8 @@ body::after { content: ''; position: fixed; inset: 0; z-index: -2; pointer-event
 body::before { content: ''; position: fixed; inset: 0; z-index: -1; pointer-events: none; opacity: .07; background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='3' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 1 0 0 0 0 1 0 0 0 0 1 0 0 0 .9 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E"); background-size: 180px; }
 .agent { background: transparent; }
 .side { border-right-color: var(--border); }
-/* frosted chrome */
+/* frosted chrome. The tint alone keeps text behind a bar unreadable (about 1.4:1) where the blur isn't drawn: some
+   renderers skip it (headless Chromium at 2x skips part of it, even on a plain page). */
 .app.phone .topbar, .app.phone .tabbar, .tabs, .composer {
   background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='3' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 1 0 0 0 0 1 0 0 0 0 1 0 0 0 .22 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E"), var(--glass); background-size: 140px, auto;
   -webkit-backdrop-filter: var(--glass-bf); backdrop-filter: var(--glass-bf); box-shadow: var(--glass-edge);
