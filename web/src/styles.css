@@ -1208,5 +1208,7 @@ body::before { content: ''; position: fixed; inset: 0; z-index: -1; pointer-even
 }
 /* "Update ready": the box runs a newer CCC than this page */
 .update-chip { flex: none; height: 30px; padding: 0 12px; border-radius: var(--r-ctl); background: var(--accent); color: var(--accent-ink); font-size: 13px; font-weight: 600; }
+/* A phone's top bar has no room for both: while an update waits, the chip takes the usage meters' place. */
+@media (max-width: 899px) { .topbar:has(.update-chip) .limits.compact { display: none; } }
 /* The stats line never wraps into the header's buttons on a phone; "last seen" stays in its label (swap 2 redesigns the header). */
 @media (max-width: 899px) { .agent-stats { flex-wrap: nowrap; white-space: nowrap; max-width: 100%; overflow: hidden; } .agent-stats > .faint.small { display: none; } }
