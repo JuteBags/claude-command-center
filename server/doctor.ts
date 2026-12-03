@@ -94,10 +94,10 @@ export async function doctor(opts: { ci?: boolean } = {}): Promise<Check[]> {
       : retry ? `none: ${retry}` : 'none yet';
     add('direct channel: certificate', host ? !!cert && cert.notAfter > Date.now() && !retry : null, certInfo, 'the daemon gets it by itself; the error above is the CA\'s own words');
     const site = ['/etc/nginx/sites-enabled/zz-ccc-data', '/etc/nginx/conf.d/zz-ccc-data.conf'].find((f) => fs.existsSync(f));
-    add('direct channel: nginx site (zz-ccc-data)', !!site, site ?? 'not installed', 'sudo scripts/box-install.sh --data-channel');
+    add('direct channel: nginx site (zz-ccc-data)', !!site, site ?? 'not installed', 'scripts/box-install.sh --data-channel (or: sudo scripts/data-channel/setup.sh install)');
     if (linux) {
       const pathOn = run('systemctl', ['is-enabled', 'ccc-data-tls.path']);
-      add('direct channel: certificate hook (ccc-data-tls.path)', pathOn === 'enabled', pathOn ?? 'not installed', 'sudo scripts/box-install.sh --data-channel');
+      add('direct channel: certificate hook (ccc-data-tls.path)', pathOn === 'enabled', pathOn ?? 'not installed', 'scripts/box-install.sh --data-channel (or: sudo scripts/data-channel/setup.sh install)');
       const failed = hookFailed();
       if (failed !== null) add('direct channel: the hook\'s last run', !failed, failed ? 'failed' : 'ok', 'journalctl -t ccc-data-tls -n 20 shows why');
     }

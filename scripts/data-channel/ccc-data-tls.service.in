@@ -1,0 +1,11 @@
+# Claude Command Center (#29): copy CCC's certificate into nginx (validated, nginx -t, reload, restore on failure).
+[Unit]
+Description=CCC direct data channel: install the certificate into nginx
+After=nginx.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/lib/ccc/ccc-data-tls
+# Every run is in the journal under this tag (journalctl -t ccc-data-tls). A failed run leaves the unit "failed",
+# which `ccc doctor` and CCC's problem notifications check (systemctl is-failed ccc-data-tls.service).
+SyslogIdentifier=ccc-data-tls
