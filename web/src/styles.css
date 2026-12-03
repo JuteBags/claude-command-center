@@ -3,18 +3,18 @@
    amber = needs you, blue = working, green = new result. Agents carry their own hue on their tile. */
 
 :root {
-  --ground: #050506;     /* main canvas (under the backdrop layer) */
-  --side: #0e0f11;       /* list column, segmented controls */
-  --surface: #17181b;    /* cards: matte graphite */
-  --raised: #232428;     /* nested panels, inputs */
-  --hover: #1d1e21;
-  --border: #2a2b2f;
-  --border-strong: #3b3c41;
+  --ground: #0e0f11;     /* main canvas (under the backdrop layer): graphite, not flat black */
+  --side: #131417;       /* list column, segmented controls */
+  --surface: #1c1d21;    /* cards: matte graphite, a step above the field */
+  --raised: #28292e;     /* nested panels, inputs */
+  --hover: #222327;
+  --border: #2f3035;
+  --border-strong: #404147;
   --term-bg: #0a0a0b;
 
   --text: #f3f2ee;
   --muted: #b4b5b9;
-  --faint: #a6a7ac;
+  --faint: #b0b1b6;
 
   --accent: #eeeae2;     /* pearl: the one primary action, focus, active tab */
   --accent-ink: #0a0a0b;
@@ -43,7 +43,7 @@
   --ease: cubic-bezier(.2, .8, .2, 1);
   --safe-b: env(safe-area-inset-bottom, 0px);
   --safe-t: env(safe-area-inset-top, 0px);
-  --glass: rgba(12, 12, 14, .9); --glass-bf: blur(30px) saturate(140%); --solid: #18191c;
+  --glass: rgba(18, 19, 22, .65); --glass-bf: blur(30px) saturate(140%); --solid: #18191c;
   --glass-edge: inset 0 1px 0 rgba(255, 255, 255, .10), 0 0 0 1px rgba(255, 255, 255, .06);
   color-scheme: dark;
 }
@@ -1029,7 +1029,7 @@ textarea:focus, input:not([type="checkbox"]):focus { border-color: var(--border-
 .limits:not(.compact) .lim-bar { flex: 1; width: auto; height: 6px; }
 .lim-bar span { display: block; height: 100%; border-radius: 3px; background: var(--muted); }
 .limit.warm .lim-bar span { background: var(--need); } .limit.hot .lim-bar span { background: var(--bad); }
-.limit.warm .lim-v { color: var(--need); } .limit.hot .lim-v { color: var(--bad); }
+.limit.warm .lim-v { color: var(--need); } .limit.hot .lim-v { color: #ff9f97; } /* red text stays AA on glass */
 .limits.compact .lim-bar { width: 34px; height: 4px; }
 .limits.compact .lim-v { font-size: 11.5px; }
 .limits.compact .lim-k { min-width: 0; font-size: 11px; }
@@ -1186,12 +1186,15 @@ body::after { content: ''; position: fixed; inset: 0; z-index: -2; pointer-event
   background: radial-gradient(85% 38% at 50% -4%, rgba(255,255,255,.13), transparent 70%),
     radial-gradient(60% 40% at 105% 55%, rgba(255,255,255,.05), transparent 70%),
     repeating-linear-gradient(90deg, rgba(255,255,255,.016) 0 1px, transparent 1px 3px),
-    linear-gradient(180deg, #0C0C0E, #050506 60%); }
+    linear-gradient(112deg, transparent 16%, rgba(255,255,255,.045) 26%, transparent 36%, transparent 56%, rgba(255,255,255,.032) 65%, transparent 75%),
+    linear-gradient(180deg, #1a1b1f, #131417 45%, #0f1013); }
 body::before { content: ''; position: fixed; inset: 0; z-index: -1; pointer-events: none; opacity: .07; background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='3' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 1 0 0 0 0 1 0 0 0 0 1 0 0 0 .9 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E"); background-size: 180px; }
 .agent { background: transparent; }
 .side { border-right-color: var(--border); }
-/* frosted chrome. The tint alone keeps text behind a bar unreadable (about 1.4:1) where the blur isn't drawn: some
-   renderers skip it (headless Chromium at 2x skips part of it, even on a plain page). */
+/* Frosted chrome: a 60% graphite tint under a 30px blur. Phones composite on the GPU, which draws the blur at every
+   pixel density (checked at 1x/2x/3x with GPU compositing; only Chromium's software path skips it at 2x+, which is
+   what headless tests use by default). Solid chrome (Settings, or the device asking for less transparency) and
+   browsers without backdrop-filter get opaque bars instead. */
 .app.phone .topbar, .app.phone .tabbar, .tabs, .composer {
   background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='3' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 1 0 0 0 0 1 0 0 0 0 1 0 0 0 .22 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E"), var(--glass); background-size: 140px, auto;
   -webkit-backdrop-filter: var(--glass-bf); backdrop-filter: var(--glass-bf); box-shadow: var(--glass-edge);
@@ -1206,6 +1209,9 @@ body::before { content: ''; position: fixed; inset: 0; z-index: -1; pointer-even
 }
 @media (prefers-reduced-transparency: reduce) {
   .app.phone .topbar, .app.phone .tabbar, .tabs, .composer { -webkit-backdrop-filter: none; backdrop-filter: none; background: var(--solid); }
+}
+html.solid-chrome .app.phone .topbar, html.solid-chrome .app.phone .tabbar, html.solid-chrome .tabs, html.solid-chrome .composer {
+  -webkit-backdrop-filter: none; backdrop-filter: none; background: var(--solid);
 }
 /* "Update ready": the box runs a newer CCC than this page */
 .update-chip { flex: none; height: 30px; padding: 0 12px; border-radius: var(--r-ctl); background: var(--accent); color: var(--accent-ink); font-size: 13px; font-weight: 600; }

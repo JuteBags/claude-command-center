@@ -5,6 +5,9 @@ import { installErrorReporting, reportError } from './report.ts';
 import { getState, setState, useStore } from './store.ts';
 import { registerServiceWorker } from './push.ts';
 import { App } from './App.tsx';
+import { setSolidChrome } from './util.ts';
+
+setSolidChrome();
 import { initAttachments } from './attachments.ts';
 import { pinToVisualViewport } from './viewport.ts';
 import { Component, type ReactNode } from 'react';
