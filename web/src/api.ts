@@ -430,10 +430,12 @@ function probeDirect() {
   direct.start();
 }
 /** Forget the wait and try direct now (the Connection card was tapped, the network changed, the app came back). */
-function retryDirect(why: 'tap' | 'net' | 'visible') {
+function retryDirect(why: 'tap' | 'online' | 'net' | 'visible') {
   if (directOn || getState().demo || !getState().config?.direct) return;
   if (why !== 'tap' && directOffWhy !== 'fail') return; // "off" lasts until the server says otherwise, or a tap
-  if (why === 'visible' && Date.now() - directTriedAt < 30_000) return;
+  // `connection` change also fires when the browser's speed estimate moves, not only on a new network: at most one
+  // try per 30 s from it (and from coming back), so a network that blocks direct isn't probed more than the backoff.
+  if ((why === 'visible' || why === 'net') && Date.now() - directTriedAt < 30_000) return;
   if (why === 'tap') { directBackoff = 0; if (direct.wanted) { direct.kick(); return; } }
   else if (direct.wanted) return; // a try is under way
   directOffUntil = 0; directOffWhy = 'fail';
@@ -775,7 +777,7 @@ document.addEventListener('visibilitychange', () => {
 });
 
 // Back online (Wi-Fi ↔ mobile data) or the page restored from the back/forward cache: reconnect at once.
-window.addEventListener('online', () => { reconnectNow(); retryDirect('net'); });
+window.addEventListener('online', () => { reconnectNow(); retryDirect('online'); });
 // A new network (Wi-Fi to mobile data) may reach the direct address where the last one couldn't: try it now.
 (navigator as any).connection?.addEventListener?.('change', () => retryDirect('net'));
 window.addEventListener('pageshow', (e) => { if ((e as PageTransitionEvent).persisted) reconnectNow(); });
