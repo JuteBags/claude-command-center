@@ -16,7 +16,7 @@
     "dev:web": "vite --config web/vite.config.ts",
     "build": "vite build --config web/vite.config.ts",
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p web/tsconfig.json --noEmit",
-    "test": "node --test server/test/*.test.ts",
+    "test": "node --test server/test/*.test.ts web/test/*.test.ts",
     "ccc": "node bin/ccc.mjs"
   },
   "dependencies": {

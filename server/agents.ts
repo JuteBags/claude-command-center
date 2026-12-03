@@ -80,7 +80,11 @@ ${opts.join(' · ')}`.slice(0, 200),
       ...(quick ? { approvalId: a.id, answers: opts.map((label) => ({ question: q.question, label })) } : {}) };
   }
   const short = a.summary.replace(/s+/g, ' ').slice(0, 110);
-  return { ...base, approvalId: a.id, title: `${name}: allow ${a.tool}?`, body: (risk.length ? `⚠ ${risk.join(', ')}
+  // A risky request is never allowed from a notification (docs/VISUAL.md: Allow is a press-and-hold in the app). It
+  // carries `denyId`, not `approvalId`: this service worker offers Deny only, and an older one, which doesn't know
+  // denyId, offers no buttons at all.
+  const ids = isDangerous(risk as RiskTag[]) ? { denyId: a.id } : { approvalId: a.id };
+  return { ...base, ...ids, title: `${name}: allow ${a.tool}?`, body: (risk.length ? `⚠ ${risk.join(', ')}
 ` : '') + short };
 }
 

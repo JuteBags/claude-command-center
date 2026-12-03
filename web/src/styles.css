@@ -83,7 +83,7 @@ p { margin: 0; }
 .btn:hover:not(:disabled) { background: #444139; }
 .btn:active:not(:disabled) { transform: scale(.97); }
 .btn.primary { background: var(--accent); color: var(--accent-ink); }
-.btn.primary:hover:not(:disabled) { background: #e3876a; }
+.btn.primary:hover:not(:disabled) { background: #fff; }
 .btn.ghost { background: transparent; color: var(--muted); }
 .btn.ghost:hover:not(:disabled) { background: var(--hover); color: var(--text); }
 .btn.small { height: 32px; padding: 0 12px; font-size: 13px; }
@@ -792,6 +792,8 @@ textarea:focus, input:not([type="checkbox"]):focus { border-color: var(--border-
   /* while typing, a docked request shrinks to its title so the conversation stays visible */
   .dock:has(.composer textarea:focus) > .card > :not(.ap-head):not(.dlg-title):not(.card-who) { display: none; }
   .dock:has(.composer textarea:focus) > .card { padding-bottom: 12px; }
+  /* Typing: a docked decision keeps only its title line, so the chat stays visible above the keyboard. */
+  .dock:has(.composer textarea:focus) > .decision-dock section > :not(:first-child) { display: none; }
   .dock > .card { max-height: 52dvh; }
 }
 
@@ -861,6 +863,37 @@ textarea:focus, input:not([type="checkbox"]):focus { border-color: var(--border-
 .wz-summary { display: flex; align-items: center; gap: 14px; padding: 12px 16px; border-radius: 14px; background: var(--side); text-align: left; font-size: 14px; min-width: 0; }
 .wz-summary > span { min-width: 0; }
 .wz-edit { display: flex; flex-direction: column; gap: 12px; padding: 4px 2px; }
+
+/* ---- New agent (swap 5): a frosted bottom sheet, and the pearl pill that opens it ---- */
+/* The blur goes through a variable: Lightning CSS would otherwise keep only the -webkit- half of the pair. */
+.sheet-glass {
+  --sheet-bf: blur(32px) saturate(140%);
+  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='3' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 1 0 0 0 0 1 0 0 0 0 1 0 0 0 .22 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E"), rgba(22, 23, 26, .78); background-size: 140px, auto;
+  -webkit-backdrop-filter: var(--sheet-bf); backdrop-filter: var(--sheet-bf);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .10), 0 0 0 1px rgba(255, 255, 255, .06), 0 -16px 48px rgba(0, 0, 0, .5);
+}
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) { .sheet-glass { background: var(--solid); } }
+@media (prefers-reduced-transparency: reduce) { .sheet-glass { -webkit-backdrop-filter: none; backdrop-filter: none; background: var(--solid); } }
+html.solid-chrome .sheet-glass { -webkit-backdrop-filter: none; backdrop-filter: none; background: var(--solid); }
+.new-task:focus-visible { outline: none; border-color: rgba(255, 255, 255, .24); }
+.new-task { font-size: 16px; line-height: 1.5; min-height: 116px; padding: 12px 14px; border-radius: 18px; background: rgba(0, 0, 0, .28); border-color: rgba(255, 255, 255, .08); }
+.new-sheet .wz-summary { background: rgba(255, 255, 255, .05); }
+.new-sheet .wz-option { background: rgba(255, 255, 255, .06); }
+.new-sheet .wz-option.ghost { background: transparent; }
+.new-sheet .spin { margin-right: 4px; }
+/* Thumb zone (docs/VISUAL.md rule 1): bottom right, just above the tab bar; aligned to the bar where it is centred. */
+.new-pill {
+  position: fixed; z-index: 11; right: max(16px, calc(50% - 280px + 16px)); bottom: calc(78px + var(--safe-b));
+  display: inline-flex; align-items: center; gap: 8px; height: 52px; padding: 0 20px 0 16px; border-radius: 999px;
+  background: var(--accent); color: var(--accent-ink); font-size: 16px; font-weight: 680; letter-spacing: -.01em;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .7), 0 10px 28px rgba(0, 0, 0, .5), 0 0 0 1px rgba(0, 0, 0, .25);
+  transition: transform .14s var(--ease), background .14s var(--ease);
+}
+.new-pill:hover { background: #fff; }
+.new-pill:active { transform: scale(.97); }
+@media (prefers-reduced-motion: reduce) { .new-pill { transition: background .14s; } .new-pill:active { transform: none; } }
+/* The last rows scroll clear of the pill. */
+.app.phone .main.scroll.t-inbox, .app.phone .main.scroll.t-agents { padding-bottom: calc(150px + var(--safe-b)); }
 .wz-foot { padding: 12px 0 calc(16px + var(--safe-b)); display: flex; flex-direction: column; gap: 10px; }
 .wz-where b { color: var(--muted); font-weight: 600; }
 .wz-typepath { display: flex; flex-direction: column; gap: 12px; }
@@ -1150,8 +1183,6 @@ button.peer-name:hover { text-decoration: underline; }
 @media (max-width: 359px) { .app.phone .topbar .brand-name { display: none; } }
 /* Room for the chip on a phone: the usage numbers never shrink (the bars do, then go), "New" is a round + . */
 .topbar .limits.compact .lim-k, .topbar .limits.compact .lim-v { flex: none; }
-.app.phone .topbar .new-btn { width: 34px; height: 34px; padding: 0; justify-content: center; border-radius: 50%; }
-.app.phone .topbar .new-btn .new-word { display: none; }
 .ping-chip { gap: 4px; padding: 0 7px 0 6px; }
 .ping-unit { font-size: 10px; font-weight: 500; color: var(--faint); }
 
