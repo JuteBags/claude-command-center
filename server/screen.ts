@@ -53,7 +53,32 @@ export class Screen {
   write(data: string): Promise<void> {
     return new Promise((r) => this.term.write(data, r));
   }
-  resize(cols: number, rows: number) { this.term.resize(cols, rows); }
+  /**
+   * Resized like tmux: no reflow, rows cut at the new width. With xterm's reflow, a phone narrowing the terminal
+   * re-wrapped what Claude had drawn at the old width, and its full-width rules came back broken across lines in the
+   * snapshot a page gets when it attaches (#41: after the move to the direct channel). Claude redraws its part anyway.
+   * Both steps use xterm internals (there is no option for it without its Windows heuristics, which join lines); if
+   * they ever go away, this falls back to xterm's own reflow.
+   */
+  resize(cols: number, rows: number) {
+    const narrower = cols < this.term.cols;
+    const bufs = this.buffers();
+    for (const b of bufs) try { Object.defineProperty(b, '_isReflowEnabled', { get: () => false, configurable: true }); } catch { /* fall back */ }
+    this.term.resize(cols, rows);
+    if (narrower) this.crop(bufs);
+  }
+  private buffers(): any[] {
+    try { const c = (this.term as any)._core; return [c.buffers.normal, c.buffers.alt].filter(Boolean); } catch { return []; }
+  }
+  private crop(bufs: any[]) {
+    try {
+      const cols = this.term.cols;
+      for (const buf of bufs) {
+        const fill = buf.getNullCell?.();
+        for (let i = 0; i < buf.lines.length; i++) { const l = buf.lines.get(i); if (l && l.length > cols) l.resize(cols, fill); }
+      }
+    } catch { /* see above */ }
+  }
   /** ANSI snapshot to replay into a browser terminal. */
   snapshot(): string { return this.ser.serialize({ scrollback: 1000 }); }
   get cols() { return this.term.cols; }
@@ -63,7 +88,7 @@ export class Screen {
   lines(): string[] {
     const b = this.term.buffer.active;
     const out: string[] = [];
-    for (let i = b.viewportY; i < b.viewportY + this.term.rows; i++) out.push(b.getLine(i)?.translateToString(true) ?? '');
+    for (let i = b.viewportY; i < b.viewportY + this.term.rows; i++) out.push(b.getLine(i)?.translateToString(true, 0, this.term.cols) ?? ''); // a row drawn wider keeps its tail (no reflow): not shown
     return out;
   }
 

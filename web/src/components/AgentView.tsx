@@ -13,6 +13,7 @@ import { Icon } from './Icon.tsx';
 import { reportEvent } from '../report.ts';
 import { Reply } from './Mdx.tsx';
 import { Md } from './Md.tsx';
+import { PingChip } from './Ping.tsx';
 import { Sheet } from './Sheet.tsx';
 import { Files } from './Files.tsx';
 import { AgentStats } from './Usage.tsx';
@@ -130,6 +131,7 @@ export function AgentView({ id, pane, desktop }: { id: string; pane: Pane; deskt
               <button className="icon-btn" onClick={() => step(1)} aria-label="Next agent" title="Next agent  ] "><Icon name="next" size={18} /></button>
             </span>
           ) : null}
+          {!desktop ? <PingChip inHeader /> : null}
           <button className="icon-btn" onClick={() => setMenu(true)} aria-label="Agent menu"><Icon name="more" size={22} /></button>
         </div>
       </header>

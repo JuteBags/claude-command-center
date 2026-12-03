@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { certPaths, ensureCert, readState, backoffMs, dueForRenewal, writePrivate } from '../certs.ts';
+import { certPaths, ensureCert, readState, backoffMs, dueForRenewal, writePrivate, writePair, currentCert } from '../certs.ts';
 import { AcmeError } from '../acme.ts';
 
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ccc-certs-test-'));
@@ -86,4 +86,31 @@ test('a private file stays private even when a crash left its .tmp behind world-
   assert.equal(fs.readFileSync(p.key, 'utf8'), 'secret');
   assert.ok(!fs.existsSync(`${p.key}.tmp`));
   fs.rmSync(path.dirname(p.dir), { recursive: true, force: true });
+});
+
+test('a valid certificate that is not due clears an error kept from an earlier try', { skip: !hasOpenssl && 'no openssl' }, async () => {
+  const p = certPaths(fs.mkdtempSync(path.join(home, 'stale-')));
+  const host = '9-9-9-9.sslip.io';
+  const { certPem, keyPem } = selfSigned(host, 90);
+  writePrivate(p.key, keyPem); writePrivate(p.cert, certPem);
+  writePrivate(p.state, JSON.stringify({ host, directoryUrl: DIR, lastError: 'urn:ietf:params:acme:error:connection: timeout', failures: 2, nextTry: Date.now() + DAY }));
+  let calls = 0;
+  const r = await ensureCert(p, host, DIR, async () => { calls++; throw new Error('no'); });
+  assert.equal(r.status, 'valid');
+  assert.equal(calls, 0);
+  const st = readState(p);
+  assert.deepEqual([st.lastError, st.failures, st.nextTry], [null, 0, null]);
+});
+
+test('a new key and certificate land as a pair: staged first, the certificate renamed last', { skip: !hasOpenssl && 'no openssl' }, () => {
+  const p = certPaths(fs.mkdtempSync(path.join(home, 'pair-')));
+  const a = selfSigned('1-1-1-1.sslip.io', 30);
+  writePair(p, a.keyPem, a.certPem);
+  assert.ok(!fs.existsSync(`${p.key}.tmp`) && !fs.existsSync(`${p.cert}.tmp`));
+  assert.ok(fs.statSync(p.cert).mtimeMs >= fs.statSync(p.key).mtimeMs);
+  assert.ok(currentCert(p, '1-1-1-1.sslip.io'));
+  // A key without its certificate (a reader between the two renames) is never taken for a valid pair.
+  const b = selfSigned('1-1-1-1.sslip.io', 30);
+  fs.writeFileSync(p.key, b.keyPem);
+  assert.equal(currentCert(p, '1-1-1-1.sslip.io'), null);
 });

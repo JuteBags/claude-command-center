@@ -1,5 +1,6 @@
 // HTTP + WebSocket API. Binds to loopback by default; every API call needs the owner token (cookie or Bearer),
 // the Host header must be one we know (blocks DNS rebinding), and WebSocket/POST origins must match.
+import os from 'node:os';
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -10,7 +11,7 @@ import { DataChannel } from './datachannel.ts';
 import { Tickets, Throttle, peerIp, replay, refuse, grantHeaders, DIRECT_PROTO, type Grant, type RpcFrame } from './direct.ts';
 import { Spools, parseUpFrame, postFile } from './transfer.ts';
 import type { Config, Secrets } from './config.ts';
-import { PERMISSION_MODES } from './config.ts';
+import { PERMISSION_MODES, cleanHostLabel, saveConfigKey } from './config.ts';
 import type { Store } from './db.ts';
 import type { Pusher } from './push.ts';
 import { AgentManager, HttpError, MAX_VOICE_SECONDS, type VoiceTake } from './agents.ts';
@@ -212,7 +213,7 @@ export function startServer(cfg: Config, secrets: Secrets, store: Store, mgr: Ag
     if (m === 'GET' && p === '/api/state') {
       return json(res, 200, {
         agents: mgr.views(), approvals: mgr.approvalViews(), host, limits: mgr.limits,
-        config: { voice: mgr.voice.available, voiceReason: mgr.voice.reason, hostLabel: cfg.hostLabel, workRoot: cfg.workRoot, defaultMode: cfg.defaultMode, modes: cfg.allowedModes, backend: cfg.backend, approvalTimeoutSec: cfg.approvalTimeoutSec, testHooks: TEST_HOOKS, direct: !!dataChannel.url() },
+        config: { voice: mgr.voice.available, voiceReason: mgr.voice.reason, hostLabel: cfg.hostLabel, workRoot: cfg.workRoot, defaultMode: cfg.defaultMode, modes: cfg.allowedModes, backend: cfg.backend, approvalTimeoutSec: cfg.approvalTimeoutSec, testHooks: TEST_HOOKS, direct: !!dataChannel.url() || dataChannel.pending() },
         // Shown when Bypass is picked: these "ask first" rules are skipped in bypass (deny rules still apply).
         bypassSkips: rulesFrom(path.join(claudeConfigDir(), 'settings.json'))?.ask ?? [],
         vapidPublicKey: secrets.vapidPublicKey, pushSubscriptions: pusher.count(),
@@ -282,6 +283,17 @@ export function startServer(cfg: Config, secrets: Secrets, store: Store, mgr: Ag
         store.audit('owner', 'update', null);
         return json(res, 202, { ok: true, note: 'updating; the app reconnects when the service restarts' });
       }
+    }
+    if (m === 'POST' && p === '/api/box/label') {
+      const b = await readBody(req, 1024);
+      const label = cleanHostLabel(b.label);
+      // Empty: back to the machine's own name (the key leaves config.json, so the default applies again).
+      saveConfigKey('hostLabel', label || undefined);
+      const before = cfg.hostLabel;
+      cfg.hostLabel = label || os.hostname();
+      store.audit('owner', 'box:label', null, { from: before, to: cfg.hostLabel });
+      if (host) { host = { ...host, label: cfg.hostLabel }; broadcast('control', { type: 'host', host }); }
+      return json(res, 200, { ok: true, hostLabel: cfg.hostLabel });
     }
     if (m === 'GET' && p === '/api/update/log') return json(res, 200, { log: update.updateLog() });
     if (p === '/api/notify-prefs') {
@@ -397,6 +409,7 @@ export function startServer(cfg: Config, secrets: Secrets, store: Store, mgr: Ag
         case 'archive': mgr.archive(id); return json(res, 200, { ok: true });
         case 'seen': mgr.markSeen(id); return json(res, 200, { ok: true });
         case 'prefs': mgr.setPrefs(id, b); return json(res, 200, { ok: true });
+        case 'settings': return json(res, 200, mgr.setSettings(id, b));
         case 'fork': return json(res, 201, mgr.fork(id, String(b.name ?? '')));
       }
     }
@@ -536,6 +549,7 @@ export function startServer(cfg: Config, secrets: Secrets, store: Store, mgr: Ag
   // sized: the agent whose terminal this viewer resized (a phone fits it to its screen).
   interface Client { ws: WebSocket; id: string; chans: Set<Chan>; legacy: boolean; term: string | null; sized?: string | null; voice: { rid: string; take: VoiceTake } | null; alive: boolean }
   const clients = new Set<Client>();
+  const RESIZE_GRACE_MS = 3000;
   /**
    * A viewer that resized a terminal is leaving it: put back the configured size, unless someone else still
    * watches (their next fit sizes it). Claude's menus are read from that screen, and the next viewer may be a
@@ -544,8 +558,14 @@ export function startServer(cfg: Config, secrets: Secrets, store: Store, mgr: Ag
   function releaseSize(c: Client) {
     const id = c.sized;
     c.sized = null;
-    if (!id || [...clients].some((o) => o !== c && o.term === id)) return;
-    mgr.resize(id, cfg.terminal.cols, cfg.terminal.rows);
+    if (!id) return;
+    // A moment's grace: the same page often comes straight back on another socket (a reconnect, or the move from
+    // Funnel to the direct channel, where the old socket's close can arrive after the new one's term.sub). Putting
+    // the wide size back in between makes Claude redraw at it, and the phone shows its lines wrapped.
+    setTimeout(() => {
+      if ([...clients].some((o) => o !== c && o.term === id)) return;
+      mgr.resize(id, cfg.terminal.cols, cfg.terminal.rows);
+    }, RESIZE_GRACE_MS).unref();
   }
   const send = (c: Client, msg: unknown) => { if (c.ws.readyState === c.ws.OPEN) c.ws.send(JSON.stringify(msg)); };
   const broadcast = (chan: Chan, msg: unknown) => {
@@ -689,7 +709,10 @@ export function startServer(cfg: Config, secrets: Secrets, store: Store, mgr: Ag
   /** POST /api/data-ticket (over Funnel): a 60 s single-use ticket for the direct socket, bound to this session and Origin. */
   function dataTicket(req: http.IncomingMessage, res: http.ServerResponse, pub: boolean) {
     const dataUrl = dataChannel.url();
-    if (!dataUrl) return json(res, 404, { error: 'no direct channel on this box' });
+    // Starting up (the first check after a restart isn't done): try again shortly, don't give up on direct.
+    if (!dataUrl && dataChannel.pending()) { res.setHeader('retry-after', '3'); return json(res, 503, { error: 'the direct channel is starting', retry: true }); }
+    // `off`: this box has none at all (the page stops asking for a long while); otherwise it isn't usable just now.
+    if (!dataUrl) return json(res, 404, { error: 'no direct channel on this box', off: dataChannel.mode === 'off' });
     if (req.headers['x-ccc'] !== '1') return json(res, 403, { error: 'missing x-ccc header' });
     const host = String(req.headers.host ?? '');
     const sid = pub ? cookie(req, SESSION_COOKIE) : undefined;

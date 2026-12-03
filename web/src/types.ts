@@ -49,7 +49,9 @@ export type ChatItem =
   | { kind: 'notice'; id: string; ts: string; level: 'block' | 'ask' | 'info'; text: string };
 
 export interface HostInfo {
-  label: string; platform: string; cpuPct: number; cpus: number; memUsed: number; memTotal: number;
+  label: string; platform: string; cpuPct: number;
+  /** The machine's own name, and the OS in short ("Linux 6.8"); older servers send neither. */
+  hostname?: string; os?: string; cpus: number; memUsed: number; memTotal: number;
   disks: { path: string; free: number; total: number }[];
   gpus: { name: string; memUsed: number; memTotal: number; util: number }[];
   health: { name: string; ok: boolean; ms: number }[];

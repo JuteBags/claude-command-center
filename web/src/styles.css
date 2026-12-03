@@ -315,6 +315,8 @@ textarea:focus, input:not([type="checkbox"]):focus { border-color: var(--border-
 .md-table { overflow-x: auto; }
 .md table { border-collapse: collapse; font-size: 13px; }
 .md th, .md td { text-align: left; padding: 5px 12px 5px 0; border-bottom: 1px solid var(--border); }
+/* Words stay whole in a cell (.md's 'anywhere' let a short first column be squeezed to a letter a line). */
+.md th, .md td { overflow-wrap: break-word; }
 .md th { color: var(--muted); font-weight: 600; }
 
 .steps { border-radius: var(--r-in); background: #2b2a27; overflow: hidden; }
@@ -1096,7 +1098,10 @@ button.peer-name:hover { text-decoration: underline; }
 .voice-stopped .vs-resume { flex: 0 0 auto; padding: 6px 12px; border-radius: 12px; border: 1px solid var(--border-strong); background: transparent; color: var(--accent); font-weight: 600; }
 
 /* MDX replies: the theme tokens as small tinted labels. Colour plus a soft tint, readable at 390 px. */
-.mdx-tag { display: inline-block; padding: 0 .45em; border-radius: 6px; font-weight: 600; line-height: 1.45; white-space: nowrap; max-width: 100%; overflow: hidden; text-overflow: ellipsis; vertical-align: baseline; }
+/* Tags wrap like the words around them (a status table on a phone must not squeeze its other columns or clip a
+   long <Decide>); each line of a wrapped tag keeps the pill look. */
+.mdx-tag { display: inline; padding: 0 .45em; border-radius: 6px; font-weight: 600; line-height: 1.45; white-space: normal; overflow-wrap: break-word;
+  -webkit-box-decoration-break: clone; box-decoration-break: clone; vertical-align: baseline; }
 .mdx-ok { color: var(--ok); background: var(--ok-soft); }
 .mdx-warn { color: var(--warn); background: var(--warn-soft); }
 .mdx-bad { color: var(--bad); background: var(--bad-soft); }
@@ -1120,3 +1125,42 @@ button.peer-name:hover { text-decoration: underline; }
 .conn-card .push { margin-left: auto; }
 .conn-card .st-dot.ok { background: var(--live, #2a9d55); }
 .conn-card .st-dot.warn { background: #d98b2b; }
+
+/* ---- ping chip (#45): shape = route (dot direct, ring Funnel), colour = round trip ---- */
+.ping-chip { display: inline-flex; align-items: center; gap: 5px; flex: none; height: 24px; padding: 0 8px 0 7px; border: 0; border-radius: 12px;
+  background: var(--raised); color: var(--muted); font: 600 12px/1 inherit; font-family: inherit; cursor: pointer; white-space: nowrap; }
+.ping-chip:active { filter: brightness(1.2); }
+.ping-chip.in-head { height: 26px; }
+.ping-dot { --q: var(--faint); width: 8px; height: 8px; border-radius: 50%; flex: none; box-sizing: border-box; background: var(--q); }
+.ping-dot.big { width: 10px; height: 10px; }
+.r-funnel .ping-dot, .ping-dot.r-funnel { background: transparent; border: 2px solid var(--q); }
+.q-good .ping-dot, .ping-dot.q-good { --q: var(--done); }
+.q-fair .ping-dot, .ping-dot.q-fair { --q: var(--need); }
+.q-poor .ping-dot, .ping-dot.q-poor, .q-down .ping-dot, .ping-dot.q-down { --q: var(--bad); }
+.ping-ms { font-variant-numeric: tabular-nums; min-width: 2ch; text-align: right; }
+.q-down .ping-ms { color: var(--bad); }
+.ping-word.q-good { color: var(--done); } .ping-word.q-fair { color: var(--need); } .ping-word.q-poor, .ping-word.q-down { color: var(--bad); }
+.ping-sheet .conn-card { margin-bottom: 10px; }
+.app.phone .topbar { gap: 8px; }
+.app.phone .topbar .ping-chip { margin-left: 2px; }
+/* Narrow phones: the unit goes first, then the brand word. */
+@media (max-width: 389px) { .topbar .ping-unit { display: none; } }
+@media (max-width: 359px) { .app.phone .topbar .brand-name { display: none; } }
+/* Room for the chip on a phone: the usage numbers never shrink (the bars do, then go), "New" is a round + . */
+.topbar .limits.compact .lim-k, .topbar .limits.compact .lim-v { flex: none; }
+.app.phone .topbar .new-btn { width: 34px; height: 34px; padding: 0; justify-content: center; border-radius: 50%; }
+.app.phone .topbar .new-btn .new-word { display: none; }
+.ping-chip { gap: 4px; padding: 0 7px 0 6px; }
+.ping-unit { font-size: 10px; font-weight: 500; color: var(--faint); }
+
+/* ---- Monitor: the box's short name and a quiet line under it (#45) ---- */
+.host-h { margin: 22px 4px 10px; }
+.host-name { margin: 0; font-size: 14px; font-weight: 650; color: var(--text); letter-spacing: -.005em; }
+.host-name-btn { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; padding: 2px 0; color: inherit; font: inherit; background: none; border: 0; cursor: pointer; }
+.host-name-btn svg { color: var(--faint); flex: none; }
+.host-sub { margin: 2px 0 0; font-size: 12px; color: var(--faint); font-variant-numeric: tabular-nums; }
+.host-edit { margin-top: 10px; display: flex; flex-direction: column; gap: 8px; }
+.host-edit-row { display: flex; gap: 8px; }
+.host-edit-row input { flex: 1; min-width: 0; }
+.host-edit .mono { font-family: var(--mono, ui-monospace, monospace); font-size: 12px; overflow-wrap: anywhere; }
+.host-edit .link-btn { padding: 0; font-size: inherit; }

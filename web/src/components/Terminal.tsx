@@ -181,7 +181,10 @@ export function Terminal({ id, running, onWake }: { id: string; running: boolean
       if (m.type === 'term.snap') {
         // Paint the server's screen at its own size, then fit: Claude redraws at ours.
         t.reset();
-        if (m.cols && m.rows) { t.resize(m.cols, m.rows); sent = { cols: m.cols, rows: m.rows }; }
+        // Then always tell the server our size (even when it's the same): this socket becomes the one that sized
+        // the terminal, so the configured size goes back when we leave (#33: after the move to the direct channel).
+        if (m.cols && m.rows) t.resize(m.cols, m.rows);
+        sent = { cols: 0, rows: 0 };
         t.write(m.data ?? '', () => fitSoon(0));
       } else t.write(m.data);
     });

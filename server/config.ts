@@ -91,6 +91,14 @@ function hasTmux(): boolean {
   try { execFileSync('tmux', ['-V'], { stdio: 'ignore' }); return true; } catch { return false; }
 }
 
+/** What every agent is told about CCC (appended to Claude's system prompt). */
+export const DEFAULT_PROMPT = 'You are being supervised from a phone through Claude Command Center. Write your final answer to the user in Markdown: short headings, lists and tables where they help. To show an image (a chart, screenshot or plot you made or found), embed it with its absolute path, like ![caption](/absolute/path/to/image.png), so it shows inline without the user opening files. To highlight a key state, verdict or decision, wrap a short phrase in <Ok>, <Warn>, <Bad>, <Asleep>, <Live> or <Decide> (raw tags, not in code); CCC shows them in colour. Use them sparingly.';
+/**
+ * Earlier defaults. A config.json written on first run holds the default of that day word for word: that is no
+ * choice of the owner's, so it gets today's default. A prompt the owner changed is kept as it is.
+ */
+const OLD_DEFAULT_PROMPTS = ['You are being supervised from a phone through Claude Command Center. Write your final answer to the user in Markdown: short headings, lists and tables where they help. To show an image (a chart, screenshot or plot you made or found), embed it with its absolute path, like ![caption](/absolute/path/to/image.png), so it shows inline without the user opening files.'];
+
 export function defaultConfig(): Config {
   return {
     hostLabel: os.hostname(),
@@ -121,7 +129,7 @@ export function defaultConfig(): Config {
     passkeySessionHours: 24 * 7,
     sessionIdleHours: 24,
     ipBlockMinutes: 60,
-    appendSystemPrompt: 'You are being supervised from a phone through Claude Command Center. Write your final answer to the user in Markdown: short headings, lists and tables where they help. To show an image (a chart, screenshot or plot you made or found), embed it with its absolute path, like ![caption](/absolute/path/to/image.png), so it shows inline without the user opening files.',
+    appendSystemPrompt: DEFAULT_PROMPT,
   };
 }
 
@@ -145,6 +153,31 @@ export function resolveClaude(bin: string): string | null {
   return null;
 }
 
+/**
+ * Change one key of config.json and nothing else (the file as written, not the merged config: defaults and the
+ * CCC_* environment overrides stay out of it). `undefined` removes the key, so the default applies again.
+ * Refuses a file that doesn't parse rather than replacing it.
+ */
+export function saveConfigKey<K extends keyof Config>(key: K, value: Config[K] | undefined) {
+  const file = path.join(CCC_HOME, 'config.json');
+  let user: Record<string, unknown> = {};
+  if (fs.existsSync(file)) {
+    const v = JSON.parse(fs.readFileSync(file, 'utf8'));
+    if (!v || typeof v !== 'object' || Array.isArray(v)) throw new Error('config.json is not an object');
+    user = v;
+  }
+  if (value === undefined) delete user[key]; else user[key] = value;
+  const tmp = `${file}.${process.pid}.tmp`;
+  try { fs.rmSync(tmp, { force: true }); } catch { /* none */ }
+  fs.writeFileSync(tmp, JSON.stringify(user, null, 2) + '\n', { mode: 0o600, flag: 'wx' });
+  fs.renameSync(tmp, file);
+}
+
+/** A box name as shown in the app: trimmed, no control characters, at most 32 characters. Empty: the hostname. */
+export function cleanHostLabel(v: unknown): string {
+  return String(v ?? '').replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 32).trim();
+}
+
 export function loadConfig(): Config {
   const file = path.join(CCC_HOME, 'config.json');
   const base = defaultConfig();
@@ -155,6 +188,7 @@ export function loadConfig(): Config {
     writePrivate(file, JSON.stringify(base, null, 2) + '\n');
   }
   const cfg: Config = { ...base, ...user, terminal: { ...base.terminal, ...(user.terminal ?? {}) } };
+  if (typeof user.appendSystemPrompt === 'string' && OLD_DEFAULT_PROMPTS.includes(user.appendSystemPrompt)) cfg.appendSystemPrompt = DEFAULT_PROMPT;
   if (process.env.CCC_BIND) cfg.bind = process.env.CCC_BIND;
   if (process.env.CCC_PORT) cfg.port = Number(process.env.CCC_PORT);
   if (process.env.CCC_BACKEND === 'pty' || process.env.CCC_BACKEND === 'tmux') cfg.backend = process.env.CCC_BACKEND;
