@@ -157,6 +157,12 @@ if [ "$DRY" = 0 ]; then
   else
     tar -C "$REPO" --exclude=node_modules --exclude=web/dist --exclude=.git -cf - . | tar -x -C "$APP.new"
   fi
+  # Carry the last week's built files over: a page opened before this update still lazy-loads its old chunks
+  # (the build keeps them and prunes ones older than a week; see web/vite.config.ts).
+  if [ -d "$APP/web/dist/assets" ]; then
+    mkdir -p "$APP.new/web/dist/assets"
+    find "$APP/web/dist/assets" -maxdepth 1 -type f -mtime -7 -exec cp -p {} "$APP.new/web/dist/assets/" \; 2>/dev/null || true
+  fi
   (cd "$APP.new" && npm ci --no-audit --no-fund --loglevel=error && npm run build --silent)
   rm -rf "$APP.old"; [ -d "$APP" ] && mv "$APP" "$APP.old"
   mv "$APP.new" "$APP" && rm -rf "$APP.old"

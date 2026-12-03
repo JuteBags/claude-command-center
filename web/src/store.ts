@@ -32,11 +32,13 @@ export interface State {
   link: 'direct' | 'funnel' | null;
   /** What's on screen came from this device's cache (the last visit) and is being refreshed. */
   cached: boolean;
+  /** The box runs a newer web build than this page (from the socket hello): offer a reload. */
+  updateReady: boolean;
 }
 
 let state: State = {
   conn: 'connecting', agents: [], approvals: [], host: null, config: null, bypassSkips: [], limits: null,
-  vapidPublicKey: null, pushSubscriptions: 0, chats: {}, chatSeq: {}, chatMore: {}, link: null, answered: {}, toasts: [], demo: false, cached: false,
+  vapidPublicKey: null, pushSubscriptions: 0, chats: {}, chatSeq: {}, chatMore: {}, link: null, answered: {}, toasts: [], demo: false, cached: false, updateReady: false,
 };
 
 // ---- the last view, kept on this device so a cold start or a resume never shows an empty screen ----
