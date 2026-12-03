@@ -6,6 +6,7 @@ import { getState, setState, useStore } from './store.ts';
 import { registerServiceWorker } from './push.ts';
 import { App } from './App.tsx';
 import { initAttachments } from './attachments.ts';
+import { pinToVisualViewport } from './viewport.ts';
 import { Component, type ReactNode } from 'react';
 
 /**
@@ -65,4 +66,5 @@ if (!getState().demo) void initAttachments();
 // Android Chrome offers "Install" through this event; keep it for the Install button in Settings.
 window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); (window as any).__cccInstall = e; window.dispatchEvent(new Event('ccc:installable')); });
 void registerServiceWorker();
+pinToVisualViewport();
 createRoot(document.getElementById('root')!).render(<StrictMode><Boundary><CrashProbe /><App /></Boundary></StrictMode>);
