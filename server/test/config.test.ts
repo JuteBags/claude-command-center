@@ -8,7 +8,7 @@ import path from 'node:path';
 // (written on first run) gets the new one, and a prompt the owner wrote is kept.
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ccc-config-test-'));
 process.env.CCC_HOME = home;
-const { loadConfig, DEFAULT_PROMPT, saveConfigKey, cleanHostLabel } = await import('../config.ts');
+const { loadConfig, DEFAULT_PROMPT, saveConfigKey, cleanHostLabel, AWAY_CHOICES, awayMessage } = await import('../config.ts');
 after(() => fs.rmSync(home, { recursive: true, force: true }));
 const write = (c: object) => fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify(c));
 const OLD = 'You are being supervised from a phone through Claude Command Center. Write your final answer to the user in Markdown: short headings, lists and tables where they help. To show an image (a chart, screenshot or plot you made or found), embed it with its absolute path, like ![caption](/absolute/path/to/image.png), so it shows inline without the user opening files.';
@@ -57,4 +57,15 @@ test('cleanHostLabel: trimmed, no control characters, at most 32', () => {
   assert.equal(cleanHostLabel('a\u0007b'), 'ab');
   assert.equal(cleanHostLabel('x'.repeat(50)).length, 32);
   assert.equal(cleanHostLabel(null), '');
+});
+
+// Away mode: off unless set to one of the offered choices; the agent is told to carry on without the owner.
+test('awayAfterMin: 0 by default, only 2, 4 or 10 otherwise', () => {
+  const file = path.join(home, 'config.json');
+  fs.writeFileSync(file, JSON.stringify({}));
+  assert.equal(loadConfig().awayAfterMin, 0);
+  for (const v of [2, 4, 10]) { fs.writeFileSync(file, JSON.stringify({ awayAfterMin: v })); assert.equal(loadConfig().awayAfterMin, v); }
+  for (const v of [3, -1, '4', null, 1e9]) { fs.writeFileSync(file, JSON.stringify({ awayAfterMin: v })); assert.equal(loadConfig().awayAfterMin, 0, String(v)); }
+  assert.deepEqual(AWAY_CHOICES, [0, 2, 4, 10]);
+  assert.match(awayMessage(4), /away and didn't answer in 4 min.*doesn't need his approval/);
 });
