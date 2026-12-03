@@ -24,6 +24,8 @@ import { parseWav } from './voice.ts';
 import * as update from './update.ts';
 import * as monitor from './monitor.ts';
 import { artifactRoutes } from './artifacts.ts';
+import { localArtifacts } from './localart.ts';
+import { findTranscript } from './transcript.ts';
 import type { Duplex } from 'node:stream';
 import { passkeyHandler } from './passkeys.ts';
 import { readAuth, writeAuth, matchTotp, useRecoveryCode, Guard, SESSION_COOKIE, sessionHash, newSessionId } from './auth.ts';
@@ -355,6 +357,13 @@ export function startServer(cfg: Config, secrets: Secrets, store: Store, mgr: Ag
       const agent = mgr.views().find((v) => v.id === decodeURIComponent(r![1]) || v.name === decodeURIComponent(r![1]));
       if (!agent) throw new HttpError(404, 'no such agent');
       return json(res, 200, await agentCommands(cfg.claudeBin, agent.cwd));
+    }
+    // Local files the agent made this session (#49 part 3): web pages, documents, PDFs and images, newest first.
+    r = /^\/api\/agents\/([^/]+)\/local-artifacts$/.exec(p);
+    if (m === 'GET' && r) {
+      const row = store.agent(decodeURIComponent(r[1])) ?? store.agentByName(decodeURIComponent(r[1]));
+      if (!row) throw new HttpError(404, 'no such agent');
+      return json(res, 200, localArtifacts(row.session_id ? findTranscript(row.session_id) : null, row.cwd, cfg.workRoot));
     }
     // Files: an agent's folder (/api/agents/:id/…) or the whole work folder (/api/workspace/…).
     r = /^\/api\/(?:agents\/([^/]+)|(workspace))\/(files|file|fileop)$/.exec(p);

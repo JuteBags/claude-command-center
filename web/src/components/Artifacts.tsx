@@ -1,11 +1,12 @@
 // Artifacts, previewed inside CCC.
 //  • Published claude.ai artifacts: CCC keeps the page the agent published from; it renders in a sandboxed
 //    frame (signed, same-origin, no cookies, no allow-same-origin). "Open in Claude" is a small link.
-//  • Local files the agent wrote: .html (sandboxed), .md, .svg, images.
+//  • Local files the agent made this session: .html (sandboxed), .md, .pdf, .svg, images. The box finds them
+//    (written, made by a script, or moved since), so the list covers the whole session, not just the chat on screen.
 //  • Only artifacts no agent here published (typed decks/docs) open in Claude.
 // A claude.ai artifact link anywhere in a reply opens the full-screen viewer (openArtifact).
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { api, type PublishedArtifact } from '../api.ts';
+import { api, WORKSPACE, type LocalArtifact, type PublishedArtifact } from '../api.ts';
 import { toast } from '../store.ts';
 import type { ChatItem } from '../types.ts';
 import { ago, base, shortPath } from '../util.ts';
@@ -13,14 +14,14 @@ import { Icon } from './Icon.tsx';
 import { Md } from './Md.tsx';
 import { Sheet } from './Sheet.tsx';
 
-export interface Artifact { key: string; kind: 'link' | 'html' | 'md' | 'image' | 'svg' | 'published'; title: string; ref: string; ts: string | number; pub?: PublishedArtifact }
+export interface Artifact { key: string; kind: 'link' | 'html' | 'md' | 'pdf' | 'image' | 'svg' | 'published'; title: string; ref: string; ts: string | number; pub?: PublishedArtifact; /** Whose files: the agent's, or the work folder's (a file outside the agent's folder). */ root?: string }
 
 const LINK = /https?:\/\/claude\.ai\/(?:code\/)?artifact\/[A-Za-z0-9_-]+/g;
 const FILE = /\.(html?|md|markdown|svg|png|jpe?g|gif|webp)$/i;
 const kindOf = (p: string): Artifact['kind'] => (/\.html?$/i.test(p) ? 'html' : /\.(md|markdown)$/i.test(p) ? 'md' : /\.svg$/i.test(p) ? 'svg' : 'image');
 const sameLink = (a: string, b: string) => a.replace(/\/+$/, '') === b.replace(/\/+$/, '');
 
-export function collectArtifacts(items: ChatItem[]): Artifact[] {
+export function collectArtifacts(items: ChatItem[], files = true): Artifact[] {
   const out = new Map<string, Artifact>();
   const add = (a: Artifact) => { out.delete(a.key); out.set(a.key, a); };
   for (const it of items) {
@@ -37,11 +38,22 @@ export function collectArtifacts(items: ChatItem[]): Artifact[] {
         add({ key: m[2], kind: kindOf(m[2]), title: m[1] || base(m[2]), ref: m[2], ts: it.ts });
       }
     }
-    if (it.kind === 'tool' && !it.error && (it.name === 'Write' || it.name === 'Edit') && typeof it.input?.file_path === 'string' && FILE.test(it.input.file_path)) {
+    if (files && it.kind === 'tool' && !it.error && (it.name === 'Write' || it.name === 'Edit') && typeof it.input?.file_path === 'string' && FILE.test(it.input.file_path)) {
       add({ key: it.input.file_path, kind: kindOf(it.input.file_path), title: base(it.input.file_path), ref: it.input.file_path, ts: it.ts });
     }
   }
   return [...out.values()].reverse();
+}
+
+/** The box's list of local files the agent made (null until it answers, or if it can't): refreshed as the chat grows. */
+function useLocal(agentId: string, n: number) {
+  const [list, setList] = useState<LocalArtifact[] | null>(null);
+  useEffect(() => {
+    let live = true;
+    const t = setTimeout(() => { void api.localArtifacts(agentId).then((l) => { if (live) setList(l); }).catch(() => {}); }, list ? 1500 : 0);
+    return () => { live = false; clearTimeout(t); };
+  }, [agentId, n]); // eslint-disable-line react-hooks/exhaustive-deps
+  return list;
 }
 
 /** Published artifacts for an agent, kept fresh when a new one is published. */
@@ -57,24 +69,28 @@ function usePublished(agentId: string) {
   return { list, reload: load };
 }
 
-const ICON: Record<Artifact['kind'], string> = { link: 'link', published: 'globe', html: 'globe', md: 'files', svg: 'image', image: 'image' };
-const LABEL: Record<Artifact['kind'], string> = { link: 'Opens in Claude', published: 'Artifact', html: 'Web page', md: 'Document', svg: 'Image', image: 'Image' };
+const ICON: Record<Artifact['kind'], string> = { link: 'link', published: 'globe', html: 'globe', md: 'files', pdf: 'files', svg: 'image', image: 'image' };
+const LABEL: Record<Artifact['kind'], string> = { link: 'Opens in Claude', published: 'Artifact', html: 'Web page', md: 'Document', pdf: 'PDF', svg: 'Image', image: 'Image' };
 const tsOf = (t: string | number) => (typeof t === 'number' ? t : Date.parse(t));
 
 export function Artifacts({ agentId, cwd, items, desktop }: { agentId: string; cwd: string; items: ChatItem[] | undefined; desktop: boolean }) {
   const { list: pubs, reload } = usePublished(agentId);
+  const files = useLocal(agentId, items?.length ?? 0);
   const list = useMemo(() => {
-    const local = collectArtifacts(items ?? []);
+    // The box's list, when it has answered, covers the files (and only ones still there); the chat adds links.
+    const local = collectArtifacts(items ?? [], !files);
+    const inAgent = (p: string) => p === cwd || p.startsWith(cwd.replace(/\/+$/, '') + '/');
+    const boxFiles: Artifact[] = (files ?? []).map((f) => ({ key: f.path, kind: f.kind, title: f.title, ref: f.path, ts: f.mtime, root: inAgent(f.path) ? agentId : WORKSPACE }));
     const published: Artifact[] = pubs.map((p) => ({ key: p.url, kind: 'published', title: p.title || 'Artifact', ref: p.url, ts: p.updatedAt, pub: p }));
-    const rest = local.filter((l) => !(l.kind === 'link' && pubs.some((p) => sameLink(p.url, l.ref))));
-    return [...published, ...rest].sort((a, b) => tsOf(b.ts) - tsOf(a.ts));
-  }, [items, pubs]);
+    const rest = local.filter((l) => !(l.kind === 'link' && pubs.some((p) => sameLink(p.url, l.ref))) && !boxFiles.some((f) => f.key === l.key));
+    return [...published, ...boxFiles, ...rest].sort((a, b) => tsOf(b.ts) - tsOf(a.ts));
+  }, [items, pubs, files, cwd, agentId]);
   const key = `ccc.art.${agentId}`;
   const [sel, setSel] = useState<string | null>(() => sessionStorage.getItem(key));
   const pick = (k: string | null) => { setSel(k); try { if (k) sessionStorage.setItem(key, k); else sessionStorage.removeItem(key); } catch { /* ignore */ } };
   const cur = list.find((a) => a.key === sel || (a.kind === 'published' && sel && sameLink(a.ref, sel))) ?? (desktop ? list[0] : undefined);
 
-  if (!items && !pubs.length) return <div className="arts"><p className="faint center pad">Loading…</p></div>;
+  if (!items && !pubs.length && !files?.length) return <div className="arts"><p className="faint center pad">Loading…</p></div>;
   if (!list.length) {
     return (
       <div className="arts empty-state">
@@ -117,7 +133,8 @@ export function PublishedFrame({ pub }: { pub: PublishedArtifact }) {
   return <div className="art-zoom"><iframe key={pub.viewUrl} className="art-frame" src={pub.viewUrl} sandbox="allow-scripts allow-popups allow-forms" title={pub.title} /></div>;
 }
 
-function Preview({ a, agentId, onBack, onReload }: { a: Artifact; agentId: string; onBack?: () => void; onReload: () => void }) {
+function Preview({ a, agentId: chatId, onBack, onReload }: { a: Artifact; agentId: string; onBack?: () => void; onReload: () => void }) {
+  const agentId = a.root ?? chatId;
   const [md, setMd] = useState<string | null>(null);
   useEffect(() => {
     setMd(null);
@@ -131,12 +148,13 @@ function Preview({ a, agentId, onBack, onReload }: { a: Artifact; agentId: strin
         <div className="fx-actions">
           {a.kind === 'published' ? <button className="icon-btn" onClick={onReload} aria-label="Reload" title="Reload"><Icon name="refresh" size={17} /></button> : null}
           {a.kind === 'published' || a.kind === 'link' ? <a className="link-btn small" href={a.ref} target="_blank" rel="noopener noreferrer">Open in Claude</a>
-            : a.kind === 'html' ? <a className="btn small" href={api.fileViewUrl(agentId, a.ref)} target="_blank" rel="noopener noreferrer">Full screen</a> : null}
+            : a.kind === 'html' || a.kind === 'pdf' ? <a className="btn small" href={api.fileViewUrl(agentId, a.ref)} target="_blank" rel="noopener noreferrer">{a.kind === 'pdf' ? 'Open' : 'Full screen'}</a> : null}
         </div>
       </header>
       <div className="art-body">
         {a.kind === 'published' && a.pub ? <PublishedFrame pub={a.pub} />
           : a.kind === 'html' ? <div className="art-zoom"><iframe className="art-frame" src={api.fileViewUrl(agentId, a.ref)} sandbox="allow-scripts" title={a.title} /></div>
+          : a.kind === 'pdf' ? <PdfView url={api.fileViewUrl(agentId, a.ref)} title={a.title} />
           : a.kind === 'md' ? (md === null ? <p className="faint center pad">Opening…</p> : <div className="fx-md"><Md text={md} fileBase={agentId} /></div>)
           : a.kind === 'image' || a.kind === 'svg' ? <div className="fx-img"><img src={api.fileUrl(agentId, a.ref)} alt={a.title} /></div>
           : (
@@ -151,6 +169,20 @@ function Preview({ a, agentId, onBack, onReload }: { a: Artifact; agentId: strin
             </div>
           )}
       </div>
+    </div>
+  );
+}
+
+/** A PDF: in a frame where the browser can show one (desktop), else a card that opens it in the browser's viewer. */
+function PdfView({ url, title }: { url: string; title: string }) {
+  const inline = typeof navigator !== 'undefined' && (navigator as any).pdfViewerEnabled === true && !matchMedia('(pointer: coarse)').matches;
+  if (inline) return <iframe className="art-frame pdf" src={url} title={title} />;
+  return (
+    <div className="art-link">
+      <Icon name="files" size={28} />
+      <p className="quiet-big trunc">{title}</p>
+      <p className="muted">Opens in your browser’s PDF viewer.</p>
+      <div className="actions center"><a className="btn primary" href={url} target="_blank" rel="noopener noreferrer">Open PDF</a></div>
     </div>
   );
 }

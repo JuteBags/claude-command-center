@@ -9,6 +9,7 @@ export interface FileEntry { name: string; dir: boolean; size: number; mtime: nu
 export interface FileList { root: string; path: string; parent: string | null; entries: FileEntry[] }
 
 /** An uploaded file. image / pdf: Claude opens them itself (sees the image, reads the PDF). Others: by path. */
+export interface LocalArtifact { path: string; kind: 'html' | 'md' | 'pdf' | 'svg' | 'image'; title: string; mtime: number; size: number; via: 'wrote' | 'shell' | 'mentioned' | 'folder' }
 export interface Upload { path: string; rel: string; kind: 'image' | 'pdf' | 'video' | 'audio' | 'archive' | 'file'; bytes: number; sha256?: string }
 
 /** The line to put in the message for an upload. */
@@ -192,6 +193,8 @@ export const api = {
   /** Task manager: the machine, every agent's processes, GPU, containers. Poll only while it's on screen. */
   monitor: () => call<Monitor>('GET', '/api/monitor'),
   /** claude.ai artifacts an agent here published, newest first; each has a signed, sandboxed viewUrl (1 h). */
+  /** Local files the agent made this session (web pages, documents, PDFs, images), newest first. */
+  localArtifacts: (agentId: string) => (getState().demo ? Promise.resolve([] as LocalArtifact[]) : call<LocalArtifact[]>('GET', `/api/agents/${enc(agentId)}/local-artifacts`)),
   artifacts: (agentId?: string) => (getState().demo ? Promise.resolve(DEMO_ARTIFACTS.filter((a) => !agentId || a.agentId === agentId)) : call<PublishedArtifact[]>('GET', `/api/artifacts${agentId ? `?agent=${enc(agentId)}` : ''}`)),
   /** The in-app preview for a claude.ai artifact link, or null when no agent here published it. */
   async resolveArtifact(url: string): Promise<PublishedArtifact | null> {

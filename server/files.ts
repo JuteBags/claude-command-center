@@ -55,6 +55,21 @@ export function list(root: string, p: string | null, all: boolean) {
  * with scripts and no same-origin, so it runs in an opaque origin (no cookies, no API, no top navigation).
  */
 export function read(root: string, p: string | null, res: http.ServerResponse, view = false) {
+  if (view && p && /\.pdf$/i.test(p)) {
+    // A PDF for the Artifacts preview: the browser's own viewer, streamed (no 5 MB limit), never as a page of ours.
+    const { abs, inside } = resolveIn(root, p);
+    if (!inside) throw new HttpError(403, 'outside the agent folder');
+    let st: fs.Stats;
+    try { st = fs.statSync(abs); } catch { throw new HttpError(404, 'no such file'); }
+    if (!st.isFile()) throw new HttpError(400, 'not a file');
+    res.writeHead(200, {
+      'content-type': 'application/pdf', 'content-length': st.size, 'cache-control': 'no-store',
+      'x-content-type-options': 'nosniff', 'x-frame-options': 'SAMEORIGIN', 'content-security-policy': "frame-ancestors 'self'",
+      'content-disposition': `inline; filename="${path.basename(abs).replace(/[^\w.-]/g, '_')}"`,
+    });
+    fs.createReadStream(abs).pipe(res);
+    return;
+  }
   if (view && p && /\.html?$/i.test(p)) {
     const { abs, inside } = resolveIn(root, p);
     if (!inside) throw new HttpError(403, 'outside the agent folder');
