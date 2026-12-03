@@ -17,7 +17,7 @@ import { PingChip } from './Ping.tsx';
 import { Sheet } from './Sheet.tsx';
 import { Files } from './Files.tsx';
 import { AgentStats } from './Usage.tsx';
-import { Artifacts, collectArtifacts } from './Artifacts.tsx';
+import { Artifacts, useArtifactList } from './Artifacts.tsx';
 import { CAP_WARN_MS, HINT_MS } from '../silence.ts';
 import { VoiceRefused, retryLiveVoice, startLiveVoice, startRecording, voiceSupported, type LiveVoice, type LiveVoiceState, type Recorder } from '../voice.ts';
 const TerminalLazy = lazy(() => import('./Terminal.tsx').then((m) => ({ default: m.Terminal })));
@@ -68,7 +68,9 @@ export function AgentView({ id, pane, desktop }: { id: string; pane: Pane; deskt
 
   // Every hook stays above the early returns below: a page opened straight on #/agent/<id> renders first
   // without the agent (still syncing), then with it, and React needs the same hooks both times.
-  const arts = useMemo(() => collectArtifacts(chat ?? []).length, [chat]);
+  // The tab's count is the list it shows (the box's files too), refreshed as turns end.
+  const turns = useMemo(() => (chat ?? []).filter((i) => i.kind === 'turn').length, [chat]);
+  const arts = useArtifactList(agent?.id ?? '', agent?.cwd ?? '', chat, turns).list.length;
   // Waking: from Wake, or from a message sent while asleep. "Starting…" until it's really up (10–30 s on a
   // long conversation). Messages sent meanwhile show as pending until they land in the conversation.
   const [waking, setWaking] = useState(false);

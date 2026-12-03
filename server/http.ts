@@ -363,7 +363,8 @@ export function startServer(cfg: Config, secrets: Secrets, store: Store, mgr: Ag
     if (m === 'GET' && r) {
       const row = store.agent(decodeURIComponent(r[1])) ?? store.agentByName(decodeURIComponent(r[1]));
       if (!row) throw new HttpError(404, 'no such agent');
-      return json(res, 200, localArtifacts(row.session_id ? findTranscript(row.session_id) : null, row.cwd, cfg.workRoot));
+      const others = store.agents(true).filter((x) => x.id !== row.id).map((x) => x.cwd);
+      return json(res, 200, localArtifacts(row.session_id ? findTranscript(row.session_id) : null, row.cwd, cfg.workRoot, others));
     }
     // Files: an agent's folder (/api/agents/:id/…) or the whole work folder (/api/workspace/…).
     r = /^\/api\/(?:agents\/([^/]+)|(workspace))\/(files|file|fileop)$/.exec(p);

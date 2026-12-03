@@ -13,9 +13,13 @@ const work = path.join(tmp, 'work'), cwd = path.join(work, 'brief');
 const briefs = path.join(cwd, 'briefs'), dated = path.join(briefs, '2026', 'December');
 fs.mkdirSync(dated, { recursive: true });
 fs.mkdirSync(path.join(cwd, '.ccc', 'uploads'), { recursive: true });
-const t0 = Date.now() - 3600_000;
+// From before the session: a note in the briefs folder, and a page the agent only cat's. A test can't backdate a
+// file's ctime (a move's mark), so these are made first and the session starts a few seconds later.
 const old = path.join(briefs, 'old-notes.md');
-fs.writeFileSync(old, 'from before'); fs.utimesSync(old, new Date(t0 - 86400_000), new Date(t0 - 86400_000));
+fs.writeFileSync(old, 'from before'); fs.utimesSync(old, new Date(Date.now() - 86400_000), new Date(Date.now() - 86400_000));
+const readOnly = path.join(cwd, 'readme-old.html'); fs.writeFileSync(readOnly, 'old'); fs.utimesSync(readOnly, new Date(Date.now() - 86400_000), new Date(Date.now() - 86400_000));
+await new Promise((r) => setTimeout(r, 2600));
+const t0 = Date.now();
 // What is on disk now: both pages moved; a PDF and a chart the script made; an upload; a file outside both folders.
 fs.writeFileSync(path.join(dated, '02-Dec.html'), '<p>2</p>');
 fs.writeFileSync(path.join(dated, '03-Dec.html'), '<p>3</p>');
@@ -23,8 +27,7 @@ fs.writeFileSync(path.join(dated, 'chart.png'), 'png');
 fs.writeFileSync(path.join(cwd, 'report.pdf'), '%PDF');
 fs.writeFileSync(path.join(cwd, '.ccc', 'uploads', 'sent-by-owner.png'), 'png');
 const outside = path.join(tmp, 'elsewhere.html'); fs.writeFileSync(outside, 'x');
-// Read, not made: a page from before the session the agent only cat's. Made but never named: a script's ./auto.html.
-const readOnly = path.join(cwd, 'readme-old.html'); fs.writeFileSync(readOnly, 'old'); fs.utimesSync(readOnly, new Date(t0 - 86400_000), new Date(t0 - 86400_000));
+// Made but never named: a script's ./auto.html (in the folder its --out wrote into).
 fs.writeFileSync(path.join(cwd, 'auto.html'), '<p>auto</p>');
 const notes = path.join(work, 'shared', 'plan.md'); fs.mkdirSync(path.dirname(notes)); fs.writeFileSync(notes, '# plan');
 
@@ -60,18 +63,19 @@ test('no transcript: nothing', () => {
   assert.deepEqual(localArtifacts(path.join(tmp, 'none.jsonl'), cwd, work), []);
 });
 
-test('an agent working in a home folder: nothing from dot-folders or secrets, unless it wrote that very page', () => {
+test('an agent working in a home folder: nothing from dot-folders, .claude or secrets', () => {
   const h = path.join(tmp, 'home');
   const mk = (rel: string, body = 'x') => { const f = path.join(h, rel); fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, body); return f; };
   const secrets = mk('.config/ccc/secrets.json', '{"token":"t"}'), key = mk('.ssh/id_ed25519', 'KEY');
   const cfgNotes = mk('.config/ccc/notes.md'), sshPic = mk('.ssh/qr.png'), env = mk('.env.md'), dotPage = mk('.hidden.html');
-  const written = mk('.claude/plans/plan.md', '# plan'), envWritten = mk('proj/.env.local.md'), keyPage = mk('proj/secrets.html'), idPng = mk('proj/id_rsa.png');
+  const written = mk('.claude/plans/plan.md', '# plan'), dotWritten = mk('notes-dir/.drafts/page.html'), envWritten = mk('proj/.env.local.md'), keyPage = mk('proj/secrets.html'), idPng = mk('proj/id_rsa.png');
   const ok = mk('proj/report.html'), scanned = mk('proj/out/chart.png');
   const lines = [
     rec('user', 'hi'),
     rec('assistant', [{ type: 'text', text: `Your token is in ~/.config/ccc/secrets.json and your key is ~/.ssh/id_ed25519; also ${secrets}, ${key}, ${cfgNotes}, ${sshPic}, ${env}, ${dotPage}, ${keyPage} and ${idPng}.` }]),
     tool('Bash', { command: `cat ${secrets} && ls ${path.join(h, '.ssh')} && cp x ${sshPic} && cd ${path.join(h, '.config/ccc')} && ls notes.md` }),
     tool('Write', { file_path: written, content: '# plan' }),
+    tool('Write', { file_path: dotWritten, content: '<p>' }),
     tool('Write', { file_path: envWritten, content: 'A=1' }),
     tool('Write', { file_path: keyPage, content: '<p>' }),
     tool('Bash', { command: `cd ${path.join(h, 'proj')} && python3 make.py > report.html && ls out` }),
@@ -79,7 +83,8 @@ test('an agent working in a home folder: nothing from dot-folders or secrets, un
   const t = path.join(tmp, 'home.jsonl');
   fs.writeFileSync(t, lines.join('\n') + '\n');
   const got = localArtifacts(t, h, path.join(tmp, 'nowork')).map((a) => path.relative(h, a.path)).sort();
-  assert.deepEqual(got, ['.claude/plans/plan.md', 'proj/out/chart.png', 'proj/report.html']);
+  // proj/out/chart.png was only listed by `ls out`: a folder it looked at, not one it wrote into.
+  assert.deepEqual(got, ['notes-dir/.drafts/page.html', 'proj/report.html']); // a dot-folder page it wrote itself is listed; .claude (Claude's memory and settings) isn't an artifact, even written
   for (const f of [secrets, key, cfgNotes, sshPic, env, dotPage, envWritten, keyPage, idPng]) assert.ok(!got.includes(path.relative(h, f)), f);
   void ok; void scanned;
 });
@@ -90,4 +95,25 @@ test('the owner\'s case: made at the top, then moved into a dated folder named o
   const t = path.join(tmp, 'owner.jsonl');
   fs.writeFileSync(t, [rec('user', 'brief'), tool('Bash', { command: `python3 -c "open('brief.html','w').write('<h1>Brief</h1>')" && mkdir -p briefs/2026/December && mv brief.html briefs/2026/December/` })].join('\n') + '\n');
   assert.deepEqual(localArtifacts(t, c, path.join(tmp, 'nowork')).map((a) => path.relative(c, a.path)), ['briefs/2026/December/brief.html']);
+});
+
+test('a home-folder agent never lists another agent\'s files, even ones it mentions or whose folder it visits', () => {
+  const h = path.join(tmp, 'h2'), x = path.join(h, 'work', 'x'), notes = path.join(h, 'notes');
+  fs.mkdirSync(x, { recursive: true }); fs.mkdirSync(notes, { recursive: true });
+  // The other agent (folder ~/work/x) writes pages all through this agent's session.
+  for (const n of ['a.html', 'b.md', 'shot.png']) fs.writeFileSync(path.join(x, n), 'theirs');
+  fs.writeFileSync(path.join(h, 'work', 'loose.html'), 'someone else\'s, in no agent\'s folder');
+  fs.writeFileSync(path.join(notes, 'today.md'), 'mine');
+  fs.writeFileSync(path.join(notes, 'chart.png'), 'mine, made by the script');
+  fs.writeFileSync(path.join(x, 'for-x.html'), 'mine, written into x');
+  const t = path.join(tmp, 'h2.jsonl');
+  fs.writeFileSync(t, [
+    rec('user', 'hi'),
+    tool('Bash', { command: `cd ${x} && ls && cat a.html && cd ${h}` }),
+    rec('assistant', [{ type: 'text', text: `I looked at ${path.join(x, 'a.html')} and ${path.join(x, 'b.md')}.` }]),
+    tool('Bash', { command: `python3 plot.py > ${path.join(notes, 'today.md')}` }),
+    tool('Write', { file_path: path.join(x, 'for-x.html'), content: 'mine' }),
+  ].join('\n') + '\n');
+  const got = localArtifacts(t, h, path.join(tmp, 'nowork-h2'), [x, h]).map((a) => path.relative(h, a.path)).sort();
+  assert.deepEqual(got, ['notes/chart.png', 'notes/today.md', 'work/x/for-x.html']);
 });
