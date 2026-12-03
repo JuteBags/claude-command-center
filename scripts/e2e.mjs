@@ -123,7 +123,8 @@ async function main() {
 
   const A = 'e2e-boxy';
   await step('create agent (manual mode) with a first prompt; trust auto-accepted', async () => {
-    const r = await api('POST', '/api/agents', { name: A, cwd: path.join(WORK, 'proj'), mkdir: true, mode: 'manual',
+    // Test agents are always Haiku (owner's rule: never Opus or Sonnet for tests).
+    const r = await api('POST', '/api/agents', { name: A, cwd: path.join(WORK, 'proj'), mkdir: true, mode: 'manual', model: 'haiku',
       prompt: 'Run this exact command with your Bash tool: mkdir e2e-made\nThen reply with exactly one word: pong' });
     assert(r.status === 201, `create gave ${r.status} ${JSON.stringify(r.body)}`);
     const dup = await api('POST', '/api/agents', { name: A, cwd: WORK });
