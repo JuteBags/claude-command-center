@@ -125,6 +125,23 @@ function touchInput(t: XTerm, el: HTMLElement, keyboardOn: () => boolean): () =>
   };
 }
 
+/**
+ * After a narrowing resize, cut every row to the new width. xterm keeps the cells past it (a snapshot painted at
+ * the box's 120 columns keeps its rules' ends), and the glyph just past the edge can bleed a pixel into the
+ * screen. Private API, guarded: if it moves, the only cost is that pixel.
+ */
+function crop(t: XTerm) {
+  try {
+    const core = (t as any)._core;
+    for (const buf of [core.buffers.normal, core.buffers.alt]) {
+      if (!buf) continue;
+      const fill = buf.getNullCell?.();
+      for (let i = 0; i < buf.lines.length; i++) { const l = buf.lines.get(i); if (l && l.length > t.cols) l.resize(t.cols, fill); }
+    }
+    t.refresh(0, t.rows - 1);
+  } catch { /* see above */ }
+}
+
 /** Narrower than this and the TUI stops being usable: the terminal scrolls sideways instead. */
 const MIN_COLS = 40;
 
@@ -166,7 +183,7 @@ export function Terminal({ id, running, onWake }: { id: string; running: boolean
       const d = fit.proposeDimensions();
       if (!d || !Number.isFinite(d.cols) || !Number.isFinite(d.rows) || d.rows < 5) return;
       const cols = Math.max(MIN_COLS, d.cols), rows = d.rows;
-      if (cols !== t.cols || rows !== t.rows) t.resize(cols, rows);
+      if (cols !== t.cols || rows !== t.rows) { const narrower = cols < t.cols; t.resize(cols, rows); if (narrower) crop(t); }
       if (cols !== sent.cols || rows !== sent.rows) { sent = { cols, rows }; wsSend({ type: 'term.resize', id, cols, rows }); }
       t.refresh(0, t.rows - 1); // never leave a blank canvas after the keyboard goes away
     };
