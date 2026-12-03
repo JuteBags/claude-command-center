@@ -212,9 +212,9 @@ p { margin: 0; }
 .who-name { font-weight: 620; color: var(--text); }
 .card-who .faint { margin-left: auto; }
 
-.approval { box-shadow: inset 3px 0 0 var(--need); animation: arrive .25s var(--ease); }
-.approval.is-danger { box-shadow: inset 3px 0 0 var(--bad); }
-.dialog { box-shadow: inset 3px 0 0 var(--need); animation: arrive .25s var(--ease); }
+.approval { box-shadow: 0 0 0 1px color-mix(in oklab, var(--need) 30%, transparent); animation: arrive .25s var(--ease); }
+.approval.is-danger { box-shadow: 0 0 0 1px color-mix(in oklab, var(--bad) 35%, transparent); }
+.dialog { box-shadow: 0 0 0 1px color-mix(in oklab, var(--need) 30%, transparent); background-image: linear-gradient(180deg, rgba(245,190,79,.10), transparent 45%); animation: arrive .25s var(--ease); }
 @keyframes arrive { from { opacity: 0; transform: translateY(6px); } }
 .ap-head { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
 .ap-verb { font-size: 16px; font-weight: 650; letter-spacing: -.01em; flex: none; }
