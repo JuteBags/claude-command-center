@@ -29,6 +29,12 @@
   --bad: #f78a8a;        /* danger, deletions, failures */
   --bad-soft: rgba(242, 115, 115, .13);
   --teal: #4fc4b8;
+  /* Theme tokens for agents' MDX replies (#18): use var(--ok) etc., never hard-coded colours. */
+  --ok: var(--done);       --ok-soft: var(--done-soft);
+  --warn: var(--need);     --warn-soft: var(--need-soft);
+  --asleep: #9aa7b8;       --asleep-soft: rgba(154, 167, 184, .12);
+  --live: var(--work);     --live-soft: var(--work-soft);
+  --decide: #f0965f;       --decide-soft: rgba(240, 150, 95, .12);
   --violet-free: #e08bd0; /* reserved */
 
   --r-card: 16px; --r-ctl: 999px; --r-in: 12px; --r-sm: 8px;
@@ -1067,3 +1073,15 @@ button.peer-name:hover { text-decoration: underline; }
 .voice-stopped { display: flex; align-items: center; gap: 8px; margin: 0 4px 6px; padding: 6px 6px 6px 12px; border-radius: 14px; background: var(--surface); border: 1px solid var(--border); font-size: 13px; color: var(--muted); }
 .voice-stopped .vs-why { flex: 1; min-width: 0; }
 .voice-stopped .vs-resume { flex: 0 0 auto; padding: 6px 12px; border-radius: 12px; border: 1px solid var(--border-strong); background: transparent; color: var(--accent); font-weight: 600; }
+
+/* MDX replies: the theme tokens as small tinted labels. Colour plus a soft tint, readable at 390 px. */
+.mdx-tag { display: inline-block; padding: 0 .45em; border-radius: 6px; font-weight: 600; line-height: 1.45; white-space: nowrap; max-width: 100%; overflow: hidden; text-overflow: ellipsis; vertical-align: baseline; }
+.mdx-ok { color: var(--ok); background: var(--ok-soft); }
+.mdx-warn { color: var(--warn); background: var(--warn-soft); }
+.mdx-bad { color: var(--bad); background: var(--bad-soft); }
+.mdx-asleep { color: var(--asleep); background: var(--asleep-soft); opacity: .85; font-weight: 500; }
+.mdx-live { color: var(--live); background: var(--live-soft); animation: mdx-pulse 2.4s var(--ease) infinite; }
+.mdx-decide { color: var(--decide); background: var(--decide-soft); box-shadow: inset 0 0 0 1px var(--decide); border-radius: 999px; padding: 0 .6em; }
+@keyframes mdx-pulse { 0%, 100% { opacity: 1; } 50% { opacity: .62; } }
+@media (prefers-reduced-motion: reduce) { .mdx-live { animation: none; } .md.mdx * { animation: none !important; transition: none !important; } }
+.md.mdx > *:first-child { margin-top: 0; }

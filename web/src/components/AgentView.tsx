@@ -9,6 +9,7 @@ import { insertAt, mirrorBox, type Span } from '../sync.ts';
 import { Avatar } from './Avatar.tsx';
 import { ApprovalCard, DialogCard, Diff } from './Cards.tsx';
 import { Icon } from './Icon.tsx';
+import { Reply } from './Mdx.tsx';
 import { Md } from './Md.tsx';
 import { Sheet } from './Sheet.tsx';
 import { Files } from './Files.tsx';
@@ -323,7 +324,7 @@ function TurnView({ t, agent, running }: { t: Turn; agent: A; running: boolean }
           <Progress agent={agent} steps={tools.length} since={t.ask?.ts} open={open} onToggle={() => setOpen(!open)} />
           {open ? <Timeline work={t.work} agent={agent} /> : null}
           {/* While it runs (or waits on you), its latest note stays readable: it often says why it stopped. */}
-          {!open && latestNote(t.work) ? <div className="msg assistant latest"><Md text={latestNote(t.work)!} fileBase={fileBase} /></div> : null}
+          {!open && latestNote(t.work) ? <div className="msg assistant latest"><Reply text={latestNote(t.work)!} fileBase={fileBase} /></div> : null}
         </>
       ) : t.work.length ? (
         <div className={`worked ${open ? 'open' : ''}`}>
@@ -340,7 +341,7 @@ function TurnView({ t, agent, running }: { t: Turn; agent: A; running: boolean }
       {tools.filter((x) => x.name === 'SendMessage' && x.input && typeof x.input.to === 'string').map((x) => (
         <PeerBubble key={`${x.id}:out`} dir="out" name={String(x.input.to).replace(/\s*\[[^\]]*\]$/, '')} text={String(x.input.message ?? '')} summary={typeof x.input.summary === 'string' ? x.input.summary : undefined} ts={x.ts} fileBase={fileBase} />
       ))}
-      {t.final ? <div className="msg assistant final"><Md text={t.final.text} fileBase={fileBase} /></div> : null}
+      {t.final ? <div className="msg assistant final"><Reply text={t.final.text} fileBase={fileBase} /></div> : null}
     </section>
   );
 }
@@ -386,7 +387,7 @@ function Timeline({ work, agent }: { work: ChatItem[]; agent: A }) {
 
 function Msg({ it, fileBase, interim }: { it: ChatItem; fileBase: string; interim?: boolean }) {
   if (it.kind === 'user') return <div className="msg user"><div className="bubble"><Md text={it.text} fileBase={fileBase} /></div><time className="faint small">{it.midTurn ? 'sent mid-turn · ' : ''}{clock(it.ts)}</time></div>;
-  if (it.kind === 'assistant') return <div className={`msg assistant ${interim ? 'interim' : ''}`}><Md text={it.text} fileBase={fileBase} /></div>;
+  if (it.kind === 'assistant') return <div className={`msg assistant ${interim ? 'interim' : ''}`}><Reply text={it.text} fileBase={fileBase} /></div>;
   if (it.kind === 'command') return <div className="msg command"><span className="cmd-chip">{it.text}</span></div>;
   if (it.kind === 'peer') return <PeerBubble dir="in" name={it.from} text={it.text} ts={it.ts} fileBase={fileBase} />;
   if (it.kind === 'system' && it.compact) return <Compacted it={it} fileBase={fileBase} />;
