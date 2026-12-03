@@ -251,7 +251,10 @@ function Chat({ items, agent, pending = [], starting, onWake }: { items: ChatIte
   const anchor = useRef<{ node: Element; y: number; win: number } | null>(null);
   const pin = (el: HTMLElement, w: number) => {
     const top = el.getBoundingClientRect().top;
-    const node = [...(el.firstElementChild?.children ?? [])].find((c) => !c.classList.contains('chat-older') && c.getBoundingClientRect().bottom > top + 1);
+    // The message being read, not its turn: older items can add to the top of the same turn, which would keep the
+    // turn in place but push the message down (#32: 10 px).
+    const node = [...el.querySelectorAll('.chat-inner .msg')].find((c) => c.getBoundingClientRect().bottom > top + 1)
+      ?? [...(el.firstElementChild?.children ?? [])].find((c) => !c.classList.contains('chat-older') && c.getBoundingClientRect().bottom > top + 1);
     anchor.current = node ? { node, y: node.getBoundingClientRect().top, win: w } : null;
   };
   const shown = ts.length > win ? ts.slice(-win) : ts;

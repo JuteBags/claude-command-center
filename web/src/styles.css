@@ -680,6 +680,24 @@ textarea:focus, input:not([type="checkbox"]):focus { border-color: var(--border-
 .composer textarea:focus-visible { outline: none; }
 
 .topbar .conn { margin-left: 6px; }
+/* The status word never draws over the title: the title keeps its size, the word is clipped, and on a phone (no room
+   for title, word, both limit bars and New at 390 px) "updating…" is its pulsing dot alone; "offline" keeps its word
+   and the limit bars give way while it shows. */
+.topbar .brand { flex: none; }
+/* When the bar is short of room (a 390 px phone is, even with no status), the status gives way first, but never below
+   its dot (overflow: hidden alone would let it shrink to nothing); then the limit bars narrow (34 px down to 10). */
+.topbar .conn { flex: 0 4 auto; min-width: 0; overflow: hidden; white-space: nowrap; }
+.topbar .conn:has(.st-dot) { min-width: 8px; }
+.topbar .conn:empty { display: none; }
+.topbar .limits.compact, .topbar .limits.compact .limit { min-width: 0; }
+.topbar .limits.compact .lim-bar { width: 34px; flex: 0 1 auto; min-width: 10px; }
+.topbar .conn.c-offline { flex-shrink: 0; }
+.app.phone .topbar .limits.compact { gap: 6px; margin-left: 0; }
+.app.phone .topbar .limits.compact .limit { gap: 4px; }
+.conn-word { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.topbar .conn { display: flex; }
+.app.phone .conn.syncing .conn-word { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.app.phone .topbar.is-offline .limits.compact .lim-bar { display: none; }
 .fx-crumbs { padding-left: 12px; padding-right: 10px; }
 
 /* voice note */
@@ -1067,3 +1085,4 @@ button.peer-name:hover { text-decoration: underline; }
 /* #27: above the latest turns; scrolling near it (or a tap, for a chat too short to scroll) shows earlier ones. */
 .chat-older { align-self: center; background: none; border: 0; color: inherit; padding: 6px 12px; cursor: pointer; font: inherit; }
 .chat-older:disabled { cursor: default; }
+
