@@ -914,7 +914,7 @@ function VoiceBar({ rec, onCancel, onStop, onSend, busy, state, sent, capMs }: {
   }
   const warn = capMs - ms <= CAP_WARN_MS;
   const label = state?.state === 'preparing' ? 'Getting ready… keep talking'
-    : warn ? `Stops in ${Math.max(0, capLeft)} s`
+    : warn ? `${Math.max(0, capLeft)} s left`
     : quiet ? `Quiet… stopping in ${quiet}`
     : null;
   return (

@@ -1086,5 +1086,8 @@ button.peer-name:hover { text-decoration: underline; }
 @media (prefers-reduced-motion: reduce) { .mdx-live { animation: none; } .md.mdx * { animation: none !important; transition: none !important; } }
 .md.mdx > *:first-child { margin-top: 0; }
 /* The level meter always keeps some room: a countdown beside it must not squeeze it away (#19). */
-.voicebar .meter-wave { flex: 1 1 48px; min-width: 48px; }
+.voicebar .meter-wave { flex: 1 1 64px; min-width: 64px; }
+.voicebar .rec-note.show { flex: 0 0 auto; }
+.voicebar .meter-wave { gap: 2px; justify-content: flex-end; }
+.voicebar .meter-wave span { flex: 1 0 2px; }
 .vb-stop svg path { fill: currentColor; }
