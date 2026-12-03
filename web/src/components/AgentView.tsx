@@ -15,9 +15,9 @@ import { reportEvent } from '../report.ts';
 import { Reply } from './Mdx.tsx';
 import { Md } from './Md.tsx';
 import { PingChip } from './Ping.tsx';
+import { AgentHeader, AgentTabs } from '@/ui/agent-header';
 import { Sheet } from './Sheet.tsx';
 import { Files } from './Files.tsx';
-import { AgentStats } from './Usage.tsx';
 import { Artifacts, useArtifactList } from './Artifacts.tsx';
 import { CAP_WARN_MS, HINT_MS } from '../silence.ts';
 import { VoiceRefused, retryLiveVoice, startLiveVoice, startRecording, voiceSupported, type LiveVoice, type LiveVoiceState, type Recorder } from '../voice.ts';
@@ -117,30 +117,8 @@ export function AgentView({ id, pane, desktop }: { id: string; pane: Pane; deskt
 
   return (
     <div className={`agent ${showSplit ? 'split' : ''}`}>
-      <header className="agent-head">
-        {!desktop ? <button className="icon-btn" onClick={() => (history.length > 1 ? history.back() : go('inbox'))} aria-label="Back"><Icon name="back" size={22} /></button> : null}
-        <Avatar agent={agent} size={desktop ? 40 : 36} waiting={!!mine.length} />
-        <div className="ah-text">
-          <h1 className="ah-name">{agent.name}{agent.label ? <span className="row-label">{agent.label}</span> : null}{agent.notify === false ? <span className="muted-glyph" title="Muted" aria-label="Muted"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round"><path d="M6 16V11a6 6 0 019.5-4.9M18 11v5l1.5 2H8M10 20.5h4M4 4l16 16" /></svg></span> : null}</h1>
-          <AgentStats a={agent} />
-          <p className={`ah-status st-${mine.length || agent.dialog ? 'needs-you' : agent.status}`}>
-            <span className="st-dot" /><span className="st-text">{starting ? 'Starting… this can take a few seconds' : v === 'minimal' && (mine.length || agent.dialog) ? `Waiting on you · ${waitLabel(agent)}` : statusLine(agent, approvals)}</span>
-          </p>
-        </div>
-        <div className="ah-actions">
-          {agent.status === 'closed' && !starting ? <button className="btn small primary wake-btn" onClick={wake}><Icon name="power" size={15} />Wake</button> : null}
-          {starting ? <span className="starting-pill"><span className="spin" />Starting</span> : null}
-          {peers.length > 1 ? (
-            <span className="stepper">
-              <button className="icon-btn" onClick={() => step(-1)} aria-label="Previous agent" title="Previous agent  [ "><Icon name="back" size={18} /></button>
-              <span className="faint num small">{idx + 1}/{peers.length}</span>
-              <button className="icon-btn" onClick={() => step(1)} aria-label="Next agent" title="Next agent  ] "><Icon name="next" size={18} /></button>
-            </span>
-          ) : null}
-          {!desktop ? <PingChip inHeader /> : null}
-          <button className="icon-btn" onClick={() => setMenu(true)} aria-label="Agent menu"><Icon name="more" size={22} /></button>
-        </div>
-      </header>
+      <AgentHeader agent={agent} mine={mine} approvals={approvals} desktop={desktop} starting={starting}
+        onBack={() => (history.length > 1 ? history.back() : go('inbox'))} onWake={wake} onMenu={() => setMenu(true)} />
 
       {v !== 'minimal' ? <div className="ah-meta">
         <span title={agent.cwd}><Icon name="folder" size={14} />{base(agent.cwd)}</span>
@@ -151,15 +129,7 @@ export function AgentView({ id, pane, desktop }: { id: string; pane: Pane; deskt
         {agent.background ? <span>{agent.background}</span> : null}
       </div> : null}
 
-      <nav className="tabs" aria-label="View">
-        <button aria-current={pane === 'chat' ? 'page' : undefined} onClick={() => setPaneTo('chat')}><Icon name="chat" size={16} />Chat</button>
-        <button aria-current={pane === 'changes' ? 'page' : undefined} onClick={() => setPaneTo('changes')}>
-          <Icon name="files" size={16} />Changes{files.length ? <span className="tab-count num">{files.length}</span> : null}
-        </button>
-        <button aria-current={pane === 'files' ? 'page' : undefined} onClick={() => setPaneTo('files')}><Icon name="folder" size={16} />Files</button>
-        <button aria-current={pane === 'artifacts' ? 'page' : undefined} onClick={() => setPaneTo('artifacts')}><Icon name="image" size={16} />Artifacts{arts ? <span className="tab-count num">{arts}</span> : null}</button>
-        <button aria-current={termTabOn ? 'page' : undefined} onClick={() => setPaneTo('terminal')} title="Terminal  T"><Icon name="terminal" size={16} />Terminal</button>
-      </nav>
+      <AgentTabs active={termTabOn ? 'terminal' : pane} counts={{ changes: files.length, artifacts: arts }} onPick={setPaneTo} />
 
       <div className="agent-body">
         <div className="agent-main">
@@ -183,7 +153,7 @@ export function AgentView({ id, pane, desktop }: { id: string; pane: Pane; deskt
         {showSplit ? <aside className="agent-term"><Terminal id={agent.id} running={agent.running} onWake={wake} /></aside> : null}
       </div>
 
-      {menu ? <AgentMenu agent={agent} onClose={() => setMenu(false)} /> : null}
+      {menu ? <AgentMenu agent={agent} onClose={() => setMenu(false)} peers={peers.length > 1 ? { at: idx + 1, of: peers.length, step } : null} /> : null}
     </div>
   );
 }
@@ -1018,7 +988,7 @@ function untilClosed(id: string, ms = 30000) {
   });
 }
 
-function AgentMenu({ agent, onClose }: { agent: A; onClose: () => void }) {
+function AgentMenu({ agent, onClose, peers }: { agent: A; onClose: () => void; peers: { at: number; of: number; step: (d: number) => void } | null }) {
   const modes = useStore((s) => s.config?.modes ?? (['manual', 'acceptEdits', 'plan', 'auto', 'bypassPermissions'] as PermissionMode[]));
   const [edit, setEdit] = useState<null | 'rename' | 'label' | 'fork' | 'mode'>(null);
   const [val, setVal] = useState('');
@@ -1057,6 +1027,18 @@ function AgentMenu({ agent, onClose }: { agent: A; onClose: () => void }) {
   }
   return (
     <Sheet title={agent.name} onClose={onClose}>
+      {/* What moved out of the header (swap 2): the label, the connection, and previous / next agent. */}
+      <div className="menu-info">
+        {agent.label ? <span className="row-label">{agent.label}</span> : null}
+        <PingChip />
+        {peers ? (
+          <span className="stepper push">
+            <button className="icon-btn" onClick={() => { peers.step(-1); onClose(); }} aria-label="Previous agent" title="Previous agent  [ "><Icon name="back" size={18} /></button>
+            <span className="faint num small">{peers.at}/{peers.of}</span>
+            <button className="icon-btn" onClick={() => { peers.step(1); onClose(); }} aria-label="Next agent" title="Next agent  ] "><Icon name="next" size={18} /></button>
+          </span>
+        ) : null}
+      </div>
       <div className="menu">
         {asleep ? <button className="menu-item" onClick={() => void run(() => api.open(agent.id), `${agent.name} is waking`)}><Icon name="power" />Wake</button> : null}
         <button className="menu-item" onClick={() => void run(() => api.prefs(agent.id, { pinned: !agent.pinned }))}><Icon name="pin" />{agent.pinned ? 'Unpin' : 'Pin'}</button>
