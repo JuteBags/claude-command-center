@@ -1,22 +1,39 @@
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
-import { connect } from './api.ts';
+import { connect, loadState } from './api.ts';
+import { installErrorReporting, reportError } from './report.ts';
+import { getState, setState, useStore } from './store.ts';
 import { registerServiceWorker } from './push.ts';
 import { App } from './App.tsx';
 import { Component, type ReactNode } from 'react';
 
-/** If anything throws while rendering, show a way back instead of a blank page. */
-class Boundary extends Component<{ children: ReactNode }, { err: Error | null }> {
-  state = { err: null as Error | null };
+/**
+ * If anything throws while rendering, report it to the box, then heal: load fresh state and draw again, once.
+ * Only a second error within 30 s shows the error screen, and its "Try again" redraws without reloading the page.
+ */
+class Boundary extends Component<{ children: ReactNode }, { err: Error | null; healing: boolean }> {
+  state = { err: null as Error | null, healing: false };
+  private healedAt = 0;
   static getDerivedStateFromError(err: Error) { return { err }; }
-  componentDidCatch(err: Error) { console.error('[ccc] render error', err); }
+  componentDidCatch(err: Error, info: { componentStack?: string | null }) {
+    console.error('[ccc] render error', err);
+    reportError('render', err, info.componentStack ?? undefined);
+    if (Date.now() - this.healedAt > 30_000) { this.healedAt = Date.now(); void this.retry(); }
+  }
+  retry = async () => {
+    this.setState({ healing: true });
+    try { if (!getState().demo) await loadState(); } catch { /* offline: draw what we have */ }
+    this.setState({ err: null, healing: false });
+  };
   render() {
     if (!this.state.err) return this.props.children;
+    if (this.state.healing) return <div className="login"><p className="muted">Refreshing…</p></div>;
     return (
       <div className="login">
         <h1>Something went wrong</h1>
         <p className="muted">CCC hit a snag drawing this screen. Your agents keep running.</p>
-        <button className="btn primary" onClick={() => location.reload()}>Reload</button>
+        <button className="btn primary" onClick={() => void this.retry()}>Try again</button>
+        <button className="btn" onClick={() => location.reload()}>Reload the page</button>
         <p className="faint small">{String(this.state.err.message).slice(0, 160)}</p>
       </div>
     );
@@ -24,8 +41,22 @@ class Boundary extends Component<{ children: ReactNode }, { err: Error | null }>
 }
 import './styles.css';
 
+// Test-only (server started with CCC_TEST_HOOKS=1): window.__cccCrash(n) makes the next n renders throw, to check
+// error reporting and self-heal. n = 1 heals unseen; n = 2 shows the error screen.
+let crashLeft = 0;
+function CrashProbe() {
+  useStore((s) => s); // redraw on any change, so a forced crash fires at once
+  if (crashLeft > 0) { crashLeft--; throw new Error('CCC test hook: forced render error'); }
+  return null;
+}
+(window as any).__cccCrash = (n = 1) => {
+  if (!getState().config?.testHooks) return 'test hooks are off (start the server with CCC_TEST_HOOKS=1)';
+  crashLeft = n; setState({}); return `next ${n} render(s) throw`;
+};
+installErrorReporting();
+
 connect();
 // Android Chrome offers "Install" through this event; keep it for the Install button in Settings.
 window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); (window as any).__cccInstall = e; window.dispatchEvent(new Event('ccc:installable')); });
 void registerServiceWorker();
-createRoot(document.getElementById('root')!).render(<StrictMode><Boundary><App /></Boundary></StrictMode>);
+createRoot(document.getElementById('root')!).render(<StrictMode><Boundary><CrashProbe /><App /></Boundary></StrictMode>);

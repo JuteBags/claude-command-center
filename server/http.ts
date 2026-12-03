@@ -33,6 +33,9 @@ function rulesFrom(file: string): RuleSet | null {
   } catch { return null; }
 }
 
+/** Test-only switches for the web app (a forced render error for #22). Never on unless the server is started with it. */
+const TEST_HOOKS = process.env.CCC_TEST_HOOKS === '1';
+let clientErrs: number[] = [];
 const WEB_DIST = path.resolve(import.meta.dirname, '..', 'web', 'dist');
 const MIME: Record<string, string> = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml',
@@ -196,11 +199,25 @@ export function startServer(cfg: Config, secrets: Secrets, store: Store, mgr: Ag
     if (m === 'GET' && p === '/api/state') {
       return json(res, 200, {
         agents: mgr.views(), approvals: mgr.approvalViews(), host, limits: mgr.limits,
-        config: { voice: mgr.voice.available, voiceReason: mgr.voice.reason, hostLabel: cfg.hostLabel, workRoot: cfg.workRoot, defaultMode: cfg.defaultMode, modes: cfg.allowedModes, backend: cfg.backend, approvalTimeoutSec: cfg.approvalTimeoutSec },
+        config: { voice: mgr.voice.available, voiceReason: mgr.voice.reason, hostLabel: cfg.hostLabel, workRoot: cfg.workRoot, defaultMode: cfg.defaultMode, modes: cfg.allowedModes, backend: cfg.backend, approvalTimeoutSec: cfg.approvalTimeoutSec, testHooks: TEST_HOOKS },
         // Shown when Bypass is picked: these "ask first" rules are skipped in bypass (deny rules still apply).
         bypassSkips: rulesFrom(path.join(claudeConfigDir(), 'settings.json'))?.ask ?? [],
         vapidPublicKey: secrets.vapidPublicKey, pushSubscriptions: pusher.count(),
       });
+    }
+    if (m === 'POST' && p === '/api/client-error') {
+      // A crash in the web app (render error, window.onerror, unhandled rejection): log it here, with its stack,
+      // so the next one arrives as a trace instead of a screenshot. Capped in size and rate.
+      const b = await readBody(req, 64_000);
+      const now = Date.now();
+      clientErrs = clientErrs.filter((t) => now - t < 60_000);
+      if (clientErrs.length >= 20) return json(res, 429, { error: 'too many error reports' });
+      clientErrs.push(now);
+      const s = (v: unknown, n: number) => String(v ?? '').slice(0, n);
+      const rec = { at: new Date(now).toISOString(), kind: s(b.kind, 20), message: s(b.message, 500), route: s(b.route, 200), version: s(b.version, 80), ua: s(req.headers['user-agent'], 200), stack: s(b.stack, 4000), componentStack: s(b.componentStack, 4000) };
+      console.error(`[client] ${rec.kind}: ${rec.message} · route ${rec.route} · app ${rec.version}\n${rec.stack}${rec.componentStack ? `\n  component stack:${rec.componentStack}` : ''}`);
+      try { fs.appendFileSync(path.join(CCC_HOME, 'client-errors.log'), JSON.stringify(rec) + '\n'); } catch { /* disk full: the console line is enough */ }
+      return json(res, 200, { ok: true });
     }
     if (m === 'GET' && p === '/api/rules') {
       // User-level rules, plus the project's own when an agent is given (its folder's .claude/).

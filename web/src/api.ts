@@ -45,8 +45,13 @@ async function realCall<T = any>(method: 'GET' | 'POST', path: string, body?: un
     body: method === 'POST' ? JSON.stringify(body ?? {}) : undefined,
   });
   if (r.status === 401) { setState({ conn: 'login' }); throw new ApiError(401, 'login required'); }
-  const data = await r.json().catch(() => ({}));
+  // A reply cut off on the way (a phone resuming, a proxy dropping mid-body) must fail like a network error,
+  // never pass as {}: that once reached the store and crashed the next render (#22).
+  const raw = await r.text().catch(() => null);
+  let data: any;
+  try { data = raw ? JSON.parse(raw) : (r.ok ? null : {}); } catch { data = undefined; }
   if (!r.ok) throw new ApiError(r.status, data?.error ?? `HTTP ${r.status}`);
+  if (data === undefined || raw === null) throw new ApiError(0, 'The reply was cut off');
   return data as T;
 }
 

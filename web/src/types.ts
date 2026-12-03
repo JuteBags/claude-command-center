@@ -59,6 +59,8 @@ export interface ServerConfig {
   backend: string; approvalTimeoutSec: number;
   /** Voice notes available (Linux box with PulseAudio); voiceReason says why not. */
   voice?: boolean; voiceReason?: string | null;
+  /** Server started with CCC_TEST_HOOKS=1: test-only switches such as window.__cccCrash. */
+  testHooks?: boolean;
 }
 
 export interface AuditRow { id: number; ts: number; actor: string; action: string; agent_id: string | null; detail: string | null }
