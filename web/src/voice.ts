@@ -7,18 +7,17 @@ export const VOICE_RATE = 16000;
 export const voiceSupported = () =>
   typeof window !== 'undefined' && window.isSecureContext && !!navigator.mediaDevices?.getUserMedia && typeof MediaRecorder !== 'undefined';
 
-import { SilenceWatch, rmsOfBytes } from './silence.ts';
+import { SilenceWatch, rmsOfBytes, rmsOfFloats } from './silence.ts';
 
 /** Options shared by both ways of recording. */
 export interface VoiceOpts {
   /** Stop after this much silence once the owner has spoken; 0 or missing: never. */
   silenceMs?: number;
-  /** Called once when that silence is reached: do what tapping send does. */
+  /** Called once when that silence is reached: stop the note (its words are kept, unsent). */
   onSilence?: () => void;
-  /** What the owner had typed and attached: the note continues it, and all of it goes as one message. */
-  draft?: VoiceDraft | null;
+  /** Called once if the microphone stops delivering sound (the phone locked or suspended the page). */
+  onStall?: () => void;
 }
-export interface VoiceDraft { text: string; attach: string[] }
 
 /**
  * Keep the screen on while recording: a phone that dims mid-sentence can suspend the page and the mic.
@@ -54,12 +53,12 @@ export function keepAwake(): () => void {
 function watchSilence(an: AnalyserNode, opts: VoiceOpts) {
   const limit = opts.silenceMs ?? 0;
   const w = new SilenceWatch(limit);
-  const buf = new Uint8Array(an.fftSize);
+  const buf = new Float32Array(an.fftSize); // floats: bytes are too coarse for a quiet room's floor
   let fired = false;
   // A timer, not animation frames: it keeps counting if the page is in the background.
   const timer = limit > 0 ? setInterval(() => {
-    an.getByteTimeDomainData(buf);
-    const left = w.feed(rmsOfBytes(buf), performance.now());
+    an.getFloatTimeDomainData(buf);
+    const left = w.feed(rmsOfFloats(buf), performance.now());
     if (left === 0 && !fired) { fired = true; clearInterval(timer); opts.onSilence?.(); }
   }, 100) : undefined;
   return {
@@ -158,17 +157,15 @@ export async function toWav(audio: Blob): Promise<Blob> {
 
 export type LiveVoiceState =
   | { state: 'preparing' }
-  /** `partial`: what Claude has heard so far, while you talk and while it finishes writing it down. */
-  | { state: 'listening' | 'transcribing'; partial?: string }
-  /** `queued`: it went into Claude's own queue behind the running turn (sent when the turn ends).
-   *  `merged`: sent as one message with the draft the note continued.
-   *  `held`: the note continued the composer's text; its words come back to go in at the cursor. */
-  | { state: 'done'; heard: string; submitted: boolean; queued?: boolean; merged?: boolean; held?: boolean }
+  | { state: 'listening' | 'transcribing' }
+  /** Nothing is ever sent: `heard` goes in the composer at the cursor. `stopped`: what ended it (stop, send, cap,
+   *  silence, stalled, claude = Claude's dictation ended by itself). */
+  | { state: 'done'; heard: string; submitted: boolean; held?: boolean; capped?: boolean; stopped?: string; pending?: boolean }
   | { state: 'error'; error: string };
 
 export interface LiveVoice {
-  /** Stop talking: Claude transcribes what it heard and (3+ words) submits it. */
-  stop(): void;
+  /** Stop talking: Claude writes down what it heard (never sends it). `reason` goes to the box log. */
+  stop(reason?: string): void;
   /** Throw this note away. */
   cancel(): void;
   /** 0..1 input level, for a meter. */
@@ -177,6 +174,9 @@ export interface LiveVoice {
   silenceLeft(): number | null;
   startedAt: number;
 }
+
+/** No audio from the mic for this long while recording: the page was suspended (screen locked, app switched). */
+const STALL_MS = 4000;
 
 // Runs on the audio thread: hands each 128-sample block to the page.
 const WORKLET = `class Tap extends AudioWorkletProcessor { process(inputs) { const ch = inputs[0] && inputs[0][0]; if (ch) this.port.postMessage(ch.slice(0)); return true; } } registerProcessor('ccc-tap', Tap);`;
@@ -188,16 +188,40 @@ const WORKLET = `class Tap extends AudioWorkletProcessor { process(inputs) { con
  * `onState` gets the server's progress (preparing → listening → transcribing with interim text → done | error).
  * Throws if the voice socket can't open: fall back to startRecording() + api.voice() then.
  */
-/** Open this note's own voice socket; rejects if it can't connect quickly (then record and upload instead). */
-function openVoiceSocket(agentId: string, timeoutMs = 4000): Promise<WebSocket> {
+/** The box said no straight away (agent needs a restart, voice unavailable, a note already going): show it, don't fall back. */
+export class VoiceRefused extends Error {}
+
+type EarlySock = { sock: WebSocket; early: MessageEvent[]; closed: () => boolean };
+
+/**
+ * Open this note's own voice socket; rejects if it can't connect quickly (then record and upload instead).
+ * The server may refuse right on connect (and close): what arrives before startLiveVoice is ready is kept,
+ * not lost, so the refusal reaches the page.
+ */
+function openVoiceSocket(agentId: string, timeoutMs = 4000, retry = false): Promise<EarlySock> {
   return new Promise((resolve, reject) => {
     const proto = location.protocol === 'https:' ? 'wss' : 'ws';
-    const sock = new WebSocket(`${proto}://${location.host}/ws/voice?agent=${encodeURIComponent(agentId)}`);
+    const sock = new WebSocket(`${proto}://${location.host}/ws/voice?agent=${encodeURIComponent(agentId)}${retry ? '&retry=1' : ''}`);
     sock.binaryType = 'arraybuffer';
+    const early: MessageEvent[] = [];
+    let closed = false;
+    sock.onmessage = (e) => { early.push(e); };
+    sock.onclose = () => { closed = true; };
     const t = setTimeout(() => { sock.close(); reject(new Error('voice channel timed out')); }, timeoutMs);
-    sock.onopen = () => { clearTimeout(t); resolve(sock); };
+    sock.onopen = () => { clearTimeout(t); resolve({ sock, early, closed: () => closed }); };
     sock.onerror = () => { clearTimeout(t); reject(new Error('voice channel failed')); };
   });
+}
+
+/** A voice.state frame, or null. */
+function stateOf(e: MessageEvent): LiveVoiceState | null {
+  if (typeof e.data !== 'string') return null;
+  try {
+    const m = JSON.parse(e.data);
+    if (m?.type !== 'voice.state') return null;
+    const { type: _t, agentId: _a, ...st } = m;
+    return st as LiveVoiceState;
+  } catch { return null; }
 }
 
 export async function startLiveVoice(agentId: string, onState: (s: LiveVoiceState) => void, opts: VoiceOpts = {}): Promise<LiveVoice> {
@@ -208,17 +232,19 @@ export async function startLiveVoice(agentId: string, onState: (s: LiveVoiceStat
     navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true } }),
   ]);
   if (sockR.status === 'rejected' || streamR.status === 'rejected') {
-    if (sockR.status === 'fulfilled') sockR.value.close(); // closing before 'end' cancels the take
+    if (sockR.status === 'fulfilled') sockR.value.sock.close(); // closing before 'end' cancels the take
     if (streamR.status === 'fulfilled') streamR.value.getTracks().forEach((t) => t.stop());
     throw streamR.status === 'rejected' ? streamR.reason : (sockR as PromiseRejectedResult).reason;
   }
-  const sock = sockR.value, stream = streamR.value;
-  // First thing on the socket, so the server catches Claude's own submit and merges it with the draft.
-  if (opts.draft) sock.send(JSON.stringify({ type: 'draft', ...opts.draft }));
+  const { sock, early, closed } = sockR.value, stream = streamR.value;
   const ctx = new AudioContext();
   try {
     const url = URL.createObjectURL(new Blob([WORKLET], { type: 'text/javascript' }));
     try { await ctx.audioWorklet.addModule(url); } finally { URL.revokeObjectURL(url); }
+    // Refused while the mic was starting: say why (no fallback: an upload would be refused the same way).
+    const refused = early.map(stateOf).find((st) => st?.state === 'error') as { error?: string } | undefined;
+    if (refused) throw new VoiceRefused(refused.error || 'Voice is not available for this agent');
+    if (closed()) throw new Error('voice channel closed');
   } catch (e) {
     sock.close();
     stream.getTracks().forEach((t) => t.stop());
@@ -241,6 +267,12 @@ export async function startLiveVoice(agentId: string, onState: (s: LiveVoiceStat
   let done = false; // no more audio (sent, cancelled or failed)
   let settled = false; // the server said done or error
   let lvl = 0;
+  // A phone that locks or suspends the page stops the audio thread: notice, and stop with what was said.
+  let lastAudio = performance.now();
+  const stall = setInterval(() => {
+    if (done) return;
+    if (performance.now() - lastAudio > STALL_MS) { clearInterval(stall); opts.onStall?.(); }
+  }, 1000);
 
   // Resample to 16 kHz by averaging (rates like 48 kHz / 44.1 kHz), send 100 ms Int16 frames.
   const ratio = ctx.sampleRate / VOICE_RATE;
@@ -253,6 +285,7 @@ export async function startLiveVoice(agentId: string, onState: (s: LiveVoiceStat
   };
   tap.port.onmessage = (e: MessageEvent<Float32Array>) => {
     if (done) return;
+    lastAudio = performance.now();
     const x = e.data;
     let sq = 0;
     for (let i = 0; i < x.length; i++) {
@@ -269,19 +302,16 @@ export async function startLiveVoice(agentId: string, onState: (s: LiveVoiceStat
   };
 
   const release = () => {
-    silence.stop(); awake();
+    silence.stop(); awake(); clearInterval(stall);
     try { tap.port.onmessage = null; src.disconnect(); tap.disconnect(); } catch { /* gone */ }
     stream.getTracks().forEach((t) => t.stop());
     void ctx.close().catch(() => {});
   };
-  const sayCtl = (type: 'end' | 'cancel') => { if (sock.readyState === WebSocket.OPEN) sock.send(JSON.stringify({ type })); };
+  const sayCtl = (type: 'end' | 'cancel', reason?: string) => { if (sock.readyState === WebSocket.OPEN) sock.send(JSON.stringify({ type, reason })); };
   sock.onmessage = (e) => {
-    if (typeof e.data !== 'string') return;
-    let m: any;
-    try { m = JSON.parse(e.data); } catch { return; }
-    if (m.type !== 'voice.state') return;
-    const { type: _t, agentId: _a, ...st } = m;
-    onState(st as LiveVoiceState);
+    const st = stateOf(e);
+    if (!st) return;
+    onState(st);
     if (st.state === 'done' || st.state === 'error') {
       settled = true;
       if (!done) { done = true; release(); }
@@ -294,11 +324,31 @@ export async function startLiveVoice(agentId: string, onState: (s: LiveVoiceStat
     settled = true;
     onState({ state: 'error', error: 'Lost the voice connection' });
   };
+  // What came while setting up (e.g. 'preparing'), in order, now that the handlers are in place.
+  for (const e of early.splice(0)) sock.onmessage(e);
   return {
     startedAt: Date.now(),
     level: () => lvl,
     silenceLeft: () => (done ? null : silence.hint()),
-    stop() { if (done) return; done = true; flush(); release(); sayCtl('end'); },
+    stop(reason) { if (done) return; done = true; flush(); release(); sayCtl('end', reason); },
     cancel() { if (done) return; done = true; release(); settled = true; sayCtl('cancel'); sock.close(); },
   };
+}
+
+/**
+ * Dictate again the note Claude didn't write down in time (a `pending` result): the box kept its audio, so nothing is
+ * recorded here. `onState` gets the same progress as a live note, ending in done or error. Returns a cancel.
+ */
+export async function retryLiveVoice(agentId: string, onState: (s: LiveVoiceState) => void): Promise<() => void> {
+  const { sock, early } = await openVoiceSocket(agentId, 4000, true);
+  let settled = false;
+  sock.onmessage = (e) => {
+    const st = stateOf(e);
+    if (!st) return;
+    onState(st);
+    if (st.state === 'done' || st.state === 'error') { settled = true; sock.close(); }
+  };
+  sock.onclose = () => { if (!settled) { settled = true; onState({ state: 'error', error: 'Lost the voice connection' }); } };
+  for (const e of early.splice(0)) sock.onmessage(e);
+  return () => { if (!settled) { settled = true; sock.close(); } };
 }

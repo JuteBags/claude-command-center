@@ -145,6 +145,15 @@ test('typedText reads the input box without Claude\'s dim ghost suggestion', asy
   assert.equal(s.typedText(), null);
 });
 
+test('hold-to-talk: "listening…" means recording even once words fill the box; "Transcribing…" does not', async () => {
+  const s = await load('hold-listening.txt');
+  assert.equal(s.recording(), true);
+  assert.equal(s.dictationText(), 'Hello agent, please run the unit tests');
+  const t = await load('hold-transcribing.txt');
+  assert.equal(t.recording(), false);
+  assert.equal(t.transcribing(), true);
+});
+
 test('#20: Claude Code\'s held cross-session message reads as a dialog with Deliver, Deny and Always deliver', () => {
   const lines = fs.readFileSync(new URL('./fixtures/held-message.txt', import.meta.url), 'utf8').split('\n');
   const d = new Screen(120, 40).dialog(lines);
@@ -176,4 +185,23 @@ test('#20: a long held message: the quote bars and the "full body will be delive
   assert.equal(d.held.preview, 'Build 412 is green on staging. Can you start the release notes draft whe…');
   assert.equal(d.held.shortened, true);
   assert.deepEqual(d.options.map((o) => o.label), ['Deny', 'Deliver', 'Always deliver']);
+});
+
+test('#26: Claude draws its voice state as a footer hint too ("listening…", "processing…" under the box)', async () => {
+  const p = await load('hold-processing-footer.txt');
+  assert.equal(p.transcribing(), true, '"processing…" under the box is Claude still writing the words down');
+  assert.equal(p.recording(), false);
+  const l = await load('hold-listening-footer.txt');
+  assert.equal(l.recording(), true, '"listening…" under the box is recording');
+  assert.equal(l.transcribing(), false);
+  // A reply that merely says "processing…" above the box is not the voice state.
+  const s = new Screen(140, 40);
+  await s.write(['  I am processing… the files now.', '─'.repeat(100), '❯ ', '─'.repeat(100), '  Haiku 5.5'].join('\r\n'));
+  assert.equal(s.transcribing(), false);
+});
+
+test('#26: where Claude draws its voice state (logged with each note)', async () => {
+  assert.equal((await load('hold-transcribing.txt')).voiceDrawnAt(), 'above');
+  assert.equal((await load('hold-processing-footer.txt')).voiceDrawnAt(), 'footer');
+  assert.equal((await load('voice-short.txt')).voiceDrawnAt(), null);
 });
