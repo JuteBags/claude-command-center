@@ -84,6 +84,8 @@ export class Store {
       );
       CREATE TABLE IF NOT EXISTS push_subs (endpoint TEXT PRIMARY KEY, json TEXT NOT NULL, created_at INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, json TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS upload_keys (key TEXT PRIMARY KEY, agent_id TEXT NOT NULL, json TEXT NOT NULL, at INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS sent_keys (key TEXT PRIMARY KEY, agent_id TEXT NOT NULL, at INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS artifacts (
         url TEXT PRIMARY KEY, agent_id TEXT NOT NULL, file_path TEXT NOT NULL, files TEXT NOT NULL DEFAULT '{}',
         title TEXT, updated_at INTEGER NOT NULL
@@ -189,6 +191,25 @@ export class Store {
   audit(actor: string, action: string, agentId: string | null, detail?: unknown) {
     this.db.prepare('INSERT INTO audit (ts,actor,action,agent_id,detail) VALUES (?,?,?,?,?)')
       .run(Date.now(), actor, action, agentId, detail === undefined ? null : JSON.stringify(detail));
+  }
+  // ---- idempotency: an attachment's key and a message's key, each acted on once (kept a week) ----
+  /** What an upload with this key became, if it was done (for this agent). */
+  uploadByKey(key: string, agentId: string): unknown | null {
+    const r = this.db.prepare('SELECT json FROM upload_keys WHERE key = ? AND agent_id = ?').get(key, agentId) as { json: string } | undefined;
+    return r ? JSON.parse(r.json) : null;
+  }
+  /** Record an upload's key, once: false if another try got there first (that one stands). */
+  claimUploadKey(key: string, agentId: string, result: unknown): boolean {
+    const now = Date.now();
+    this.db.prepare('DELETE FROM upload_keys WHERE at < ?').run(now - 7 * 86400_000);
+    return Number(this.db.prepare('INSERT OR IGNORE INTO upload_keys (key, agent_id, json, at) VALUES (?,?,?,?)').run(key, agentId, JSON.stringify(result), now).changes) === 1;
+  }
+  forgetUploadKey(key: string) { this.db.prepare('DELETE FROM upload_keys WHERE key = ?').run(key); }
+  sentKey(key: string): boolean { return !!this.db.prepare('SELECT 1 FROM sent_keys WHERE key = ?').get(key); }
+  claimSentKey(key: string, agentId: string) {
+    const now = Date.now();
+    this.db.prepare('DELETE FROM sent_keys WHERE at < ?').run(now - 7 * 86400_000);
+    this.db.prepare('INSERT OR IGNORE INTO sent_keys (key, agent_id, at) VALUES (?,?,?)').run(key, agentId, now);
   }
   recentAudit(limit = 100) {
     return this.db.prepare('SELECT * FROM audit ORDER BY id DESC LIMIT ?').all(limit);

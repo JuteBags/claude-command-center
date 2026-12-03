@@ -6,6 +6,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import type http from 'node:http';
 import { HttpError } from './agents.ts';
+import type { Blobs } from './blobs.ts';
 
 const MAX_READ = 5 * 1024 * 1024;
 const MAX_WRITE = 2 * 1024 * 1024;
@@ -85,12 +86,10 @@ function kindOf(ext: string): UploadKind {
   return 'file';
 }
 
-/**
- * Save an upload (any type) into `<root>/.ccc/uploads/`, streamed to disk, never overwriting. The name keeps
- * its extension (from the file name, or from the content type for pasted images). Returns its absolute path
- * and what kind it is, so the message can say how to use it.
- */
-export async function saveUpload(root: string, name: string, contentType: string, body: NodeJS.ReadableStream): Promise<{ path: string; rel: string; kind: UploadKind; bytes: number }> {
+export interface Upload { path: string; rel: string; kind: UploadKind; bytes: number; sha256: string }
+
+/** A new name for an upload in `<root>/.ccc/uploads/`: its own extension (or the content type's), never reused. */
+function uploadName(root: string, name: string, contentType: string): { file: string; ext: string; dir: string } {
   const type = contentType.split(';')[0].trim().toLowerCase();
   let ext = (/\.tar\.(gz|bz2|xz|zst)$/i.exec(name || '')?.[0] ?? path.extname(name || '')).toLowerCase().replace(/[^.\w]/g, '').slice(0, 10);
   if (!ext) ext = Object.entries({ ...IMAGE, ...OTHER }).find(([, t]) => t === type)?.[0] ?? '';
@@ -98,23 +97,39 @@ export async function saveUpload(root: string, name: string, contentType: string
   const dir = path.join(real(root), '.ccc', 'uploads');
   fs.mkdirSync(dir, { recursive: true });
   const stamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\..*$/, '');
-  const file = path.join(dir, `${stamp}-${base}-${crypto.randomBytes(2).toString('hex')}${ext}`);
-  const out = fs.createWriteStream(file, { flags: 'wx' });
-  let bytes = 0;
-  try {
-    for await (const chunk of body as AsyncIterable<Buffer>) {
-      bytes += chunk.length;
-      if (bytes > MAX_UPLOAD) throw new HttpError(413, `uploads are limited to ${MAX_UPLOAD / 1024 / 1024} MB`);
-      if (!out.write(chunk)) await new Promise((r) => out.once('drain', r));
-    }
-    await new Promise<void>((resolve, reject) => out.end((e?: Error | null) => (e ? reject(e) : resolve())));
-  } catch (e) {
-    out.destroy();
-    try { fs.rmSync(file, { force: true }); } catch { /* gone */ }
-    throw e;
+  return { file: path.join(dir, `${stamp}-${base}-${crypto.randomBytes(2).toString('hex')}${ext}`), ext, dir };
+}
+
+/**
+ * Save an upload (any type) into `<root>/.ccc/uploads/`, streamed to disk once: the bytes go to their blob (by
+ * SHA-256, kept once for the whole box) and the upload's name is a hard link to it. The name keeps its extension
+ * (from the file name, or from the content type for pasted images). Returns its absolute path, what kind it is (so
+ * the message can say how to use it) and its hash.
+ */
+export async function saveUpload(root: string, name: string, contentType: string, body: NodeJS.ReadableStream, blobs: Blobs): Promise<Upload> {
+  const { file, ext } = uploadName(root, name, contentType);
+  const b = await blobs.ingest(body as AsyncIterable<Buffer>, (bytes) => {
+    if (bytes > MAX_UPLOAD) throw new HttpError(413, `uploads are limited to ${MAX_UPLOAD / 1024 / 1024} MB`);
+  });
+  if (!b.bytes) throw new HttpError(400, 'empty file');
+  const at = nameBlob(blobs, b.blob, file, () => uploadName(root, name, contentType).file);
+  return { path: at, rel: path.relative(real(root), at).split(path.sep).join('/'), kind: kindOf(ext), bytes: b.bytes, sha256: b.sha256 };
+}
+
+/** A blob's new name; never over an existing file (two uploads of one name in the same second: another name). */
+function nameBlob(blobs: Blobs, blob: string, file: string, another: () => string): string {
+  for (let i = 0; ; i++) {
+    try { blobs.name(blob, file); return file; } catch (e: any) { if (e?.code !== 'EEXIST' || i >= 5) throw e; file = another(); }
   }
-  if (!bytes) { fs.rmSync(file, { force: true }); throw new HttpError(400, 'empty file'); }
-  return { path: file, rel: path.relative(real(root), file).split(path.sep).join('/'), kind: kindOf(ext), bytes };
+}
+
+/** The same upload again (the page sent its hash first, and the box has those bytes): a new name, no upload. */
+export function linkUpload(root: string, name: string, contentType: string, blobs: Blobs, sha256: string, size: number): Upload | null {
+  const blob = blobs.find(sha256, size);
+  if (!blob) return null;
+  const { file, ext } = uploadName(root, name, contentType);
+  const at = nameBlob(blobs, blob, file, () => uploadName(root, name, contentType).file);
+  return { path: at, rel: path.relative(real(root), at).split(path.sep).join('/'), kind: kindOf(ext), bytes: size, sha256 };
 }
 
 function readRaw(root: string, p: string | null, res: http.ServerResponse) {

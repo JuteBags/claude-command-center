@@ -9,7 +9,7 @@ export interface FileEntry { name: string; dir: boolean; size: number; mtime: nu
 export interface FileList { root: string; path: string; parent: string | null; entries: FileEntry[] }
 
 /** An uploaded file. image / pdf: Claude opens them itself (sees the image, reads the PDF). Others: by path. */
-export interface Upload { path: string; rel: string; kind: 'image' | 'pdf' | 'video' | 'audio' | 'archive' | 'file'; bytes: number }
+export interface Upload { path: string; rel: string; kind: 'image' | 'pdf' | 'video' | 'audio' | 'archive' | 'file'; bytes: number; sha256?: string }
 
 /** The line to put in the message for an upload. */
 export function attachmentText(u: Upload, name?: string): string {
@@ -42,9 +42,10 @@ export class ApiError extends Error { status: number; constructor(s: number, m: 
 
 async function realCall<T = any>(method: 'GET' | 'POST', path: string, body?: unknown): Promise<T> {
   // Over the direct socket when it is up (#29). A POST that was lost with the socket is NOT sent again over Funnel
-  // (it may have run: a prompt, an approval); a GET is.
+  // (it may have run: a prompt, an approval), unless it carries its own key, `idem` (a message: the box acts on
+  // a key once, so the retry can't deliver it twice); a GET is.
   let d: { status: number; body: string } | null = null;
-  try { d = await directCall(method, path, body); } catch (e) { if (method !== 'GET') throw e; }
+  try { d = await directCall(method, path, body); } catch (e) { if (method !== 'GET' && typeof (body as any)?.idem !== 'string') throw e; }
   if (d) {
     if (d.status === 401) { setState({ conn: 'login' }); throw new ApiError(401, 'login required'); }
     let data: any;
@@ -91,7 +92,10 @@ export const api = {
   create: (b: { name: string; cwd?: string; mode?: PermissionMode; model?: string | null; prompt?: string; mkdir?: boolean }) =>
     act(call<AgentView>('POST', '/api/agents', b)),
   /** `replace`: from the composer, which mirrors Claude's input box: the server empties the box first. */
-  send: (id: string, text: string, replace = false) => act(call('POST', `/api/agents/${enc(id)}/send`, replace ? { text, replace } : { text })),
+  /** `key`: this message's own id (one per Send tap), so a retry is delivered once. */
+  send: (id: string, text: string, replace = false, key?: string) => act(call('POST', `/api/agents/${enc(id)}/send`, { text, ...(replace ? { replace } : {}), ...(key ? { idem: key } : {}) })),
+  /** Does the box already have this attachment (by its key, or its bytes by hash)? The upload, or { need: true }. */
+  uploadHave: (id: string, b: { idem: string; sha256?: string; size: number; name: string; type: string }) => call<Upload | { need: true }>('POST', `/api/agents/${enc(id)}/upload/have`, b),
   key: (id: string, key: string) => act(call('POST', `/api/agents/${enc(id)}/key`, { key })),
   draft: (id: string, action: 'send' | 'discard') => act(call('POST', `/api/agents/${enc(id)}/draft`, { action })),
   /** Wake (or reopen) an agent. Errors read "Couldn't wake <name>: <reason>", one line. */
@@ -568,7 +572,7 @@ const SPOOL_BUSY = new Set([429, 503, 507]);
  */
 export interface UpState { token: string | null; offset: number }
 export async function directUpload(agentId: string, file: Blob, name: string, onProgress: (p: number) => void,
-  o: { state?: UpState; onState?: (s: UpState) => void; signal?: AbortSignal } = {}): Promise<Upload | null> {
+  o: { state?: UpState; onState?: (s: UpState) => void; signal?: AbortSignal; key?: string } = {}): Promise<Upload | null> {
   if (!file.size || o.signal?.aborted) return null;
   // Just opened (a reload resuming an upload): give the direct socket a moment to come up before using HTTP.
   if (directOn && !direct.open) await directReady(8000);
@@ -585,7 +589,7 @@ export async function directUpload(agentId: string, file: Blob, name: string, on
     if (!(await direct.whenHello(Math.max(5000, 2 * rtt)))?.upload) { abandon(); return null; }
     const before = st.offset;
     try {
-      return await uploadOnce(agentId, file, name, onProgress, st, o.onState, o.signal);
+      return await uploadOnce(agentId, file, name, onProgress, st, o.onState, o.signal, o.key);
     } catch (e) {
       if (o.signal?.aborted) { abandon(); throw new DOMException('cancelled', 'AbortError'); }
       if (e instanceof UseHttp) { abandon(); return null; }
@@ -600,7 +604,7 @@ export async function directUpload(agentId: string, file: Blob, name: string, on
     }
   }
 }
-function uploadOnce(agentId: string, file: Blob, name: string, onProgress: (p: number) => void, st: UpState, onState?: (s: UpState) => void, signal?: AbortSignal): Promise<Upload> {
+function uploadOnce(agentId: string, file: Blob, name: string, onProgress: (p: number) => void, st: UpState, onState?: (s: UpState) => void, signal?: AbortSignal, key?: string): Promise<Upload> {
   const id = ++upId >>> 0;
   return new Promise<Upload>((resolve, reject) => {
     let done = false, sentAt = 0, acked = st.offset;
@@ -666,7 +670,7 @@ function uploadOnce(agentId: string, file: Blob, name: string, onProgress: (p: n
       onProgress(file.size ? Math.min(0.99, acked / file.size) : 0.99);
       go();
     });
-    direct.send({ type: 'up.start', id, agent: agentId, name, ctype: file.type || 'application/octet-stream', size: file.size, ...(st.token ? { token: st.token } : {}) });
+    direct.send({ type: 'up.start', id, agent: agentId, name, ctype: file.type || 'application/octet-stream', size: file.size, ...(key ? { key } : {}), ...(st.token ? { token: st.token } : {}) });
     armStall();
   });
 }
