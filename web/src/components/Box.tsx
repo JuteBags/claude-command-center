@@ -239,6 +239,7 @@ export function Box() {
         <section aria-labelledby="h-display">
         <h2 id="h-display" className="sec-h">Display</h2>
         <div className="card">
+          <p>Detail</p>
           <Segmented label="How much detail" value={verbosity} onChange={setVerbosity}
             options={(['minimal', 'normal', 'detailed'] as const).map((x) => [x, x[0].toUpperCase() + x.slice(1)] as const)} />
           <p className="faint small">

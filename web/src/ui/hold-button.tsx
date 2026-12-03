@@ -55,6 +55,8 @@ export function HoldButton({ ms = 600, onConfirm, disabled, className, children,
       data-holding={p > 0 ? '' : undefined}
       className={cn(
         'relative isolate overflow-hidden select-none [-webkit-touch-callout:none] [-webkit-user-select:none] touch-pan-y',
+        // Holding: the button settles in (scale .97) while an amber fill with a bright leading edge sweeps across.
+        'transition-[scale] duration-150 ease-ccc data-holding:scale-[.97] motion-reduce:data-holding:scale-100',
         className,
       )}
       onContextMenu={(e) => e.preventDefault()}
@@ -72,7 +74,7 @@ export function HoldButton({ ms = 600, onConfirm, disabled, className, children,
         done.current = false;
       }}
     >
-      <span aria-hidden className="absolute inset-0 -z-10 origin-left bg-need/30" style={{ transform: `scaleX(${p})` }} />
+      <span aria-hidden className="absolute inset-0 -z-10 origin-left bg-[linear-gradient(90deg,rgba(245,190,79,.16),rgba(245,190,79,.38)_92%,rgba(255,226,160,.75))]" style={{ transform: `scaleX(${p})` }} />
       {children}
     </button>
   );

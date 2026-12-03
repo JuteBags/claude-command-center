@@ -388,7 +388,10 @@ textarea:focus, input:not([type="checkbox"]):focus { border-color: var(--border-
 .term-scroll { flex: 1; min-height: 0; overflow: auto; touch-action: pan-x; overscroll-behavior: contain; }
 .term { height: 100%; width: 100%; padding: 10px 12px 0; -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
 .app.desk .term { width: auto; }
-.keybar { display: flex; gap: 6px; padding: 8px 10px calc(8px + var(--safe-b)); overflow-x: auto; scrollbar-width: none; background: var(--side); }
+.keybar { display: flex; gap: 6px; padding: 8px 34px calc(8px + var(--safe-b)) 10px; overflow-x: auto; scrollbar-width: none; background: var(--side);
+  /* #12: more keys past the edge fade out instead of being cut; the end padding lets the last key scroll clear of the fade */
+  -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 30px), transparent); mask-image: linear-gradient(to right, #000 calc(100% - 30px), transparent); scroll-snap-type: x proximity; }
+.keybar button { scroll-snap-align: start; }
 .keybar button { flex: none; min-width: 44px; height: 38px; padding: 0 10px; border-radius: 10px; background: var(--raised); font-family: var(--mono); font-size: 13px; color: var(--muted); }
 .keybar button:active { background: var(--accent); color: var(--accent-ink); }
 .keybar .kb-toggle { font-family: inherit; font-size: 17px; }
@@ -977,7 +980,7 @@ html.solid-chrome .sheet-glass { -webkit-backdrop-filter: none; backdrop-filter:
 .switch { width: 44px; height: 26px; border-radius: 13px; background: var(--border-strong); position: relative; flex: none; transition: background .2s; }
 .switch span { position: absolute; top: 3px; left: 3px; width: 20px; height: 20px; border-radius: 50%; background: #f1f1ef; transition: transform .2s var(--ease); }
 .switch.on { background: var(--accent); }
-.switch.on span { transform: translateX(18px); }
+.switch.on span { transform: translateX(18px); background: #17181b; } /* #16: a dark knob on the pearl track reads as on */
 .update-head { display: flex; align-items: center; gap: 12px; }
 .update-head .grow { display: flex; flex-direction: column; gap: 2px; }
 .whatsnew ul { list-style: none; margin: 6px 0 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
@@ -1267,3 +1270,15 @@ html.solid-chrome .app.phone .topbar, html.solid-chrome .app.phone .tabbar, html
 @media (max-width: 899px) { .topbar:has(.update-chip) .limits.compact { display: none; } }
 /* The stats line never wraps into the header's buttons on a phone; "last seen" stays in its label (swap 2 redesigns the header). */
 @media (max-width: 899px) { .agent-stats { flex-wrap: nowrap; white-space: nowrap; max-width: 100%; overflow: hidden; } .agent-stats > .faint.small { display: none; } }
+
+/* ================= polish: top-bar usage rings (#5), quiet ping (#14), one count style (#15) ================= */
+.limits.compact .limit.lim-ring { display: inline-flex; align-items: center; gap: 4px; }
+.limits.compact .lim-ring .ring-mini.cool .rm-val { stroke: var(--text); opacity: .7; }
+.limits.compact .lim-ring .ring-mini .rm-base { stroke: rgba(255, 255, 255, .16); }
+.limits.compact .lim-ring .lim-k { color: var(--muted); font-size: 12px; }
+.limits.compact .lim-ring.warm .lim-v { color: var(--need); } .limits.compact .lim-ring.hot .lim-v { color: var(--bad); }
+.topbar .limits.compact .lim-ring .lim-bar { display: none; }
+/* The ping dot only takes colour when something is wrong: fine is a quiet grey, slow is amber, offline is red. */
+.topbar .ping-chip.q-good .ping-dot, .topbar .ping-chip.q-fair .ping-dot { --q: var(--faint); }
+.topbar .ping-chip.q-poor .ping-dot { --q: var(--need); }
+.tb-icon .badge.quiet-badge { background: var(--raised); color: var(--text); box-shadow: 0 0 0 1px var(--border-strong); }

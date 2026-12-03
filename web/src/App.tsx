@@ -98,7 +98,7 @@ export function App() {
         <span className="tb-icon"><Icon name="inbox" size={22} />{needs ? <span className="badge num">{needs}</span> : null}</span><span>Inbox</span>
       </a>
       <a href="#/agents" onClick={pickTab('agents')} aria-current={tab === 'agents' ? 'page' : undefined}>
-        <span className="tb-icon"><Icon name="agents" size={22} /></span><span>Agents{agentsCount ? <span className="faint num"> {agentsCount}</span> : null}</span>
+        <span className="tb-icon"><Icon name="agents" size={22} />{agentsCount ? <span className="badge num quiet-badge" aria-label={`${agentsCount} awake`}>{agentsCount}</span> : null}</span><span>Agents</span>
       </a>
       <a href="#/monitor" onClick={pickTab('monitor')} aria-current={tab === 'monitor' ? 'page' : undefined}>
         <span className="tb-icon"><Icon name="pulse" size={22} /></span><span>Monitor</span>
