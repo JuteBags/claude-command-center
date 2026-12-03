@@ -7,6 +7,8 @@ import { ago, base, byAttention, go, pendingLabel, waitLabel, statusLine, useTic
 import { Avatar } from './Avatar.tsx';
 import { Icon } from './Icon.tsx';
 import { Skeleton } from './Skeleton.tsx';
+import { Segmented } from '@/ui/segmented';
+import { Empty } from '@/ui/skeleton';
 
 export function AgentRow({ a, approvals, selected }: { a: AgentView; approvals: ApprovalView[]; selected?: boolean }) {
   const [waking, setWaking] = useState(false);
@@ -69,10 +71,7 @@ export function Agents({ selected }: { selected?: string | null }) {
           <Icon name="search" size={16} />
           <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Find an agent" aria-label="Find an agent" />
         </label>
-        <div className="seg" role="tablist" aria-label="Group by">
-          <button role="tab" aria-selected={by === 'state'} onClick={() => setGroup('state')}>State</button>
-          <button role="tab" aria-selected={by === 'folder'} onClick={() => setGroup('folder')}>Folder</button>
-        </div>
+        <Segmented label="Group by" value={by} onChange={setGroup} className="w-auto shrink-0" options={[['state', 'State'], ['folder', 'Folder']] as const} />
       </div>
 
       {groups.map(([title, as]) => (
@@ -91,7 +90,7 @@ export function Agents({ selected }: { selected?: string | null }) {
         </section>
       ) : null}
 
-      {!list.length ? (syncing && !q ? <Skeleton /> : <p className="empty muted">{q ? `No agent matches “${q}”.` : 'No agents yet.'}</p>) : null}
+      {!list.length ? (syncing && !q ? <Skeleton /> : (q ? <Empty title={`No agent matches “${q}”`}>Search looks at names, folders and labels.</Empty> : <Empty title="No agents yet">Tap New agent, say what it should do and pick a folder.</Empty>)) : null}
     </div>
   );
 }

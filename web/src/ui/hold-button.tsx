@@ -28,6 +28,7 @@ export function HoldButton({ ms = 600, onConfirm, disabled, className, children,
   const begin = () => {
     if (disabled || start.current !== null) return;
     pressed.current = true; done.current = false;
+    navigator.vibrate?.(6); // a light tick: the hold has started
     start.current = performance.now();
     const step = (t: number) => {
       if (start.current === null) return;

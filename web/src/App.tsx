@@ -24,6 +24,7 @@ import { LimitsBar } from './components/Usage.tsx';
 import { Skeleton } from './components/Skeleton.tsx';
 import { ArtifactViewer } from './components/Artifacts.tsx';
 import { WORKSPACE } from './api.ts';
+import { Toaster } from '@/ui/toaster';
 
 export function App() {
   const route = useRoute();
@@ -179,7 +180,7 @@ export function App() {
       {sheet === 'palette' ? <Palette onClose={closeSheet} onNew={openNew} current={route.agent} /> : null}
       <PasskeyNudge />
       <ArtifactViewer />
-      <Toasts />
+      <Toaster desktop={desktop} />
     </div>
   );
 }
@@ -266,11 +267,4 @@ function Login() {
   );
 }
 
-function Toasts() {
-  const toasts = useStore((s) => s.toasts);
-  return (
-    <div className="toasts" role="status" aria-live="polite">
-      {toasts.map((t) => <div key={t.id} className={`toast t-${t.level}`}>{t.text}</div>)}
-    </div>
-  );
-}
+

@@ -8,6 +8,8 @@ import { Avatar } from './Avatar.tsx';
 import { Icon } from './Icon.tsx';
 import { HostCard, HostHeader, HostHealth } from './Box.tsx';
 import { HostTiles } from '@/ui/monitor-tiles';
+import { Segmented } from '@/ui/segmented';
+import { TilesSkeleton } from '@/ui/skeleton';
 
 const kb = (k: number) => (k >= 1048576 ? `${(k / 1048576).toFixed(1)} GB` : k >= 1024 ? `${Math.round(k / 1024)} MB` : `${k} KB`);
 const bytes = (b: number) => (b >= 1e9 ? `${(b / 1e9).toFixed(1)} GB` : b >= 1e6 ? `${(b / 1e6).toFixed(1)} MB` : b >= 1e3 ? `${Math.round(b / 1e3)} KB` : `${Math.round(b)} B`);
@@ -48,7 +50,7 @@ export function Monitor() {
   }, [m, q, sort]);
 
   if (err && !m) return <div className="mon"><p className="empty muted">{err}</p></div>;
-  if (!m) return <div className="mon"><p className="faint center pad">Reading the machine…</p></div>;
+  if (!m) return <div className="mon"><TilesSkeleton /></div>;
   if (!m.supported) {
     return (
       <div className="mon">
@@ -129,10 +131,7 @@ export function Monitor() {
         <h2 id="h-mon-proc" className="sec-h">Processes <span className="count num">{m.processes.length}</span></h2>
         <div className="toolbar">
           <label className="search"><Icon name="search" size={16} /><input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Find a process" aria-label="Find a process" /></label>
-          <div className="seg" role="tablist" aria-label="Sort by">
-            <button role="tab" aria-selected={sort === 'cpu'} onClick={() => setSort('cpu')}>CPU</button>
-            <button role="tab" aria-selected={sort === 'mem'} onClick={() => setSort('mem')}>Memory</button>
-          </div>
+          <Segmented label="Sort by" value={sort} onChange={setSort} className="w-auto shrink-0" options={[['cpu', 'CPU'], ['mem', 'Memory']] as const} />
         </div>
         <div className="list mon-procs">
           {(all || q ? procs : procs.slice(0, 15)).map((p) => <ProcRow key={p.pid} p={p} />)}

@@ -6,6 +6,7 @@ import { ChevronRight } from 'lucide-react';
 import type { HostInfo } from '../types.ts';
 import { bytes } from '../util.ts';
 import { cn } from '@/ui/utils';
+import { TilesSkeleton } from '@/ui/skeleton';
 
 const tone = (p: number) => (p >= 95 ? 'hot' : p >= 80 ? 'warm' : '');
 /** "71.0 GB" → ["71.0", "GB"]: the number big, its unit small. */
@@ -44,7 +45,7 @@ export function HostTiles({ host, load, cpus, procs, fromAgents, net, io, onProc
   host: HostInfo | null; load?: number; cpus?: number; procs?: number; fromAgents?: number;
   net?: { rx: string; tx: string }; io?: { r: string; w: string }; onProcs?: () => void;
 }) {
-  if (!host) return <p className="muted">Reading the machine…</p>;
+  if (!host) return <TilesSkeleton />;
   const [mem, memU] = split(bytes(host.memUsed));
   const n = cpus ?? host.cpus;
   // The Load tile spans the row when it would otherwise sit alone beside a gap.

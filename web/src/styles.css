@@ -198,8 +198,11 @@ p { margin: 0; }
 .empty { padding: 32px 8px; text-align: center; }
 
 .toolbar { display: flex; gap: 8px; align-items: center; margin: 8px 0 4px; }
-.search { flex: 1; display: flex; align-items: center; gap: 8px; height: 38px; padding: 0 12px; border-radius: var(--r-ctl); background: var(--surface); color: var(--faint); min-width: 0; }
-.search input { flex: 1; background: none; border: 0; outline: none; color: var(--text); min-width: 0; }
+/* Search fields (polish: Input): the same 52px pill as the segmented controls beside them; 16px text so iOS doesn't
+   zoom on focus (docs/VISUAL.md floor); the focus ring is on the pill, not the bare input. */
+.search { flex: 1; display: flex; align-items: center; gap: 8px; height: 52px; padding: 0 16px; border-radius: 999px; background: rgba(0, 0, 0, .3); box-shadow: 0 0 0 1px rgba(255, 255, 255, .06); color: var(--faint); min-width: 0; transition: box-shadow .14s var(--ease); }
+.search:focus-within { box-shadow: 0 0 0 1.5px var(--border-strong); }
+.search input { flex: 1; background: none; border: 0; outline: none; color: var(--text); min-width: 0; font-size: 16px; height: 100%; }
 .toolbar .seg { flex: none; }
 
 /* ---------- cards ---------- */
@@ -427,6 +430,22 @@ textarea:focus, input:not([type="checkbox"]):focus { border-color: var(--border-
 .audit-what { text-transform: capitalize; font-weight: 550; }
 .foot { margin-top: 16px; padding: 0 4px; }
 
+/* ---------- polish: press states and toasts ---------- */
+/* A press answers at once: buttons dip to 97% for 140 ms (docs/VISUAL.md motion: tap). Rows answer with their
+   background instead, since a full-width row shrinking looks like it is falling away. */
+.btn, .icon-btn, .wz-option, .new-pill, [data-slot="button"] { transition-property: transform, background-color, color, border-color, opacity, box-shadow; transition-duration: .14s; transition-timing-function: var(--ease); }
+.btn:active:not(:disabled), .icon-btn:active:not(:disabled), .wz-option:active, [data-slot="button"]:active:not(:disabled) { transform: scale(.97); }
+.menu-item:active, .row-main:active, .fs-item:active { background: var(--hover); }
+@media (prefers-reduced-motion: reduce) { .btn:active, .icon-btn:active, .wz-option:active, [data-slot="button"]:active { transform: none; } }
+/* Toasts (Sonner): a frosted pill; errors and warnings carry their colour as a tint, never as the only signal. */
+.toast-glass {
+  background: rgba(36, 38, 43, .9); -webkit-backdrop-filter: blur(20px) saturate(140%); backdrop-filter: blur(20px) saturate(140%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .1), 0 0 0 1px rgba(255, 255, 255, .07), 0 10px 30px rgba(0, 0, 0, .45);
+}
+.toast-glass.toast-error { background: rgba(90, 38, 38, .94); }
+.toast-glass.toast-warn { background: rgba(84, 64, 26, .94); }
+html.solid-chrome .toast-glass { -webkit-backdrop-filter: none; backdrop-filter: none; background: var(--solid); }
+
 /* ---------- sheet ---------- */
 .scrim { position: fixed; inset: 0; z-index: 40; background: rgba(8, 7, 6, .58); display: flex; align-items: flex-end; justify-content: center; animation: fade .18s ease; }
 .sheet {
@@ -492,11 +511,6 @@ textarea:focus, input:not([type="checkbox"]):focus { border-color: var(--border-
 .pal-hint { margin-left: auto; max-width: 55%; }
 
 /* ---------- toasts ---------- */
-.toasts { position: fixed; left: 50%; transform: translateX(-50%); bottom: calc(90px + var(--safe-b)); z-index: 60; display: flex; flex-direction: column; align-items: center; gap: 6px; pointer-events: none; width: max-content; max-width: calc(100vw - 32px); }
-.app.desk .toasts { bottom: 24px; }
-.app.has-agent .toasts { bottom: calc(140px + var(--safe-b)); }
-.toast { background: #36373c; color: var(--text); padding: 9px 16px; border-radius: var(--r-ctl); font-size: 13.5px; font-weight: 550; box-shadow: 0 8px 24px rgba(0,0,0,.35); animation: arrive .2s var(--ease); }
-.toast.t-error { background: #5a2626; } .toast.t-warn { background: #54401a; }
 
 /* phone specifics */
 @media (max-width: 899px) {
@@ -775,7 +789,6 @@ textarea:focus, input:not([type="checkbox"]):focus { border-color: var(--border-
   .sec-h { margin: 26px 4px 10px; }
 
   /* toasts where the thumb isn't: top on phones */
-  .toasts, .app.has-agent .toasts { top: calc(12px + var(--safe-t)); bottom: auto; }
 
   /* agent screen */
   .agent-head { padding-top: calc(8px + var(--safe-t)); }

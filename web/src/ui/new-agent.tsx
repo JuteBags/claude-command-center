@@ -10,6 +10,7 @@ import { base, go, shortPath, suggestName } from '../util.ts';
 import { Icon } from '../components/Icon.tsx';
 import { Button } from '@/ui/button';
 import { Drawer, DrawerClose, DrawerContent, DrawerDescription, DrawerTitle } from '@/ui/drawer';
+import { Segmented } from '@/ui/segmented';
 
 const MODELS: [string, string][] = [['', 'Default'], ['opus', 'Opus'], ['sonnet', 'Sonnet'], ['haiku', 'Haiku']];
 const MODE_ICON: Record<PermissionMode, string> = { manual: 'shield', acceptEdits: 'edit', plan: 'files', auto: 'bolt', bypassPermissions: 'key' };
@@ -111,7 +112,7 @@ export function NewAgent({ onClose }: { onClose: () => void }) {
                     <input value={name} placeholder={finalName} onChange={(e) => { setName(e.target.value); setNameTouched(true); }} aria-invalid={nameBad} spellCheck={false} autoCapitalize="off" /></label>
                   {nameBad ? <p className="field-err">{taken.has(finalName) ? `“${finalName}” is taken.` : 'Letters, digits, . _ - only.'}</p> : null}
                   <div className="field"><span className="field-label">Model</span>
-                    <div className="seg" role="radiogroup" aria-label="Model">{MODELS.map(([v, l]) => <button type="button" key={v} role="radio" aria-checked={model === v} onClick={() => setModel(v)}>{l}</button>)}</div></div>
+                    <Segmented label="Model" value={model} onChange={setModel} options={MODELS} /></div>
                 </div>
               ) : nameBad ? <p className="field-err">{taken.has(finalName) ? `“${finalName}” is taken. Tap Edit to rename.` : 'Tap Edit to fix the name.'}</p> : null}
             </>
