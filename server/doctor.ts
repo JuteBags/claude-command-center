@@ -6,6 +6,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { CCC_HOME, loadConfig, resolveClaude, claudeConfigDir } from './config.ts';
+import { currentCert } from './certs.ts';
+import { DataChannel, checkServed, directoryUrl, hookFailed } from './datachannel.ts';
 
 export interface Check { name: string; ok: boolean | null; info: string; fix?: string }
 
@@ -75,6 +77,40 @@ export async function doctor(opts: { ci?: boolean } = {}): Promise<Check[]> {
   // ---- daemon ----
   const reach = await fetch(`http://127.0.0.1:${cfg.port}/api/state`).then((r) => r.status).catch(() => 0);
   add(`daemon answers on 127.0.0.1:${cfg.port}`, reach === 401 || reach === 200, reach === 401 ? 'yes (asks for the token, as it should)' : reach ? `HTTP ${reach}` : 'no answer', 'systemctl --user restart ccc (or `ccc serve`)');
+
+  // ---- direct data channel (#29; off unless config.json enables it) ----
+  const dataMode = !cfg.dataPort ? 'off' : cfg.dataUrl ? 'manual' : directoryUrl(cfg.acmeDirectory) ? 'auto' : 'off';
+  if (dataMode === 'off') add('direct data channel', null, 'off (pages use Funnel for everything)');
+  else if (dataMode === 'manual') add('direct data channel', null, `manual: ${cfg.dataUrl} (not checked)`);
+  else {
+    const disk = DataChannel.onDisk(CCC_HOME);
+    const host = cfg.dataHost ?? disk.host.host;
+    add('direct channel: a name', !!host, host ? `${host}${cfg.dataHost ? ' (dataHost)' : ` (public address ${disk.host.ip})`}` : 'none yet: no public IPv4 address found',
+      'the box needs a public IPv4 address; or set "dataHost" in config.json');
+    const st = disk.state;
+    const cert = host ? currentCert(disk.paths, host) : null;
+    const retry = st.lastError ? `${st.lastError}${st.nextTry ? ` (next try ${new Date(st.nextTry).toISOString()})` : ''}` : '';
+    const certInfo = cert ? `valid until ${new Date(cert.notAfter).toISOString().slice(0, 10)}${retry ? `; renewing failed: ${retry}` : ''}`
+      : retry ? `none: ${retry}` : 'none yet';
+    add('direct channel: certificate', host ? !!cert && cert.notAfter > Date.now() && !retry : null, certInfo, 'the daemon gets it by itself; the error above is the CA\'s own words');
+    const site = ['/etc/nginx/sites-enabled/zz-ccc-data', '/etc/nginx/conf.d/zz-ccc-data.conf'].find((f) => fs.existsSync(f));
+    add('direct channel: nginx site (zz-ccc-data)', !!site, site ?? 'not installed', 'sudo scripts/box-install.sh --data-channel');
+    if (linux) {
+      const pathOn = run('systemctl', ['is-enabled', 'ccc-data-tls.path']);
+      add('direct channel: certificate hook (ccc-data-tls.path)', pathOn === 'enabled', pathOn ?? 'not installed', 'sudo scripts/box-install.sh --data-channel');
+      const failed = hookFailed();
+      if (failed !== null) add('direct channel: the hook\'s last run', !failed, failed ? 'failed' : 'ok', 'journalctl -t ccc-data-tls -n 20 shows why');
+    }
+    if (host && cert) {
+      let pem: string | null = null;
+      try { pem = fs.readFileSync(disk.paths.cert, 'utf8'); } catch { /* none */ }
+      const served = await checkServed(cfg.dataPublicPort, host, pem);
+      const staging = /staging/.test(directoryUrl(cfg.acmeDirectory) ?? '');
+      add(`direct channel: nginx serves CCC's certificate on :${cfg.dataPublicPort}`, served.ok || (staging && /not trusted/.test(served.why)) ? true : false,
+        staging && /not trusted/.test(served.why) ? 'yes (a staging certificate: phones won\'t trust it)' : served.why,
+        'sudo systemctl start ccc-data-tls.service, then journalctl -t ccc-data-tls -n 20');
+    }
+  }
 
   // ---- public access ----
   if (!opts.ci && cfg.publicPort) {

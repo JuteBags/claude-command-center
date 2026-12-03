@@ -56,8 +56,23 @@ export interface Config {
   dataPort: number | null;
   /** Interface the data listener binds. 127.0.0.1 behind nginx; 0.0.0.0 only when it terminates TLS itself. */
   dataBind: string;
-  /** The URL pages open, e.g. wss://203-0-113-7.sslip.io/ws. null = off (pages use Funnel for everything). */
+  /**
+   * The URL pages open, e.g. wss://203-0-113-7.sslip.io/ws, set by hand (a proxy and certificate of your own, or a
+   * test). Set: used as it is, with no IP detection and no certificate work. null: worked out (see acmeDirectory).
+   */
   dataUrl: string | null;
+  /**
+   * The direct channel's own certificate, from Let's Encrypt (HTTP-01 through the data listener). null = none: the
+   * channel is off unless dataUrl is set. 'production', 'staging' (tests: separate, higher limits; phones don't
+   * trust it) or an ACME directory URL.
+   */
+  acmeDirectory: string | null;
+  /** The host name in the URL. null = <public IPv4 with dashes>.sslip.io, from the box's detected public address. */
+  dataHost: string | null;
+  /** The port pages connect to (443 behind nginx). Also where CCC checks that the proxy serves its certificate. */
+  dataPublicPort: number;
+  /** Where the box learns its public IPv4 (it may be behind NAT). Each answers with the caller's address as text. */
+  publicIpUrls: string[];
   /** Voice notes through Claude's own /voice dictation (Linux + tmux + PulseAudio). 'auto' = on when possible. */
   voice: boolean | 'auto';
 }
@@ -98,6 +113,10 @@ export function defaultConfig(): Config {
     dataPort: null,
     dataBind: '127.0.0.1',
     dataUrl: null,
+    acmeDirectory: null,
+    dataHost: null,
+    dataPublicPort: 443,
+    publicIpUrls: ['https://api.ipify.org', 'https://ipv4.icanhazip.com'],
     sessionHours: 12,
     passkeySessionHours: 24 * 7,
     sessionIdleHours: 24,

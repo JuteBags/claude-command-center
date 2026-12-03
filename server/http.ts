@@ -6,6 +6,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import zlib from 'node:zlib';
 import { WebSocketServer, type WebSocket } from 'ws';
+import { DataChannel } from './datachannel.ts';
 import { Tickets, Throttle, peerIp, replay, refuse, DIRECT_PROTO, type Grant, type RpcFrame } from './direct.ts';
 import type { Config, Secrets } from './config.ts';
 import { PERMISSION_MODES } from './config.ts';
@@ -92,7 +93,9 @@ async function readBody(req: http.IncomingMessage, limit = 1_000_000): Promise<a
   try { return JSON.parse(s); } catch { throw new HttpError(400, 'invalid JSON'); }
 }
 
-export function startServer(cfg: Config, secrets: Secrets, store: Store, mgr: AgentManager, pusher: Pusher) {
+export function startServer(cfg: Config, secrets: Secrets, store: Store, mgr: AgentManager, pusher: Pusher, opts: { dataChannel?: DataChannel } = {}) {
+  // The direct data channel (#29): its address and certificate, and whether pages may use it right now.
+  const dataChannel = opts.dataChannel ?? new DataChannel(cfg, CCC_HOME, { problem: (title, body) => void mgr.notifyBox({ title, body, tag: 'ccc-direct', url: '/#/settings' }) });
   // Two listeners. PRIVATE (cfg.port, loopback): owner token, CLI, Claude's hooks, SSH-tunnel access.
   // PUBLIC (cfg.publicPort, the Tailscale Funnel target): passkey or authenticator-code sessions; no hooks, no token.
   const allowedHosts = new Set(['localhost', '127.0.0.1', '[::1]', ...cfg.allowedHosts.map((h) => h.toLowerCase())]);
@@ -208,7 +211,7 @@ export function startServer(cfg: Config, secrets: Secrets, store: Store, mgr: Ag
     if (m === 'GET' && p === '/api/state') {
       return json(res, 200, {
         agents: mgr.views(), approvals: mgr.approvalViews(), host, limits: mgr.limits,
-        config: { voice: mgr.voice.available, voiceReason: mgr.voice.reason, hostLabel: cfg.hostLabel, workRoot: cfg.workRoot, defaultMode: cfg.defaultMode, modes: cfg.allowedModes, backend: cfg.backend, approvalTimeoutSec: cfg.approvalTimeoutSec, testHooks: TEST_HOOKS, direct: !!(cfg.dataPort && cfg.dataUrl) },
+        config: { voice: mgr.voice.available, voiceReason: mgr.voice.reason, hostLabel: cfg.hostLabel, workRoot: cfg.workRoot, defaultMode: cfg.defaultMode, modes: cfg.allowedModes, backend: cfg.backend, approvalTimeoutSec: cfg.approvalTimeoutSec, testHooks: TEST_HOOKS, direct: !!dataChannel.url() },
         // Shown when Bypass is picked: these "ask first" rules are skipped in bypass (deny rules still apply).
         bypassSkips: rulesFrom(path.join(claudeConfigDir(), 'settings.json'))?.ask ?? [],
         vapidPublicKey: secrets.vapidPublicKey, pushSubscriptions: pusher.count(),
@@ -675,7 +678,8 @@ export function startServer(cfg: Config, secrets: Secrets, store: Store, mgr: Ag
   const tickets = new Tickets(), throttle = new Throttle();
   /** POST /api/data-ticket (over Funnel): a 60 s single-use ticket for the direct socket, bound to this session and Origin. */
   function dataTicket(req: http.IncomingMessage, res: http.ServerResponse, pub: boolean) {
-    if (!cfg.dataPort || !cfg.dataUrl) return json(res, 404, { error: 'no direct channel on this box' });
+    const dataUrl = dataChannel.url();
+    if (!dataUrl) return json(res, 404, { error: 'no direct channel on this box' });
     if (req.headers['x-ccc'] !== '1') return json(res, 403, { error: 'missing x-ccc header' });
     const host = String(req.headers.host ?? '');
     const sid = pub ? cookie(req, SESSION_COOKIE) : undefined;
@@ -686,10 +690,16 @@ export function startServer(cfg: Config, secrets: Secrets, store: Store, mgr: Ag
     };
     if (pub && !grant.sessionHash) return json(res, 401, { error: 'login required' });
     res.setHeader('cache-control', 'no-store');
-    return json(res, 200, { ...tickets.issue(grant), url: cfg.dataUrl, proto: DIRECT_PROTO });
+    return json(res, 200, { ...tickets.issue(grant), url: dataUrl, proto: DIRECT_PROTO });
   }
-  if (cfg.dataPort && cfg.dataUrl) {
-    const dataServer = http.createServer((_req, res) => { res.writeHead(404, { 'content-type': 'text/plain' }); res.end('not found'); });
+  if (cfg.dataPort && dataChannel.mode !== 'off') {
+    // Plain HTTP here is only the ACME challenge (forwarded from port 80 by the proxy); everything else is 404.
+    const dataServer = http.createServer((req, res) => {
+      const t = req.method === 'GET' ? /^\/\.well-known\/acme-challenge\/([A-Za-z0-9_-]{8,200})$/.exec(req.url ?? '')?.[1] : undefined;
+      const answer = t ? dataChannel.challenge(t) : null;
+      if (answer) { res.writeHead(200, { 'content-type': 'text/plain', 'cache-control': 'no-store' }); res.end(answer); return; }
+      res.writeHead(404, { 'content-type': 'text/plain' }); res.end('not found');
+    });
     dataServer.on('upgrade', (req, socket: Duplex, head) => {
       const url = new URL(req.url ?? '/', 'http://local');
       const ip = peerIp(req);
@@ -712,7 +722,9 @@ export function startServer(cfg: Config, secrets: Secrets, store: Store, mgr: Ag
     });
     dataServer.listen(cfg.dataPort, cfg.dataBind);
     server.on('close', () => { dataServer.close(); dataServer.closeAllConnections(); });
-    console.log(`[ccc] direct data channel on ${cfg.dataBind}:${cfg.dataPort} for ${cfg.dataUrl}`);
+    console.log(`[ccc] direct data channel on ${cfg.dataBind}:${cfg.dataPort} (${dataChannel.mode === 'manual' ? cfg.dataUrl : 'address and certificate worked out by the box'})`);
+    dataChannel.start();
+    server.on('close', () => dataChannel.stop());
   }
 
   server.listen(cfg.port, cfg.bind);
