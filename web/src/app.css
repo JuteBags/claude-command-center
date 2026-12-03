@@ -1,0 +1,62 @@
+/*
+ * The page's one stylesheet entry. Layer order, lowest first: Tailwind's theme variables, base resets (none yet:
+ * Tailwind's preflight is off so today's screens don't shift), the app's own styles.css, then component styles and
+ * utilities. The app's CSS sits in a layer so the shadcn/Base UI parts' utilities can override it where a screen is
+ * migrated. CSS that isn't layered (xterm's, the fonts') still beats every layer.
+ *
+ * Tailwind only reads src/ui (the shadcn parts and the screens built from them): the older code uses plain class
+ * names like "ring", "hidden" or "border" that would otherwise turn into utilities and restyle today's screens.
+ */
+@layer theme, base, legacy, components, utilities;
+@import "tailwindcss/theme.css" layer(theme);
+@import "tailwindcss/utilities.css" layer(utilities) source(none);
+@import "./styles.css" layer(legacy);
+
+@source "./ui";
+
+/* Tailwind's theme always emits unlayered @keyframes spin, pulse, ping and bounce, which beat same-named keyframes in
+   a layer: styles.css's own breathing dot is therefore named "breathe", not "pulse". */
+
+
+/*
+ * shadcn's token names, pointing at the Vanta Pearl values in styles.css (docs/VISUAL.md), so the parts in src/ui
+ * read the same colours as the rest of the app. "inline" keeps them references, not copies.
+ */
+@theme inline {
+  --color-background: var(--ground);
+  --color-foreground: var(--text);
+  --color-card: var(--surface);
+  --color-card-foreground: var(--text);
+  --color-popover: var(--solid);
+  --color-popover-foreground: var(--text);
+  --color-primary: var(--accent);
+  --color-primary-foreground: var(--accent-ink);
+  --color-secondary: var(--raised);
+  --color-secondary-foreground: var(--text);
+  --color-muted: var(--raised);
+  --color-muted-foreground: var(--muted);
+  --color-accent: var(--hover);
+  --color-accent-foreground: var(--text);
+  --color-destructive: var(--bad);
+  --color-border: var(--border);
+  --color-input: var(--border-strong);
+  --color-ring: var(--accent);
+  --color-need: var(--need);
+  --color-need-soft: var(--need-soft);
+  --color-work: var(--work);
+  --color-work-soft: var(--work-soft);
+  --color-done: var(--done);
+  --color-done-soft: var(--done-soft);
+  --color-bad: var(--bad);
+  --color-bad-soft: var(--bad-soft);
+  --color-faint: var(--faint);
+  --font-sans: var(--font);
+  --font-mono: var(--mono);
+  --radius-sm: 8px;
+  --radius-md: 12px;
+  --radius-lg: 14px;
+  --radius-xl: 18px;
+  --radius-2xl: 24px;
+  --radius-3xl: 26px;
+  --ease-ccc: var(--ease);
+}
