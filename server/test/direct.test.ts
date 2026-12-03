@@ -107,6 +107,14 @@ test('API calls over the socket run with the session\'s rights; sign-in routes s
     assert.equal(r.http, true, p);
   }
   assert.equal((await rpc(o.ws, 'GET', '/hook/abc')).http, true, 'only /api/ paths');
+  // Other spellings of a refused route are refused too; a path HTTP can't carry doesn't take the server down.
+  for (const p of ['/api/x/../logout', '/api/%2E%2E/api/login', '//evil.example/api/state', 'http://evil.example/api/state', '/api/auth%2Fpasskey'])
+    assert.equal((await rpc(o.ws, 'POST', p, {})).http ?? (await rpc(o.ws, 'POST', p, {})).status !== 200, true, p);
+  for (const p of ['/api/x y', '/api/\u00ff\u2603', '/api/a\r\nX-Evil: 1']) {
+    const r = await rpc(o.ws, 'GET', p);
+    assert.ok(r.http === true || r.status === 404, `${p}: ${JSON.stringify(r).slice(0, 80)}`);
+  }
+  assert.equal((await rpc(o.ws, 'GET', '/api/state')).status, 200, 'still serving after the odd paths');
   // Signed out elsewhere: the very next call is refused, as it would be over HTTP.
   store.dropSession(sessionHash(sid));
   assert.equal((await rpc(o.ws, 'GET', '/api/state')).status, 401);

@@ -85,16 +85,22 @@ export type RpcReply = { type: 'rpc.res'; id: number; status: number; body?: str
 export function replay(port: number, grant: Grant, ip: string, f: RpcFrame): Promise<RpcReply> {
   const id = f.id;
   const method = f.method === 'POST' ? 'POST' : f.method === 'GET' ? 'GET' : null;
-  const path = typeof f.path === 'string' ? f.path : '';
-  if (!method || !path.startsWith('/api/') || RPC_DENY.test(path.split('?')[0])) return Promise.resolve({ type: 'rpc.res', id, status: 0, http: true, error: 'not over the direct channel' });
+  // Normalised the way the HTTP handler will read it (new URL resolves ../ and %-escapes), so the refused routes
+  // can't be reached by another spelling, and a path http.request would throw on never gets there.
+  let path = '';
+  try { const u = new URL(typeof f.path === 'string' ? f.path : '', 'http://local'); if (u.host === 'local') path = u.pathname + u.search; } catch { /* stays empty */ }
+  const no = (error: string): Promise<RpcReply> => Promise.resolve({ type: 'rpc.res', id, status: 0, http: true, error });
+  if (!method || !path.startsWith('/api/') || RPC_DENY.test(path.split('?')[0])) return no('not over the direct channel');
   const body = method === 'POST' ? Buffer.from(JSON.stringify(f.body ?? {})) : null;
   if (body && body.length > RPC_MAX) return Promise.resolve({ type: 'rpc.res', id, status: 0, http: true, error: 'too big' });
-  return new Promise((resolve) => {
+  return new Promise<RpcReply>((resolve) => {
     const headers: Record<string, string> = { host: grant.host, origin: grant.origin, 'x-forwarded-for': ip, 'x-ccc': '1', 'accept-encoding': 'identity' };
     if (grant.cookie) headers.cookie = grant.cookie;
     if (grant.authorization) headers.authorization = grant.authorization;
     if (body) { headers['content-type'] = 'application/json'; headers['content-length'] = String(body.length); }
-    const req = http.request({ host: '127.0.0.1', port, method, path, headers, timeout: 120_000 }, (res) => {
+    let req: http.ClientRequest;
+    try {
+    req = http.request({ host: '127.0.0.1', port, method, path, headers, timeout: 120_000 }, (res) => {
       const ctype = String(res.headers['content-type'] ?? '');
       if (!/^(application\/json|text\/)/.test(ctype)) { res.destroy(); return resolve({ type: 'rpc.res', id, status: 0, http: true, error: 'not JSON' }); }
       const chunks: Buffer[] = []; let n = 0;
@@ -102,10 +108,11 @@ export function replay(port: number, grant: Grant, ip: string, f: RpcFrame): Pro
       res.on('end', () => resolve({ type: 'rpc.res', id, status: res.statusCode ?? 500, ctype, body: Buffer.concat(chunks).toString('utf8') }));
       res.on('error', () => resolve({ type: 'rpc.res', id, status: 0, http: true, error: 'cut off' }));
     });
+    } catch (e: any) { return resolve({ type: 'rpc.res', id, status: 0, http: true, error: String(e?.message ?? e) }); }
     req.on('timeout', () => req.destroy(new Error('timeout')));
     req.on('error', (e) => resolve({ type: 'rpc.res', id, status: 0, http: true, error: e.message }));
     req.end(body ?? undefined);
-  });
+  }).catch((e) => ({ type: 'rpc.res' as const, id, status: 0 as const, http: true as const, error: String(e?.message ?? e) }));
 }
 
 /** Refuse an upgrade with a status line and close. */

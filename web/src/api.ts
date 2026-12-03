@@ -237,7 +237,7 @@ class Channel {
   /** The direct socket this channel rides on (#29): its frames come from there, sends go there, it has no socket of its own. */
   relay: Channel | null = null;
   /** Called when a connection attempt ends before opening (the direct socket counts these to fall back to Funnel). */
-  onFail: (() => void) | null = null;
+  onFail: ((e?: unknown) => void) | null = null;
   private fetching = false;
   private retry = 0;
   private timer: ReturnType<typeof setTimeout> | null = null;
@@ -297,7 +297,7 @@ class Channel {
       // The direct socket: a fresh single-use ticket (over Funnel) for every attempt.
       this.fetching = true;
       this.path().then((u) => { this.fetching = false; if (this.wanted && !this.ws && !this.relay) this.openSocket(u); })
-        .catch(() => { this.fetching = false; this.onFail?.(); this.later(); });
+        .catch((e) => { this.fetching = false; this.onFail?.(e); this.later(); });
       return;
     }
     const proto = location.protocol === 'https:' ? 'wss' : 'ws';
@@ -368,8 +368,13 @@ const DIRECT_FAILS = 2, DIRECT_RETRY_MS = 5 * 60_000;
 let directFails = 0, directOffUntil = 0, directOn = false, directHost = '';
 const pendingRpc = new Map<number, { resolve: (r: any) => void; reject: (e: unknown) => void; timer: ReturnType<typeof setTimeout> }>();
 let rpcId = 0;
+/** A ticket that couldn't be fetched is Funnel's failure, not the direct socket's: it doesn't count towards giving up. */
+const funnelErr = (m: string) => Object.assign(new ApiError(0, m), { funnel: true });
 async function directUrl(): Promise<string> {
-  const r = await fetch('/api/data-ticket', { method: 'POST', credentials: 'same-origin', headers: { 'x-ccc': '1', 'content-type': 'application/json' }, body: '{}' });
+  let r: Response;
+  try { r = await fetch('/api/data-ticket', { method: 'POST', credentials: 'same-origin', headers: { 'x-ccc': '1', 'content-type': 'application/json' }, body: '{}' }); }
+  catch { throw funnelErr('no ticket: offline'); }
+  if (r.status >= 500) throw funnelErr(`no ticket: HTTP ${r.status}`);
   if (r.status === 404) { useFunnel(DIRECT_RETRY_MS * 6); throw new ApiError(404, 'no direct channel'); }
   if (r.status === 401) { setState({ conn: 'login' }); throw new ApiError(401, 'login required'); }
   const t = await r.json().catch(() => null);
@@ -385,6 +390,9 @@ const direct = new Channel(directUrl, (m) => {
   else control.deliver(m);
 }, () => {
   directFails = 0;
+  try { localStorage.removeItem(DIRECT_OFF_KEY); } catch { /* blocked */ }
+  // A background try that worked: the channels move over from their Funnel sockets now, not before.
+  if (!directOn) { directOn = true; rtt = 0; control.setRelay(direct); chatCh.setRelay(direct); termCh.setRelay(direct); }
   if (getState().link !== 'direct') setState({ link: 'direct' });
   wakeDirectWaiters();
   control.relayOpen(); chatCh.relayOpen(); termCh.relayOpen();
@@ -393,10 +401,25 @@ const direct = new Channel(directUrl, (m) => {
   for (const [id, p] of pendingRpc) { pendingRpc.delete(id); clearTimeout(p.timer); p.reject(new ApiError(0, 'connection lost')); }
   control.relayDown(); chatCh.relayDown(); termCh.relayDown();
 });
-direct.onFail = () => { if (++directFails >= DIRECT_FAILS) useFunnel(DIRECT_RETRY_MS); };
+direct.onFail = (e) => { if ((e as any)?.funnel) return; if (++directFails >= DIRECT_FAILS) useFunnel(DIRECT_RETRY_MS); };
+/** Until when this device uses Funnel (the direct socket failed here lately): kept across app opens. */
+const DIRECT_OFF_KEY = 'ccc.directOff';
+try { directOffUntil = Number(localStorage.getItem(DIRECT_OFF_KEY)) || 0; } catch { /* blocked */ }
+let probeTimer: ReturnType<typeof setTimeout> | null = null;
+/** Try direct in the background while the Funnel sockets keep working; it takes over only once open. */
+function probeDirect() {
+  probeTimer = null;
+  if (directOn || direct.wanted || !getState().config?.direct || getState().demo) return;
+  directFails = 0;
+  direct.start();
+}
 /** Use the Funnel sockets for `ms` (the direct one can't be reached, or this box has none). */
 function useFunnel(ms: number) {
+  if (directOn) rtt = 0; // the round trip measured on the other path says nothing about this one
   directOffUntil = Date.now() + ms; directOn = false; directFails = 0;
+  try { localStorage.setItem(DIRECT_OFF_KEY, String(directOffUntil)); } catch { /* blocked */ }
+  if (probeTimer) clearTimeout(probeTimer);
+  probeTimer = setTimeout(probeDirect, ms);
   direct.stop();
   for (const [id, p] of pendingRpc) { pendingRpc.delete(id); clearTimeout(p.timer); p.reject(new ApiError(0, 'connection lost')); }
   control.setRelay(null); chatCh.setRelay(null); termCh.setRelay(null);
@@ -416,6 +439,10 @@ function startLive() {
     return;
   }
   control.start(); chatCh.start(); if (termHandler) termCh.start();
+  if (getState().config?.direct && !getState().demo) {
+    if (getState().link !== 'funnel') setState({ link: 'funnel' });
+    if (!probeTimer) probeTimer = setTimeout(probeDirect, Math.max(0, directOffUntil - Date.now()));
+  }
 }
 /** An API call over the direct socket, as realCall's reply would be; null = do it over HTTP instead. */
 async function directCall(method: 'GET' | 'POST', path: string, body?: unknown): Promise<{ status: number; body: string } | null> {
@@ -666,7 +693,7 @@ function markLive() { if (offlineTimer) { clearTimeout(offlineTimer); offlineTim
 function reconnectNow() {
   if (getState().demo || getState().conn === 'login') return;
   if (!control.wanted) { void open(); return; }
-  if (directOn) direct.kick(); else if (Date.now() >= directOffUntil && directOffUntil) { directOffUntil = 0; startLive(); }
+  if (directOn) direct.kick(); else if (Date.now() >= directOffUntil && !direct.wanted) probeDirect();
   control.kick(); chatCh.kick(); termCh.kick();
 }
 

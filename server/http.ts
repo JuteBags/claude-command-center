@@ -703,7 +703,7 @@ export function startServer(cfg: Config, secrets: Secrets, store: Store, mgr: Ag
         const port = grant.pub ? cfg.publicPort! : cfg.port;
         const c = attach(ws, ['control', 'chat', 'term'], false, {
           hello: { proto: DIRECT_PROTO, direct: true },
-          rpc: (cl, f) => { void replay(port, grant, ip, f).then((r) => send(cl, r)); },
+          rpc: (cl, f) => { void replay(port, grant, ip, f).then((r) => send(cl, r), () => send(cl, { type: 'rpc.res', id: f.id, status: 0, http: true, error: 'failed' })); },
         });
         // Pushes aren't checked per frame: a session signed out or expired closes its socket within half a minute.
         const watch = setInterval(() => { if (!alive()) { clearInterval(watch); c.ws.close(4401, 'session ended'); } }, 30_000);
