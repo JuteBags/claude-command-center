@@ -1056,8 +1056,14 @@ button.peer-name:hover { text-decoration: underline; }
 .peer-msg.open .peer-body { color: var(--text); }
 .peer-preview { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* Live caption while you talk: the newest words stay in view, the meter shrinks to make room. */
-.vb-live { flex: 3; min-width: 0; overflow: hidden; display: flex; justify-content: flex-end; white-space: nowrap; font-size: 14px; color: var(--text); -webkit-mask-image: linear-gradient(to right, transparent, #000 24px); mask-image: linear-gradient(to right, transparent, #000 24px); }
-.voicebar:has(.vb-live) .meter-wave { flex: 0 0 44px; }
 /* Every choice visible on a narrow phone, no hidden sideways scroll. */
 .seg.fit { overflow: visible; }
 .seg.fit button { flex: 1 1 0; min-width: 0; padding: 0 4px; }
+
+/* Voice: Stop (keep the words to review) beside Send; the cap countdown; why a note stopped by itself. */
+.vb-stop { flex: 0 0 auto; width: 40px; height: 40px; border-radius: 50%; display: grid; place-items: center; background: var(--hover); border: 1px solid var(--border-strong); color: var(--text); }
+.vb-stop:active { transform: scale(0.94); }
+.rec-time.warn, .cap-warn { color: var(--need); font-weight: 600; }
+.voice-stopped { display: flex; align-items: center; gap: 8px; margin: 0 4px 6px; padding: 6px 6px 6px 12px; border-radius: 14px; background: var(--surface); border: 1px solid var(--border); font-size: 13px; color: var(--muted); }
+.voice-stopped .vs-why { flex: 1; min-width: 0; }
+.voice-stopped .vs-resume { flex: 0 0 auto; padding: 6px 12px; border-radius: 12px; border: 1px solid var(--border-strong); background: transparent; color: var(--accent); font-weight: 600; }

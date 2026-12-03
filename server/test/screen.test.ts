@@ -144,3 +144,12 @@ test('typedText reads the input box without Claude\'s dim ghost suggestion', asy
   await s.write('no input box here');
   assert.equal(s.typedText(), null);
 });
+
+test('hold-to-talk: "listening…" means recording even once words fill the box; "Transcribing…" does not', async () => {
+  const s = await load('hold-listening.txt');
+  assert.equal(s.recording(), true);
+  assert.equal(s.dictationText(), 'Hello agent, please run the unit tests');
+  const t = await load('hold-transcribing.txt');
+  assert.equal(t.recording(), false);
+  assert.equal(t.transcribing(), true);
+});

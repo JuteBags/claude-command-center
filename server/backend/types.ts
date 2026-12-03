@@ -27,4 +27,6 @@ export interface Backend {
   spawn(opts: SpawnOptions): SessionHandle;
   /** Re-attach to a session that outlived the daemon (tmux). Returns null if it is gone. */
   reattach(id: string, cols: number, rows: number): SessionHandle | null;
+  /** The pid of the claude process in a session (tmux), to read the environment it was started with. */
+  claudePid?(id: string): number | null;
 }

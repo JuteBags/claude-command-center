@@ -130,11 +130,14 @@ export class Screen {
     return HINT_RE.test(t) ? '' : t;
   }
 
-  /** Claude's /voice is recording: the input box shows a level meter (❯ ▁▂▃…) instead of text. */
+  /**
+   * Claude's /voice is recording: "listening…" right-aligned above the input box (the box shows a level meter,
+   * then the words so far with the meter at their end).
+   */
   recording(lines = this.lines()): boolean {
     const t = this.inputText(lines);
     if (t !== null && t !== '' && /^[▁▂▃▄▅▆▇█\s]+$/.test(t)) return true;
-    return lines.some((l) => /●\s*REC\b/.test(l));
+    return lines.some((l) => /●\s*REC\b/.test(l) || /^\s{20,}listening…\s*$/.test(l));
   }
 
   /** Claude lost its microphone (our PulseAudio died mid-recording). */

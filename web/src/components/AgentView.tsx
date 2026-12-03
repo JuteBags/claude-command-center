@@ -4,7 +4,7 @@ import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState }
 import { api, attachmentText, loadChat, setFocus, type Upload } from '../api.ts';
 import { getState, pendingApprovals, toast, useStore } from '../store.ts';
 import { MODE_LABEL, MODE_HINT, type AgentView as A, type ChatItem, type PermissionMode } from '../types.ts';
-import { ago, base, byAttention, changes, clock, diffCount, getVoiceSilence, go, kTokens, pendingLabel, waitLabel, prettyActivity, shortPath, statusLine, toolDiff, useMedia, useTick, useVerbosity, useSyncing } from '../util.ts';
+import { ago, base, byAttention, changes, clock, diffCount, getVoiceSilence, useVoiceCap, go, kTokens, pendingLabel, waitLabel, prettyActivity, shortPath, statusLine, toolDiff, useMedia, useTick, useVerbosity, useSyncing } from '../util.ts';
 import { insertAt, mirrorBox, type Span } from '../sync.ts';
 import { Avatar } from './Avatar.tsx';
 import { ApprovalCard, DialogCard, Diff } from './Cards.tsx';
@@ -14,7 +14,7 @@ import { Sheet } from './Sheet.tsx';
 import { Files } from './Files.tsx';
 import { AgentStats } from './Usage.tsx';
 import { Artifacts, collectArtifacts } from './Artifacts.tsx';
-import { HINT_MS } from '../silence.ts';
+import { CAP_WARN_MS, HINT_MS } from '../silence.ts';
 import { startLiveVoice, startRecording, voiceSupported, type LiveVoice, type LiveVoiceState, type Recorder } from '../voice.ts';
 const TerminalLazy = lazy(() => import('./Terminal.tsx').then((m) => ({ default: m.Terminal })));
 const Terminal = (p: { id: string; running: boolean; onWake: () => void }) => <Suspense fallback={<div className="term-wrap" />}><TerminalLazy {...p} /></Suspense>;
@@ -560,7 +560,7 @@ function Composer({ agent, desktop, onQueued, dropPending }: { agent: A; desktop
   // Files attached to the next message: uploaded at once (into the agent's folder) with progress, sent as
   // lines Claude knows how to use (attachmentText: images inline, PDFs via Read, video/audio via ffmpeg…).
   // Uploaded attachments outlive a reload (sessionStorage, like the typed text); previews of blobs don't.
-  const filesKey = `${key}.files`, heldKey = `${key}.held`;
+  const filesKey = `${key}.files`;
   const [files, setFiles] = useState<Att[]>(() => { try { return JSON.parse(sessionStorage.getItem(filesKey) ?? '[]') as Att[]; } catch { return []; } });
   useEffect(() => {
     try { sessionStorage.setItem(filesKey, JSON.stringify(files.filter((f) => f.up).map(({ url: _u, ...f }) => f))); } catch { /* full or private */ }
@@ -640,12 +640,12 @@ function Composer({ agent, desktop, onQueued, dropPending }: { agent: A; desktop
   useEffect(() => { listRef.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest' }); }, [s, open]);
 
   const pick = (o: Opt) => { setText(o.apply()); setDismissed(true); ta.current?.focus(); };
-  const send = async () => {
+  const send = async (override?: string) => {
     const ready = files.filter((f) => f.up);
-    const body = text.trim();
+    const body = (override ?? text).trim();
     if ((!body && !ready.length) || uploading) return;
     const t = [body || (ready.every((f) => f.up!.kind === 'image') ? 'Look at this image.' : 'Have a look at the attached file.'), ...ready.map((f) => attachmentText(f.up!, f.name))].join('\n');
-    setText(''); setFiles([]);
+    setText(''); setFiles([]); setStopNote(null);
     navigator.vibrate?.(8);
     const asleepNow = agent.status === 'closed' || agent.status === 'starting';
     if (asleepNow || busy) onQueued?.(t);
@@ -654,96 +654,94 @@ function Composer({ agent, desktop, onQueued, dropPending }: { agent: A; desktop
     ta.current?.focus();
   };
 
-  // A voice note finished while the agent works (or sleeps) shows in the chat at once, like typed text.
-  const voiceWait = useRef<number | null>(null);
-  const voiceQueued = () => { if (agent.status !== 'idle' && onQueued) voiceWait.current = onQueued('Voice note', true); };
-  const voiceDone = (heard?: string, submitted?: boolean, queued?: boolean) => {
-    const waited = voiceWait.current !== null;
-    if (waited) { dropPending?.(voiceWait.current!); voiceWait.current = null; }
-    // In Claude's queue (or sent to a working agent): show it until it lands in the conversation.
-    if (heard && submitted && (waited || queued)) onQueued?.(heard);
-  };
   useEffect(() => {
     const f = (e: Event) => { const d = (e as CustomEvent<{ agentId: string; text: string }>).detail; if (d.agentId === agent.id) { setText(d.text); ta.current?.focus(); } };
     window.addEventListener('ccc:compose', f);
     return () => window.removeEventListener('ccc:compose', f);
   }, [agent.id]);
-  const onLive = (st: LiveVoiceState) => {
-    setVs(st);
-    if (st.state === 'done') { voiceDone(st.heard, st.submitted, st.queued); settleDraft(st); }
-    if (st.state === 'error') { voiceDone(); settleDraft(); }
-    if (st.state === 'done') {
-      setLive(null); setLiveDone(false);
-      toast(!st.heard ? "Didn't catch that" : st.held ? `Added: “${st.heard.slice(0, 80)}”` : st.queued ? `Queued: “${st.heard.slice(0, 80)}” · sends after this turn` : st.submitted ? `Sent: “${st.heard.slice(0, 80)}”` : `Heard: “${st.heard.slice(0, 80)}” · it's in the input box`);
-    }
-    if (st.state === 'error') { setLive(null); setLiveDone(false); toast(st.error || 'Voice note failed', 'error'); }
-  };
-  // Voice continues the draft: what's typed and attached goes with the note, as one message. Once the note
-  // is sent the draft leaves the box but is held (in sessionStorage, so a reload keeps it) until the server
-  // says it went out; if nothing was heard, it comes back.
-  const voiceDraft = useRef<{ text: string; files: Att[] } | null>(null);
-  const draftOf = (d: { text: string; files: Att[] } | null) => (d ? { text: d.text, attach: d.files.filter((f) => f.up).map((f) => attachmentText(f.up!, f.name)) } : null);
-  // The composer keeps its text while you talk: the note's words come back and go in where the cursor was.
+
+  // ---- voice notes ----
+  // Claude writes the words down and never sends them: they go in the composer where the cursor was. Stop
+  // leaves them there to review; Send puts them in and sends the composer as it stands (text, files and all).
+  // The cap, a long silence and a suspended page stop the note the way Stop does, and say why (with Resume).
+  const textRef = useRef(text);
+  textRef.current = text;
   const voiceAt = useRef<number | null>(null);
   // Where the owner's cursor last was in the composer (tapping the mic takes the focus away first).
   const caret = useRef<number | null>(null);
-  const settleDraft = (res?: { heard?: string; held?: boolean; merged?: boolean }) => {
-    const d = voiceDraft.current;
-    voiceDraft.current = null;
+  const voiceThen = useRef<'stop' | 'send'>('stop');
+  const [stopNote, setStopNote] = useState<string | null>(null);
+  const capMin = useVoiceCap();
+  const finishVoice = (res?: { heard?: string } | null) => {
     voiceActive.current = false;
-    try { sessionStorage.removeItem(heldKey); } catch { /* ignore */ }
-    if (res?.held && res.heard) {
-      const at = voiceAt.current;
-      setText((t) => { const r = insertAt(t, at ?? t.length, res.heard!); requestAnimationFrame(() => { const el = ta.current; if (el) { el.focus(); el.setSelectionRange(r.cursor, r.cursor); } }); return r.text; });
-    } else if (d && res?.merged) { setText(''); setFiles([]); }
+    const at = voiceAt.current;
     voiceAt.current = null;
+    const then = voiceThen.current;
+    voiceThen.current = 'stop';
+    const heard = res?.heard?.trim() ?? '';
+    if (!heard) { if (res) toast("Didn't catch that"); return; }
+    const r = insertAt(textRef.current, at ?? textRef.current.length, heard);
+    textRef.current = r.text;
+    setText(r.text);
+    if (then === 'send') { void send(r.text); return; }
+    requestAnimationFrame(() => { const el = ta.current; if (el) { el.focus(); el.setSelectionRange(r.cursor, r.cursor); } });
   };
-  // Sustained silence after speech ends the note like tapping send (Settings → Voice notes; per device).
-  const autoStop = useRef<(() => void) | null>(null);
+  const onLive = (st: LiveVoiceState) => {
+    setVs(st);
+    if (st.state === 'done') { setLive(null); setLiveDone(false); finishVoice(st); }
+    if (st.state === 'error') { setLive(null); setLiveDone(false); finishVoice(null); toast(st.error || 'Voice note failed', 'error'); }
+  };
+  const autoStop = useRef<((why: string) => void) | null>(null);
   const voiceOpts = () => ({
-    draft: draftOf(voiceDraft.current),
     silenceMs: getVoiceSilence() * 1000,
-    onSilence: () => { navigator.vibrate?.([10, 60, 10]); toast('Stopped after silence'); autoStop.current?.(); },
+    onSilence: () => { navigator.vibrate?.([10, 60, 10]); autoStop.current?.('silence'); },
+    onStall: () => autoStop.current?.('stalled'),
   });
   const startVoice = async () => {
     if (uploading) { toast('Wait for the attachment to finish uploading', 'warn'); return; }
     navigator.vibrate?.(15);
-    const ready = files.filter((f) => f.up);
-    voiceDraft.current = text.trim() || ready.length ? { text: text.trim(), files: ready } : null;
+    setStopNote(null);
     voiceActive.current = true;
+    voiceThen.current = 'stop';
     const el = ta.current;
     // A textarea keeps its selection after losing focus (tapping the mic blurs it first).
     voiceAt.current = el ? el.selectionStart : caret.current ?? text.length;
     try { setVs({ state: 'preparing' }); setLive(await startLiveVoice(agent.id, onLive, voiceOpts())); return; }
     catch { setVs(null); /* no live connection: record, then upload */ }
     try { setRec(await startRecording(voiceOpts())); }
-    catch (e: any) { voiceDraft.current = null; voiceActive.current = false; toast(e?.name === 'NotAllowedError' ? 'Microphone blocked. Allow it in the browser to send voice notes.' : 'Could not start the microphone', 'warn'); }
+    catch (e: any) { voiceActive.current = false; toast(e?.name === 'NotAllowedError' ? 'Microphone blocked. Allow it in the browser to send voice notes.' : 'Could not start the microphone', 'warn'); }
   };
-  const sendVoice = async () => {
-    if (!rec) return;
-    const r = rec; setRec(null); setSending(true);
-    voiceQueued();
-    const draft = draftOf(voiceDraft.current);
-    let res: { heard: string; submitted: boolean; queued?: boolean; merged?: boolean; held?: boolean } | null = null;
-    try {
-      const wav = await r.stop();
-      res = await api.voice(agent.id, wav, draft);
-      if (!res.heard) toast("Didn't catch that");
-      else if (res.held) toast(`Added: “${res.heard.slice(0, 80)}”`);
-      else if (!res.submitted) toast(`Heard: “${res.heard.slice(0, 80)}” · it's in the input box; finish it in Terminal`);
-      else toast(res.queued ? `Queued: “${res.heard.slice(0, 80)}” · sends after this turn` : `Heard: “${res.heard.slice(0, 80)}”`);
-    } catch { /* errors are toasted by the data layer */ } finally { setSending(false); voiceDone(res?.heard, res?.submitted, res?.queued); settleDraft(res ?? undefined); }
+  const STOP_WHY: Record<string, (min: number) => string> = {
+    cap: (m) => `Stopped at the ${m}-minute limit · not sent`,
+    silence: () => `Stopped after ${getVoiceSilence()} s of silence · not sent`,
+    stalled: () => 'Stopped: the microphone went quiet (screen locked?) · not sent',
+    claude: () => 'Claude stopped the dictation · not sent',
+  };
+  /** End the note. `then`: leave the words in the composer (stop) or send it all (send). `why`: for the log. */
+  const endVoice = (then: 'stop' | 'send', why: string = then) => {
+    if (!live && !rec) return;
+    voiceThen.current = then;
+    if (STOP_WHY[why]) setStopNote(STOP_WHY[why](capMin));
+    navigator.vibrate?.(10);
+    if (live) { if (!liveDone) { live.stop(why); setLiveDone(true); } return; }
+    const r = rec!; setRec(null); setSending(true);
+    void (async () => {
+      let res: { heard: string } | null = null;
+      try { res = await api.voice(agent.id, await r.stop(), why); } catch { /* errors are toasted by the data layer */ }
+      finally { setSending(false); finishVoice(res); }
+    })();
+  };
+  autoStop.current = live || rec ? (why) => endVoice('stop', why) : null;
+  const cancelVoice = () => {
+    if (live) { live.cancel(); setLive(null); setLiveDone(false); setVs(null); }
+    if (rec) { rec.cancel(); setRec(null); }
+    voiceActive.current = false; voiceAt.current = null; voiceThen.current = 'stop';
   };
 
-  const stopLive = () => { if (live && !liveDone) { live.stop(); setLiveDone(true); voiceQueued(); navigator.vibrate?.(10); } };
-  autoStop.current = live ? stopLive : rec ? () => void sendVoice() : null;
-
-  if (live) {
-    return <VoiceBar rec={live} state={vs} sent={liveDone} busy={busy}
-      onCancel={() => { live.cancel(); setLive(null); setLiveDone(false); setVs(null); voiceDone(); settleDraft(); }}
-      onSend={stopLive} />;
+  if (live || rec) {
+    return <VoiceBar rec={(live ?? rec)!} state={live ? vs : null} sent={!!live && liveDone} busy={busy} capMs={capMin * 60_000}
+      onCancel={cancelVoice} onStop={(why) => endVoice('stop', why)} onSend={() => endVoice('send')} />;
   }
-  if (rec) return <VoiceBar rec={rec} onCancel={() => { rec.cancel(); setRec(null); settleDraft(); }} onSend={() => void sendVoice()} busy={busy} />;
 
   return (
     <div className="composer-wrap">
@@ -778,6 +776,14 @@ function Composer({ agent, desktop, onQueued, dropPending }: { agent: A; desktop
           <button role="menuitem" onClick={() => { setAttachMenu(false); imageInput.current?.click(); }}><Icon name="image" size={18} /><span>Photo or image</span></button>
           <button role="menuitem" onClick={() => { setAttachMenu(false); pdfInput.current?.click(); }}><Icon name="files" size={18} /><span>PDF</span></button>
           <button role="menuitem" onClick={() => { setAttachMenu(false); anyInput.current?.click(); }}><Icon name="folder" size={18} /><span>Any file</span><span className="faint small push">video, audio, zip…</span></button>
+        </div>
+      ) : null}
+      {stopNote ? (
+        <div className="voice-stopped" role="status">
+          <Icon name="mic" size={15} />
+          <span className="vs-why">{stopNote}</span>
+          {voiceOn ? <button type="button" className="vs-resume" onClick={() => void startVoice()}>Resume</button> : null}
+          <button type="button" className="icon-btn" onClick={() => setStopNote(null)} aria-label="Dismiss"><Icon name="x" size={14} /></button>
         </div>
       ) : null}
       {/* Long or multi-line text (a put-back prompt) gets the full width, the buttons go below it. */}
@@ -853,10 +859,13 @@ function uploadWithProgress(agentId: string, file: Blob, name: string, onProgres
   });
 }
 
-// ---------- voice note: one thumb — tap the mic, talk, tap send ----------
+// ---------- voice note: one thumb — tap the mic, talk, then Stop (review) or Send ----------
 
-const MAX_VOICE_MS = 3 * 60_000;
-function VoiceBar({ rec, onCancel, onSend, busy, state, sent }: { rec: { level(): number; silenceLeft(): number | null; startedAt: number }; onCancel: () => void; onSend: () => void; busy: boolean; state?: LiveVoiceState | null; sent?: boolean }) {
+/**
+ * The bar while a note records: Cancel, the time, the level meter, Stop and Send. No words while you talk
+ * (they show in the composer once it stops). Near the cap it counts down; at the cap it stops (not sends).
+ */
+function VoiceBar({ rec, onCancel, onStop, onSend, busy, state, sent, capMs }: { rec: { level(): number; silenceLeft(): number | null; startedAt: number }; onCancel: () => void; onStop: (why?: string) => void; onSend: () => void; busy: boolean; state?: LiveVoiceState | null; sent?: boolean; capMs: number }) {
   const [lv, setLv] = useState<number[]>(() => new Array(24).fill(0));
   const sentRef = useRef(false);
   sentRef.current = !!sent;
@@ -872,41 +881,42 @@ function VoiceBar({ rec, onCancel, onSend, busy, state, sent }: { rec: { level()
         setQuiet(left !== null && left <= HINT_MS ? Math.max(1, Math.ceil(left / 1000)) : null);
         const el = Date.now() - rec.startedAt;
         setMs(el);
-        if (el >= MAX_VOICE_MS) { onSend(); return; }
+        if (el >= capMs) { onStop('cap'); return; }
       }
       raf = requestAnimationFrame(tick);
     };
     raf = requestAnimationFrame(tick);
+    // A timer too: animation frames stop in the background, the cap must not.
+    const cap = setTimeout(() => { if (!sentRef.current) onStop('cap'); }, Math.max(0, capMs - (Date.now() - rec.startedAt)) + 250);
     const k = (e: KeyboardEvent) => { if (e.key === 'Escape') onCancel(); if (e.key === 'Enter') onSend(); };
     window.addEventListener('keydown', k);
-    return () => { cancelAnimationFrame(raf); window.removeEventListener('keydown', k); };
-  }, [rec]); // eslint-disable-line react-hooks/exhaustive-deps
+    return () => { cancelAnimationFrame(raf); clearTimeout(cap); window.removeEventListener('keydown', k); };
+  }, [rec, capMs]); // eslint-disable-line react-hooks/exhaustive-deps
   const s = Math.floor(ms / 1000);
-  const partial = state && state.state === 'transcribing' ? state.partial : undefined;
-  const hearing = state && state.state === 'listening' ? state.partial : undefined; // live caption while you talk
-  const label = sent ? (partial ? null : 'Writing it down…')
-    : state?.state === 'preparing' ? 'Getting ready… keep talking'
-    : state?.state === 'transcribing' ? null
-    : quiet ? `Quiet… stopping in ${quiet}`
-    : null;
-  if (sent || partial) {
+  const capLeft = Math.ceil((capMs - ms) / 1000);
+  if (sent || state?.state === 'transcribing') {
     return (
       <div className="voicebar heard" role="status" aria-live="polite">
         <span className="spin" />
-        <span className="vb-text">{partial ? <>“{partial}”</> : label}</span>
-        {!sent ? <button className="send" onClick={onSend} aria-label="Send voice note"><Icon name="send" size={18} /></button>
-          : <button className="icon-btn" onClick={onCancel} aria-label="Cancel"><Icon name="x" size={18} /></button>}
+        <span className="vb-text">Writing it down…</span>
+        <button className="icon-btn" onClick={onCancel} aria-label="Cancel"><Icon name="x" size={18} /></button>
       </div>
     );
   }
+  const warn = capMs - ms <= CAP_WARN_MS;
+  const label = state?.state === 'preparing' ? 'Getting ready… keep talking'
+    : warn ? `Stops in ${Math.max(0, capLeft)} s`
+    : quiet ? `Quiet… stopping in ${quiet}`
+    : null;
   return (
     <div className="voicebar" role="group" aria-label="Recording a voice note">
       <button className="icon-btn" onClick={onCancel} aria-label="Cancel voice note"><Icon name="x" size={20} /></button>
       <span className="rec-dot" aria-hidden="true" />
-      <span className="rec-time num">{Math.floor(s / 60)}:{String(s % 60).padStart(2, '0')}</span>
+      <span className={`rec-time num${warn ? ' warn' : ''}`}>{Math.floor(s / 60)}:{String(s % 60).padStart(2, '0')}</span>
       <span className="meter-wave" aria-hidden="true">{lv.map((v, i) => <span key={i} style={{ transform: `scaleY(${0.12 + v * 0.88})` }} />)}</span>
-      {label ? <span className="faint small rec-note show" role={quiet ? 'status' : undefined}>{label}</span>
-        : hearing ? <span className="vb-live" aria-live="polite">{hearing}</span> : busy ? <span className="faint small rec-note">sends when it's idle</span> : null}
+      {label ? <span className={`small rec-note show${warn ? ' cap-warn' : ' faint'}`} role="status">{label}</span>
+        : busy ? <span className="faint small rec-note">sends when it's idle</span> : null}
+      <button className="vb-stop" onClick={() => onStop('stop')} aria-label="Stop: keep the words in the box to review" title="Stop · review before sending"><Icon name="stop" size={16} /></button>
       <button className="send" onClick={onSend} aria-label="Send voice note"><Icon name="send" size={18} /></button>
     </div>
   );
