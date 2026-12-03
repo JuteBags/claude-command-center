@@ -279,18 +279,24 @@ function Chat({ items, agent, pending = [], starting, onWake }: { items: ChatIte
     return () => window.removeEventListener('ccc:grew', f);
   }, []);
 
+  /** Show earlier turns: more of what's held, or (none left here) the next older page from the server. */
+  const earlier = () => {
+    const el = scroller.current;
+    if (!el || anchor.current || older) return;
+    if (ts.length > win) { pin(el, win + WINDOW); setWin(win + WINDOW); }
+    else if (more) {
+      // Older items land above the window (not drawn yet), then the window grows with the position kept.
+      const target = win + WINDOW;
+      setOlder(true);
+      pin(el, target);
+      void loadOlder(agent.id).finally(() => { setOlder(false); setWin((w) => Math.max(w, target)); });
+    }
+  };
   const onScroll = () => {
     const el = scroller.current!;
     stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
     if (stick.current) setBelow(false);
-    if (el.scrollTop > 400 || anchor.current || older) return;
-    if (ts.length > win) { pin(el, win + WINDOW); setWin(win + WINDOW); }
-    else if (more) {
-      // Older items land above the window (not drawn yet), then the window grows with the position kept.
-      setOlder(true);
-      pin(el, win + WINDOW);
-      void loadOlder(agent.id).finally(() => { setOlder(false); setWin(win + WINDOW); });
-    }
+    if (el.scrollTop <= 400) earlier();
   };
   const toEnd = () => { const el = scroller.current!; el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' }); setBelow(false); };
 
@@ -305,7 +311,7 @@ function Chat({ items, agent, pending = [], starting, onWake }: { items: ChatIte
             {agent.status === 'closed' && !starting && onWake ? <button className="btn primary" onClick={onWake}><Icon name="power" size={16} />Wake {agent.name}</button> : null}
           </div>
         ) : null}
-        {items?.length && (ts.length > win || more) ? <p className="faint small center chat-older">{older ? <><span className="spin" /> Loading earlier messages…</> : 'Scroll up for earlier messages'}</p> : null}
+        {items?.length && (ts.length > win || more) ? <button className="chat-older faint small" onClick={earlier} disabled={older}>{older ? <><span className="spin" /> Loading earlier messages…</> : 'Earlier messages'}</button> : null}
         {shown.map((t, i) => <TurnView key={t.id} t={t} agent={agent} running={live && i === shown.length - 1 && !t.done} />)}
         {pending.map((p) => (
           <div key={p.at} className="msg user pending"><div className="bubble">{p.voice ? <span className="voice-pending"><Icon name="mic" size={15} />{p.text}</span> : <Md text={p.text} fileBase={agent.id} />}</div>
