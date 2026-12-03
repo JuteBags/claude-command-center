@@ -50,6 +50,7 @@ function useLocal(agentId: string, n: number) {
   const [list, setList] = useState<LocalArtifact[] | null>(null);
   useEffect(() => {
     let live = true;
+    if (!agentId) return;
     const t = setTimeout(() => { void api.localArtifacts(agentId).then((l) => { if (live) setList(l); }).catch(() => {}); }, list ? 1500 : 0);
     return () => { live = false; clearTimeout(t); };
   }, [agentId, n]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -59,7 +60,7 @@ function useLocal(agentId: string, n: number) {
 /** Published artifacts for an agent, kept fresh when a new one is published. */
 function usePublished(agentId: string) {
   const [list, setList] = useState<PublishedArtifact[]>([]);
-  const load = useCallback(() => { void api.artifacts(agentId).then(setList).catch(() => {}); }, [agentId]);
+  const load = useCallback(() => { if (agentId) void api.artifacts(agentId).then(setList).catch(() => {}); }, [agentId]);
   useEffect(() => {
     load();
     const f = (e: Event) => { const id = (e as CustomEvent).detail; if (!id || id === agentId) load(); };
@@ -73,9 +74,14 @@ const ICON: Record<Artifact['kind'], string> = { link: 'link', published: 'globe
 const LABEL: Record<Artifact['kind'], string> = { link: 'Opens in Claude', published: 'Artifact', html: 'Web page', md: 'Document', pdf: 'PDF', svg: 'Image', image: 'Image' };
 const tsOf = (t: string | number) => (typeof t === 'number' ? t : Date.parse(t));
 
-export function Artifacts({ agentId, cwd, items, desktop }: { agentId: string; cwd: string; items: ChatItem[] | undefined; desktop: boolean }) {
+/**
+ * An agent's artifacts: the box's local files, published ones and claude.ai links in the chat, newest first. The
+ * tab and its count share it. `refresh`: a value that changes when the box's list may have (the chat growing in
+ * the tab; a turn ending for the count, so a closed tab doesn't ask on every message).
+ */
+export function useArtifactList(agentId: string, cwd: string, items: ChatItem[] | undefined, refresh: number) {
   const { list: pubs, reload } = usePublished(agentId);
-  const files = useLocal(agentId, items?.length ?? 0);
+  const files = useLocal(agentId, refresh);
   const list = useMemo(() => {
     // The box's list, when it has answered, covers the files (and only ones still there); the chat adds links.
     const local = collectArtifacts(items ?? [], !files);
@@ -85,6 +91,11 @@ export function Artifacts({ agentId, cwd, items, desktop }: { agentId: string; c
     const rest = local.filter((l) => !(l.kind === 'link' && pubs.some((p) => sameLink(p.url, l.ref))) && !boxFiles.some((f) => f.key === l.key));
     return [...published, ...boxFiles, ...rest].sort((a, b) => tsOf(b.ts) - tsOf(a.ts));
   }, [items, pubs, files, cwd, agentId]);
+  return { list, pubs, files, reload };
+}
+
+export function Artifacts({ agentId, cwd, items, desktop }: { agentId: string; cwd: string; items: ChatItem[] | undefined; desktop: boolean }) {
+  const { list, pubs, files, reload } = useArtifactList(agentId, cwd, items, items?.length ?? 0);
   const key = `ccc.art.${agentId}`;
   const [sel, setSel] = useState<string | null>(() => sessionStorage.getItem(key));
   const pick = (k: string | null) => { setSel(k); try { if (k) sessionStorage.setItem(key, k); else sessionStorage.removeItem(key); } catch { /* ignore */ } };
