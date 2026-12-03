@@ -28,13 +28,15 @@ export interface State {
   toasts: Toast[];
   demo: boolean;
   limits: Limits | null;
+  /** How the live connection reaches the box (#29): straight to it, or through Tailscale Funnel. null: not yet known. */
+  link: 'direct' | 'funnel' | null;
   /** What's on screen came from this device's cache (the last visit) and is being refreshed. */
   cached: boolean;
 }
 
 let state: State = {
   conn: 'connecting', agents: [], approvals: [], host: null, config: null, bypassSkips: [], limits: null,
-  vapidPublicKey: null, pushSubscriptions: 0, chats: {}, chatSeq: {}, chatMore: {}, answered: {}, toasts: [], demo: false, cached: false,
+  vapidPublicKey: null, pushSubscriptions: 0, chats: {}, chatSeq: {}, chatMore: {}, link: null, answered: {}, toasts: [], demo: false, cached: false,
 };
 
 // ---- the last view, kept on this device so a cold start or a resume never shows an empty screen ----

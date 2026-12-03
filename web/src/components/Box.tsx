@@ -1,6 +1,6 @@
 // The box: is the machine healthy, are notifications on, which rules guard the agents, what happened.
 import { useEffect, useState } from 'react';
-import { api } from '../api.ts';
+import { api, linkInfo } from '../api.ts';
 import { disablePush, enablePush, pushStatus, type PushStatus } from '../push.ts';
 import { toast, useStore } from '../store.ts';
 import type { AuditRow } from '../types.ts';
@@ -186,7 +186,8 @@ export function Box() {
     <div className="box">
       <UsageSection />
 
-      <section aria-labelledby="h-display">
+      <ConnectionSection />
+        <section aria-labelledby="h-display">
         <h2 id="h-display" className="sec-h">Display</h2>
         <div className="card">
           <div className="seg" role="radiogroup" aria-label="How much detail">
@@ -282,5 +283,24 @@ export function Box() {
         {cfg ? <p className="faint small foot">Backend {cfg.backend} · new agents in {shortPath(cfg.workRoot)}</p> : null}
       </section>
     </div>
+  );
+}
+
+/** How this page reaches the box (#29): straight to it, or through Tailscale Funnel; and the round trip lately. */
+function ConnectionSection() {
+  const link = useStore((s) => s.link);
+  const [info, setInfo] = useState(linkInfo);
+  useEffect(() => { const t = setInterval(() => setInfo(linkInfo()), 2000); return () => clearInterval(t); }, []);
+  if (!link) return null;
+  return (
+    <section aria-labelledby="h-conn">
+      <h2 id="h-conn" className="sec-h">Connection</h2>
+      <div className="card conn-card">
+        <span className={`st-dot ${link === 'direct' ? 'ok' : 'warn'}`} />
+        <span>{link === 'direct' ? <>Direct{info.host ? <span className="faint"> · {info.host}</span> : null}</> : 'Through Tailscale Funnel'}</span>
+        <span className="faint num push">{info.rtt ? `${info.rtt} ms` : '…'}</span>
+      </div>
+      {link === 'funnel' ? <p className="faint small">Slower: the box's direct address isn't set up or can't be reached from this network. It is tried again every few minutes.</p> : null}
+    </section>
   );
 }

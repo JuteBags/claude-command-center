@@ -6,6 +6,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import zlib from 'node:zlib';
 import { WebSocketServer, type WebSocket } from 'ws';
+import { Tickets, Throttle, peerIp, replay, refuse, DIRECT_PROTO, type Grant, type RpcFrame } from './direct.ts';
 import type { Config, Secrets } from './config.ts';
 import { PERMISSION_MODES } from './config.ts';
 import type { Store } from './db.ts';
@@ -207,7 +208,7 @@ export function startServer(cfg: Config, secrets: Secrets, store: Store, mgr: Ag
     if (m === 'GET' && p === '/api/state') {
       return json(res, 200, {
         agents: mgr.views(), approvals: mgr.approvalViews(), host, limits: mgr.limits,
-        config: { voice: mgr.voice.available, voiceReason: mgr.voice.reason, hostLabel: cfg.hostLabel, workRoot: cfg.workRoot, defaultMode: cfg.defaultMode, modes: cfg.allowedModes, backend: cfg.backend, approvalTimeoutSec: cfg.approvalTimeoutSec, testHooks: TEST_HOOKS },
+        config: { voice: mgr.voice.available, voiceReason: mgr.voice.reason, hostLabel: cfg.hostLabel, workRoot: cfg.workRoot, defaultMode: cfg.defaultMode, modes: cfg.allowedModes, backend: cfg.backend, approvalTimeoutSec: cfg.approvalTimeoutSec, testHooks: TEST_HOOKS, direct: !!(cfg.dataPort && cfg.dataUrl) },
         // Shown when Bypass is picked: these "ask first" rules are skipped in bypass (deny rules still apply).
         bypassSkips: rulesFrom(path.join(claudeConfigDir(), 'settings.json'))?.ask ?? [],
         vapidPublicKey: secrets.vapidPublicKey, pushSubscriptions: pusher.count(),
@@ -507,6 +508,7 @@ export function startServer(cfg: Config, secrets: Secrets, store: Store, mgr: Ag
       if (url.pathname.startsWith('/api/')) {
         if (!authed(req, pub)) return json(res, 401, { error: 'login required', login: pub ? 'public' : 'token' });
         if (!originOk(req, pub && req.method !== 'GET')) return json(res, 403, { error: 'bad origin' });
+        if (url.pathname === '/api/data-ticket' && req.method === 'POST') return dataTicket(req, res, pub);
         return await api(req, res, url);
       }
       return serveStatic(res, url.pathname);
@@ -577,11 +579,17 @@ export function startServer(cfg: Config, secrets: Secrets, store: Store, mgr: Ag
     const chans = CHANNELS[url.pathname];
     if ((!chans && !voice) || !hostOk(req, pub) || !authed(req, pub) || !originOk(req, pub)) { socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n'); return socket.destroy(); }
     if (voice) { vss.handleUpgrade(req, socket, head, (ws) => voiceSocket(ws, url)); return; }
-    wss.handleUpgrade(req, socket, head, (ws) => {
-      const c: Client = { ws, id: crypto.randomBytes(6).toString('hex'), chans: new Set(chans), legacy: url.pathname === '/ws', term: null, voice: null, alive: true };
+    wss.handleUpgrade(req, socket, head, (ws) => attach(ws, chans, url.pathname === '/ws'));
+  };
+
+  /**
+   * One page's socket: the channels it carries, and its frames. `rpc`: the direct channel (#29) also runs API calls.
+   */
+  function attach(ws: WebSocket, chans: Chan[], legacy: boolean, extra: { rpc?: (c: Client, m: RpcFrame) => void; hello?: Record<string, unknown> } = {}): Client {
+      const c: Client = { ws, id: crypto.randomBytes(6).toString('hex'), chans: new Set(chans), legacy, term: null, voice: null, alive: true };
       clients.add(c);
       ws.on('pong', () => { c.alive = true; });
-      send(c, { type: 'hello', clientId: c.id, channels: chans });
+      send(c, { type: 'hello', clientId: c.id, channels: chans, ...extra.hello });
       const has = (ch: Chan) => c.chans.has(ch);
       ws.on('message', (raw, isBinary) => {
         c.alive = true;
@@ -591,6 +599,7 @@ export function startServer(cfg: Config, secrets: Secrets, store: Store, mgr: Ag
         try { m = JSON.parse(String(raw)); } catch { return; }
         // The page's own heartbeat: it can't see protocol pings, so it asks, and treats a missing pong as a dead socket.
         if (m.type === 'ping') { send(c, { type: 'pong', t: m.t ?? null }); return; }
+        if (m.type === 'rpc' && extra.rpc) { extra.rpc(c, m as RpcFrame); return; }
         if (has('chat') && m.type === 'chat.since') {
           // A page catching up after a gap or a reconnect: only what it missed, in order with the deltas that follow.
           try { send(c, { type: 'chat.sync', id: String(m.id), ...mgr.chatSince(String(m.id), Number(m.seq) || 0, typeof m.epoch === 'string' ? m.epoch : null, Math.min(500, Number(m.limit) || 0) || undefined) }); }
@@ -628,8 +637,8 @@ export function startServer(cfg: Config, secrets: Secrets, store: Store, mgr: Ag
         }
       });
       ws.on('close', () => { releaseSize(c); clients.delete(c); if (c.chans.has('control')) mgr.setFocus(c.id, null); c.voice?.take.cancel(); });
-    });
-  };
+      return c;
+  }
   server.on('upgrade', upgrade(false));
 
   mgr.on('agent', (agent) => broadcast('control', { type: 'agent', agent }));
@@ -661,6 +670,51 @@ export function startServer(cfg: Config, secrets: Secrets, store: Store, mgr: Ag
   void refreshHost();
   setInterval(() => { if (clients.size) void refreshHost(); }, 5000).unref();
 
+  // ---------- direct data channel (#29) ----------
+  // Off unless config.json sets dataPort and dataUrl. A reverse proxy (nginx) forwards wss://<dataUrl host> here.
+  const tickets = new Tickets(), throttle = new Throttle();
+  /** POST /api/data-ticket (over Funnel): a 60 s single-use ticket for the direct socket, bound to this session and Origin. */
+  function dataTicket(req: http.IncomingMessage, res: http.ServerResponse, pub: boolean) {
+    if (!cfg.dataPort || !cfg.dataUrl) return json(res, 404, { error: 'no direct channel on this box' });
+    if (req.headers['x-ccc'] !== '1') return json(res, 403, { error: 'missing x-ccc header' });
+    const host = String(req.headers.host ?? '');
+    const sid = pub ? cookie(req, SESSION_COOKIE) : undefined;
+    const grant: Grant = {
+      pub, host, origin: String(req.headers.origin ?? `http://${host}`),
+      ...(pub ? { cookie: `${SESSION_COOKIE}=${sid}` } : { authorization: `Bearer ${secrets.token}` }),
+      sessionHash: pub && sid ? sessionHash(sid) : null,
+    };
+    if (pub && !grant.sessionHash) return json(res, 401, { error: 'login required' });
+    res.setHeader('cache-control', 'no-store');
+    return json(res, 200, { ...tickets.issue(grant), url: cfg.dataUrl, proto: DIRECT_PROTO });
+  }
+  if (cfg.dataPort && cfg.dataUrl) {
+    const dataServer = http.createServer((_req, res) => { res.writeHead(404, { 'content-type': 'text/plain' }); res.end('not found'); });
+    dataServer.on('upgrade', (req, socket: Duplex, head) => {
+      const url = new URL(req.url ?? '/', 'http://local');
+      const ip = peerIp(req);
+      if (url.pathname !== '/ws' && !url.pathname.endsWith('/ws')) return refuse(socket, 404, 'Not Found');
+      if (!throttle.ok(ip)) return refuse(socket, 429, 'Too Many Requests');
+      const grant = tickets.take(url.searchParams.get('ticket'));
+      if (!grant || req.headers.origin !== grant.origin) return refuse(socket, 401, 'Unauthorized');
+      const alive = () => !grant.pub || (!!grant.sessionHash && !!store.checkSession(grant.sessionHash, sessionIdle));
+      if (!alive()) return refuse(socket, 401, 'Unauthorized');
+      wss.handleUpgrade(req, socket, head, (ws) => {
+        const port = grant.pub ? cfg.publicPort! : cfg.port;
+        const c = attach(ws, ['control', 'chat', 'term'], false, {
+          hello: { proto: DIRECT_PROTO, direct: true },
+          rpc: (cl, f) => { void replay(port, grant, ip, f).then((r) => send(cl, r)); },
+        });
+        // Pushes aren't checked per frame: a session signed out or expired closes its socket within half a minute.
+        const watch = setInterval(() => { if (!alive()) { clearInterval(watch); c.ws.close(4401, 'session ended'); } }, 30_000);
+        ws.on('close', () => clearInterval(watch));
+      });
+    });
+    dataServer.listen(cfg.dataPort, cfg.dataBind);
+    server.on('close', () => { dataServer.close(); dataServer.closeAllConnections(); });
+    console.log(`[ccc] direct data channel on ${cfg.dataBind}:${cfg.dataPort} for ${cfg.dataUrl}`);
+  }
+
   server.listen(cfg.port, cfg.bind);
   if (cfg.publicPort) {
     if (!readAuth() && !store.passkeys().length) console.error('[ccc] public listener NOT started: no login set up yet. Run `ccc totp`, then restart.');
@@ -669,6 +723,7 @@ export function startServer(cfg: Config, secrets: Secrets, store: Store, mgr: Ag
       const pubServer = http.createServer(handler(true));
       pubServer.on('upgrade', upgrade(true));
       pubServer.listen(cfg.publicPort, '127.0.0.1');
+      server.on('close', () => { pubServer.close(); pubServer.closeAllConnections(); });
       console.log(`[ccc] public listener on 127.0.0.1:${cfg.publicPort} for ${[...publicHosts].join(', ')}`);
     }
   }

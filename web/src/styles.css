@@ -1067,3 +1067,8 @@ button.peer-name:hover { text-decoration: underline; }
 /* #27: above the latest turns; scrolling near it (or a tap, for a chat too short to scroll) shows earlier ones. */
 .chat-older { align-self: center; background: none; border: 0; color: inherit; padding: 6px 12px; cursor: pointer; font: inherit; }
 .chat-older:disabled { cursor: default; }
+/* Settings → Connection (#29) */
+.card.conn-card { display: flex; flex-direction: row; align-items: center; justify-content: flex-start; text-align: left; gap: 10px; padding: 12px 14px; }
+.conn-card .push { margin-left: auto; }
+.conn-card .st-dot.ok { background: var(--live, #2a9d55); }
+.conn-card .st-dot.warn { background: #d98b2b; }
