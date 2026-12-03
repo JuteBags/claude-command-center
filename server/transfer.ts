@@ -108,11 +108,16 @@ export class Spools {
     const s = this.map.get(token);
     if (!s || s.owner !== owner || s.bytes !== s.size) return null;
     s.touched = now;
-    s.result ??= send(s.file, { name: s.name, ctype: s.ctype, size: s.size, target: s.target })
+    s.result ??= send(s.file, { name: s.name, ctype: s.ctype, size: s.size, key: s.key, target: s.target })
       .catch((e) => ({ status: 502, body: JSON.stringify({ error: String(e?.message ?? e) }) }))
       .finally(() => { fs.rmSync(s.file, { force: true }); s.touched = Date.now(); });
     return s.result;
   }
+
+  /** The whole file's size (undefined: no such spool). */
+  sizeOf(token: string): number | undefined { return this.map.get(token)?.size; }
+  /** The agent it is for. */
+  targetOf(token: string): string | undefined { return this.map.get(token)?.target; }
 
   /** Bytes the spool holds (undefined: no such spool). */
   held(token: string): number | undefined { return this.map.get(token)?.bytes; }

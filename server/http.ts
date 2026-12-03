@@ -9,7 +9,7 @@ import zlib from 'node:zlib';
 import { WebSocketServer, type WebSocket } from 'ws';
 import { DataChannel } from './datachannel.ts';
 import { Tickets, Throttle, peerIp, replay, refuse, grantHeaders, DIRECT_PROTO, type Grant, type RpcFrame } from './direct.ts';
-import { Spools, parseUpFrame, postFile } from './transfer.ts';
+import { Spools, parseUpFrame, postFile, type SpoolMeta } from './transfer.ts';
 import { Blobs, SHA256 } from './blobs.ts';
 import type { Config, Secrets } from './config.ts';
 import { PERMISSION_MODES, cleanHostLabel, saveConfigKey } from './config.ts';
@@ -35,6 +35,10 @@ const blobs = new Blobs();
 const sentKeys = new Map<string, number>();
 setInterval(() => { const old = Date.now() - 3600_000; for (const [k, t] of sentKeys) if (t < old) sentKeys.delete(k); }, 600_000).unref();
 /** An idempotency key from the page: its own attachment or message id. */
+/** Which listener a request came in on (the public one needs its session to own a spool). */
+const onPublic = new WeakMap<http.IncomingMessage, boolean>();
+/** One HTTP piece of a resumed upload, at most. */
+const SPOOL_CHUNK_MAX = 8 * 1024 * 1024;
 const cleanKey = (k: unknown): string | null => (typeof k === 'string' && /^[\w.-]{6,100}$/.test(k) ? k : null);
 
 export interface RuleSet { allow: string[]; ask: string[]; deny: string[] }
@@ -105,6 +109,17 @@ async function readBody(req: http.IncomingMessage, limit = 1_000_000): Promise<a
 }
 
 export function startServer(cfg: Config, secrets: Secrets, store: Store, mgr: AgentManager, pusher: Pusher, opts: { dataChannel?: DataChannel } = {}) {
+  /** A complete spool, stored as an upload (as the upload route would: once, with its key and audit line). */
+  const storeUpload = async (agent: { id: string; cwd: string }, meta: SpoolMeta, body: NodeJS.ReadableStream): Promise<{ status: number; body: string }> => {
+    try {
+      const prev = meta.key ? keptUpload(meta.key, agent.id) : null;
+      if (prev) return { status: 200, body: JSON.stringify(prev) };
+      let out = await files.saveUpload(agent.cwd, meta.name, meta.ctype, body, blobs);
+      if (meta.key && !store.claimUploadKey(meta.key, agent.id, out)) { fs.rmSync(out.path, { force: true }); out = keptUpload(meta.key, agent.id) ?? out; }
+      store.audit('owner', 'upload', agent.id, { path: out.rel, bytes: out.bytes, kind: out.kind, sha256: out.sha256, resumed: true });
+      return { status: 200, body: JSON.stringify(out) };
+    } catch (e: any) { return { status: e?.status ?? 500, body: JSON.stringify({ error: String(e?.message ?? e) }) }; }
+  };
   /**
    * An attachment already done under this key (for this agent), as the page was told. If its file has since gone
    * (the agent moved or trashed it) it gets a new name from its blob, never a dead path; with no blob either, the
@@ -405,6 +420,22 @@ export function startServer(cfg: Config, secrets: Secrets, store: Store, mgr: Ag
         store.audit('owner', 'upload', agent.id, { path: out.rel, bytes: out.bytes, kind: out.kind, sha256: out.sha256, had: true });
         return json(res, 200, out);
       }
+      // ?spool=<token>&offset=<n>: the rest of an upload the direct socket started, over HTTP (the page moved to
+      // Funnel): bytes go on the same spool from where the box has them; an empty body asks how far that is. When
+      // the spool is complete it is stored like any upload, once (a direct retry later gets the same answer).
+      const token = url.searchParams.get('spool');
+      if (token) {
+        const owner = onPublic.get(req) ? (cookie(req, SESSION_COOKIE) ? sessionHash(cookie(req, SESSION_COOKIE)!) : '') : 'owner';
+        const data = await readRaw(req, SPOOL_CHUNK_MAX);
+        const at = owner && spools.targetOf(token) === agent.id ? spools.write(token, owner, Number(url.searchParams.get('offset')), data) : null;
+        if (at === null) return json(res, 410, { error: 'that upload can no longer be resumed' });
+        const size = spools.sizeOf(token)!;
+        if (at < size) return json(res, 200, { offset: at, size });
+        const done = await spools.finish(token, owner, (file, meta) => storeUpload(agent, meta, fs.createReadStream(file)));
+        if (!done) return json(res, 410, { error: 'that upload can no longer be resumed' });
+        res.writeHead(done.status, { 'content-type': 'application/json' });
+        return void res.end(done.body);
+      }
       const len = Number(req.headers['content-length'] ?? 0);
       if (len > files.MAX_UPLOAD) throw new HttpError(413, 'uploads are limited to 200 MB');
       const key = cleanKey(req.headers['x-ccc-key']);
@@ -522,6 +553,7 @@ export function startServer(cfg: Config, secrets: Secrets, store: Store, mgr: Ag
 
   const handler = (pub: boolean) => async (req: http.IncomingMessage, res: http.ServerResponse) => {
     const url = new URL(req.url ?? '/', 'http://local');
+    onPublic.set(req, pub);
     if (pub) {
       res.setHeader('strict-transport-security', 'max-age=31536000');
       res.setHeader('x-frame-options', 'SAMEORIGIN');

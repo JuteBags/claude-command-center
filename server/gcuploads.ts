@@ -38,6 +38,7 @@ export async function gcUploads(opts: { dryRun?: boolean; verify?: boolean } = {
     }
   }
   const inodes = blobs.inodes();
+  const planned = new Set<string>(); // a dry run's would-be blobs: later copies of them count as duplicates
   for (const d of uploadDirs(store)) {
     rep.folders++;
     for (const f of list(d)) {
@@ -49,6 +50,7 @@ export async function gcUploads(opts: { dryRun?: boolean; verify?: boolean } = {
       if (inodes.has(`${st.dev}:${st.ino}`)) { rep.linked++; continue; }
       const sha = await hashFile(file);
       const blob = blobs.find(sha, st.size);
+      if (opts.dryRun && !blob && planned.has(sha)) { rep.deduped++; rep.savedBytes += st.size; continue; }
       if (blob) {
         // A second copy of bytes the box has: the name becomes a link to the blob (atomic: link aside, rename over).
         rep.deduped++; rep.savedBytes += st.size;
@@ -60,7 +62,7 @@ export async function gcUploads(opts: { dryRun?: boolean; verify?: boolean } = {
       } else {
         // The first copy of these bytes: it becomes the blob (read-only, as every blob is).
         rep.adopted++;
-        if (opts.dryRun) { inodes.set(`${st.dev}:${st.ino}`, sha); continue; }
+        if (opts.dryRun) { planned.add(sha); continue; }
         const p = blobs.pathOf(sha);
         fs.mkdirSync(path.dirname(p), { recursive: true, mode: 0o700 });
         try { fs.unlinkSync(p); } catch { /* none, or a broken one: its names keep their bytes */ }

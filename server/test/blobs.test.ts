@@ -79,7 +79,7 @@ test('gc-uploads links older copies to one blob, keeps their bytes, and is safe 
   const blobs = new Blobs(path.join(home, 'blobs3'));
   assert.deepEqual(unlinkedUploads(s, blobs), { files: 4, bytes: 200_000 });
   const dry = await gcUploads({ dryRun: true }, s, blobs);
-  assert.equal(dry.adopted + dry.deduped, 4);
+  assert.equal(dry.adopted, 1); assert.equal(dry.deduped, 3, 'the dry run says what the real one will do');
   assert.equal(unlinkedUploads(s, blobs).files, 4, 'a dry run changes nothing');
   const r = await gcUploads({ verify: true }, s, blobs);
   assert.equal(r.adopted, 1); assert.equal(r.deduped, 3); assert.equal(r.savedBytes, 150_000);

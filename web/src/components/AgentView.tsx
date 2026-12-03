@@ -1,7 +1,7 @@
 // Depth 1: one agent. Header (who, what it's doing), panes Chat · Changes · Terminal, then what waits on
 // you docked above the composer so your thumb finds it in the same place every time.
 import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { useAttachments, attach as attachFiles, take as takeAttachments, remove as removeAttachment, retry as retryAttachment } from '../attachments.ts';
+import { useAttachments, loadDraft, saveDraft, attach as attachFiles, take as takeAttachments, remove as removeAttachment, retry as retryAttachment } from '../attachments.ts';
 import { api, attachmentText, loadChat, loadOlder, setFocus, type Upload } from '../api.ts';
 import { getState, pendingApprovals, toast, useStore } from '../store.ts';
 import { MODE_LABEL, MODE_HINT, type AgentView as A, type ChatItem, type PermissionMode } from '../types.ts';
@@ -594,8 +594,7 @@ function matchCommands(cmds: Cmd[], q: string): Cmd[] {
 }
 
 function Composer({ agent, desktop, onQueued, dropPending }: { agent: A; desktop: boolean; onQueued?: (text: string, voice?: boolean) => number; dropPending?: (at: number) => void }) {
-  const key = `ccc.draft.${agent.id}`;
-  const [text, setText] = useState(() => { try { return sessionStorage.getItem(key) ?? ''; } catch { return ''; } });
+  const [text, setText] = useState(() => loadDraft(agent.id));
   const [sel, setSel] = useState(0);
   const [dismissed, setDismissed] = useState(false);
   const ta = useRef<HTMLTextAreaElement>(null);
@@ -619,13 +618,15 @@ function Composer({ agent, desktop, onQueued, dropPending }: { agent: A; desktop
   const anyInput = useRef<HTMLInputElement>(null);
   const attach = (list: FileList | File[]) => attachFiles(agent.id, Array.from(list));
   const uploading = files.some((f) => f.status === 'uploading');
+  // A failed or lost attachment holds Send: the message would go without it (retry it, attach it again, or ✕ it).
+  const held = files.some((f) => f.status === 'failed' || f.status === 'lost');
   const [sending, setSending] = useState(false);
-  useEffect(() => { try { sessionStorage.setItem(key, text); } catch { /* ignore */ } }, [key, text]);
-  useEffect(() => { setText(() => { try { return sessionStorage.getItem(key) ?? ''; } catch { return ''; } }); }, [key]);
+  useEffect(() => { saveDraft(agent.id, text); }, [agent.id, text]);
+  useEffect(() => { setText(loadDraft(agent.id)); }, [agent.id]);
   // Claude's own input box, mirrored: text put back after Esc, typed in the Terminal or pulled up with ↑ lands
   // here. Not while a voice note is being taken (its words show in the voice bar).
   // The box text last mirrored is kept with the draft, so a reload knows what it already has.
-  const boxKey = `${key}.box`;
+  const boxKey = `ccc.draft.${agent.id}.box`;
   const boxSeen = useRef<string | null>(null);
   const boxSpan = useRef<Span | null>(null); // where the mirrored box text sits in the composer
   const restoreCaret = useRef<number | null>(null);
@@ -685,7 +686,7 @@ function Composer({ agent, desktop, onQueued, dropPending }: { agent: A; desktop
   const failed = useRef<{ key: string; text: string } | null>(null);
   const send = async (override?: string) => {
     const body = (override ?? text).trim();
-    if ((!body && !files.some((f) => f.status === 'done')) || uploading) return;
+    if ((!body && !files.some((f) => f.status === 'done')) || uploading || held) return;
     // Taken out of the composer and this device's store in one step: they go with this message, once.
     const ready = takeAttachments(agent.id);
     if (!body && !ready.length) return;
@@ -909,7 +910,7 @@ function Composer({ agent, desktop, onQueued, dropPending }: { agent: A; desktop
             : <>
               {/* The mic is always there: a note continues whatever is typed and attached. */}
               {voiceOn ? <button type="button" className="send mic" onClick={() => void startVoice()} disabled={uploading} aria-label={text.trim() || files.length ? 'Continue by voice' : 'Record a voice note'} title={text.trim() || files.length ? 'Continue by voice: your words are added to this message' : 'Voice note'}><Icon name="mic" size={19} /></button> : null}
-              {!voiceOn || text.trim() || files.length ? <button className="send" disabled={(!text.trim() && !files.some((f) => f.status === 'done')) || uploading} aria-label="Send"><Icon name="send" size={18} /></button> : null}
+              {!voiceOn || text.trim() || files.length ? <button className="send" disabled={(!text.trim() && !files.some((f) => f.status === 'done')) || uploading || held} aria-label="Send" title={held ? 'An attachment failed: retry it, attach it again or remove it first' : undefined}><Icon name="send" size={18} /></button> : null}
             </>}
         </div>
       </form>

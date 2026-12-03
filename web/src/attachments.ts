@@ -170,7 +170,8 @@ async function run(key: string) {
       const up = await directUpload(r.agentId, blob, r.name, onProgress, {
         state: r.state, signal: ac.signal, key,
         onState: (s) => { const x = recs.get(key); if (!x) return; x.state = s; if (Date.now() - lastSave > 1000) { lastSave = Date.now(); void save(x); } },
-      }) ?? await xhrUpload(r.agentId, blob, r.name, onProgress, ac.signal, key);
+      }) ?? (r.state?.token ? await httpResume(r.agentId, blob, r.state.token, onProgress, ac.signal, (s) => { const x = recs.get(key); if (x) { x.state = s; void save(x); } }) : null)
+        ?? await xhrUpload(r.agentId, blob, r.name, onProgress, ac.signal, key);
       if (ac.signal.aborted || !recs.has(key)) return;
       if (!r.type.startsWith('image/')) blobs.delete(key); // done: the file needn't stay on the phone (images keep their preview)
       set(key, { status: 'done', progress: 1, up, state: undefined });
@@ -200,6 +201,39 @@ async function sha256(b: Blob): Promise<string | undefined> {
     const d = new Uint8Array(await crypto.subtle.digest('SHA-256', await b.arrayBuffer()));
     return Array.from(d, (x) => x.toString(16).padStart(2, '0')).join('');
   } catch { return undefined; }
+}
+
+/**
+ * The rest of an upload the direct socket started, over HTTP (the page moved to Funnel during an outage): the box
+ * still has what it was sent, so this carries on from there in pieces, not from 0. null: the box no longer has
+ * it (restarted, or too long ago), and the caller uploads it whole.
+ */
+const RESUME_PIECE = 1024 * 1024;
+async function httpResume(agentId: string, file: Blob, token: string, onProgress: (p: number) => void, signal: AbortSignal, onState: (s: UpState | undefined) => void): Promise<Upload | null> {
+  const url = (off: number) => `/api/agents/${encodeURIComponent(agentId)}/upload?spool=${encodeURIComponent(token)}&offset=${off}`;
+  const post = (off: number, body: Blob | null, base: number) => new Promise<any>((resolve, reject) => {
+    const x = new XMLHttpRequest();
+    x.open('POST', url(off));
+    x.withCredentials = true;
+    x.setRequestHeader('content-type', 'application/octet-stream');
+    x.setRequestHeader('x-ccc', '1');
+    if (body) x.upload.onprogress = (e) => { if (e.lengthComputable) onProgress(Math.min(0.99, (base + e.loaded) / file.size)); };
+    x.onload = () => { let d: any = {}; try { d = JSON.parse(x.responseText); } catch { /* ignore */ } if (x.status >= 200 && x.status < 300) resolve(d); else reject(new ApiError(x.status, d?.error ?? `HTTP ${x.status}`)); };
+    x.onerror = () => reject(new ApiError(0, 'network'));
+    x.onabort = () => reject(new DOMException('cancelled', 'AbortError'));
+    signal.addEventListener('abort', () => x.abort(), { once: true });
+    x.send(body);
+  });
+  let r: any;
+  try { r = await post(-1, null, 0); } catch (e: any) { if (e?.status === 410) { onState(undefined); return null; } throw e; }
+  while (!r.path) {
+    const off = Number(r.offset);
+    if (!Number.isSafeInteger(off) || off < 0 || off >= file.size) { onState(undefined); return null; }
+    onState({ token, offset: off });
+    onProgress(Math.min(0.99, off / file.size));
+    r = await post(off, file.slice(off, off + RESUME_PIECE), off);
+  }
+  return r as Upload;
 }
 
 /** The same upload route over HTTP, with progress (no resume: a new try starts from the beginning). */
@@ -251,8 +285,26 @@ export async function initAttachments() {
   for (const r of recs.values()) if (r.status === 'uploading') void run(r.key);
 }
 
-/** Signed out: nothing of this account's stays on the device. */
+/**
+ * A chat's unsent draft text, kept with its attachments: in localStorage, so it survives the app being killed
+ * (sessionStorage doesn't), read at once when the composer opens, and gone at sign-out. An older version's draft
+ * in sessionStorage is picked up once.
+ */
+const draftKey = (agentId: string) => `ccc.draft.${agentId}`;
+export function loadDraft(agentId: string): string {
+  try {
+    const k = draftKey(agentId), old = sessionStorage.getItem(k);
+    if (old !== null) { sessionStorage.removeItem(k); if (old && !localStorage.getItem(k)) localStorage.setItem(k, old); }
+    return localStorage.getItem(k) ?? '';
+  } catch { return ''; }
+}
+export function saveDraft(agentId: string, text: string) {
+  try { if (text) localStorage.setItem(draftKey(agentId), text); else localStorage.removeItem(draftKey(agentId)); } catch { /* full or blocked */ }
+}
+
+/** Signed out: nothing of this account's stays on the device (attachments and drafts). */
 export async function clearAttachments() {
+  try { for (const k of Object.keys(localStorage)) if (k.startsWith('ccc.draft.')) localStorage.removeItem(k); } catch { /* none */ }
   for (const k of [...recs.keys()]) forget(k);
   emit();
   await tx('readwrite', (s) => s.clear());
