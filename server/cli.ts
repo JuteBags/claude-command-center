@@ -9,6 +9,8 @@ const HELP = `ccc: Claude Command Center
   ccc new <name> [--cwd DIR] [--mode manual|acceptEdits|plan|auto|bypassPermissions]
                  [--model M] [--prompt TEXT] [--mkdir]
   ccc open <name> [--mode M]         wake an agent (claude --resume <session>)
+  ccc set <name> [--mode M] [--model M]
+                                     change an asleep agent's mode or model without waking it (--model default: Claude's own)
   ccc send <name> <text...>          send a message or /command (wakes it if asleep)
   ccc key <name> <esc|enter|up|down|tab|shift-tab|ctrl-c>
   ccc close <name> [--kill]          /exit (or kill now)
@@ -174,6 +176,14 @@ export async function cli(argv: string[]) {
       if (!pos[0]) throw new Error('usage: ccc new <name> [--cwd DIR] [--mode M]');
       const a = await call('POST', '/api/agents', { name: pos[0], cwd: flags.cwd, mode: flags.mode, model: flags.model, prompt: flags.prompt, mkdir: !!flags.mkdir });
       return console.log(`created ${a.name} (${a.mode}) in ${a.cwd}, session ${a.sessionId}`);
+    }
+    case 'set': {
+      if (!pos[0] || (flags.mode === undefined && flags.model === undefined)) throw new Error('usage: ccc set <name> [--mode M] [--model M]');
+      const body: Record<string, unknown> = {};
+      if (flags.mode !== undefined) body.mode = flags.mode;
+      if (flags.model !== undefined) body.model = flags.model === 'default' ? null : flags.model;
+      const a = await call('POST', `/api/agents/${encodeURIComponent(pos[0])}/settings`, body);
+      return console.log(`${a.name}: ${a.mode}, ${a.model ?? "Claude's default model"} (from its next wake)`);
     }
     case 'open': return console.log((await call('POST', `/api/agents/${pos[0]}/open`, { mode: flags.mode })).status);
     case 'send': {
