@@ -12,7 +12,7 @@ import type { Pusher } from './push.ts';
 import { AgentManager, HttpError, type VoiceTake } from './agents.ts';
 import { hostInfo, type HostInfo } from './host.ts';
 import * as files from './files.ts';
-import { slashCommands } from './commands.ts';
+import { agentCommands } from './commands.ts';
 import { parseWav } from './voice.ts';
 import * as update from './update.ts';
 import * as monitor from './monitor.ts';
@@ -273,7 +273,7 @@ export function startServer(cfg: Config, secrets: Secrets, store: Store, mgr: Ag
     if (m === 'GET' && r) {
       const agent = mgr.views().find((v) => v.id === decodeURIComponent(r![1]) || v.name === decodeURIComponent(r![1]));
       if (!agent) throw new HttpError(404, 'no such agent');
-      return json(res, 200, slashCommands(agent.cwd));
+      return json(res, 200, await agentCommands(cfg.claudeBin, agent.cwd));
     }
     // Files: an agent's folder (/api/agents/:id/…) or the whole work folder (/api/workspace/…).
     r = /^\/api\/(?:agents\/([^/]+)|(workspace))\/(files|file|fileop)$/.exec(p);
@@ -334,7 +334,10 @@ export function startServer(cfg: Config, secrets: Secrets, store: Store, mgr: Ag
       const wav = await readRaw(req, 44 + 180 * 16000 * 2 + 1024);
       let pcm: Buffer;
       try { pcm = parseWav(wav); } catch (e: any) { throw new HttpError(415, e.message); }
-      return json(res, 200, await mgr.dictate(decodeURIComponent(r[1]), pcm));
+      // The typed draft (and attachment lines) the note continues, if any: ?draft=<JSON {text, attach}>.
+      let draft: { text: string; attach: string[] } | undefined;
+      try { const d = JSON.parse(url.searchParams.get('draft') ?? 'null'); if (d) draft = { text: String(d.text ?? '').slice(0, 20_000), attach: Array.isArray(d.attach) ? d.attach : [] }; } catch { /* none */ }
+      return json(res, 200, await mgr.dictate(decodeURIComponent(r[1]), pcm, 'owner', draft));
     }
     r = /^\/api\/agents\/([^/]+)\/chat$/.exec(p);
     if (m === 'GET' && r) return json(res, 200, mgr.chat(decodeURIComponent(r[1])));
@@ -349,6 +352,7 @@ export function startServer(cfg: Config, secrets: Secrets, store: Store, mgr: Ag
         case 'close': return json(res, 200, mgr.close(id, b.how === 'kill' ? 'kill' : 'graceful'));
         case 'send': mgr.send(id, String(b.text ?? '')); return json(res, 200, { ok: true });
         case 'key': mgr.key(id, String(b.key ?? '')); return json(res, 200, { ok: true });
+        case 'draft': await mgr.resolveDraft(id, b.action === 'send' ? 'send' : 'discard'); return json(res, 200, { ok: true });
         case 'choose': await mgr.choose(id, String(b.dialogKey ?? ''), Number(b.index ?? -1), b.action ?? 'select', 'owner', typeof b.label === 'string' ? b.label : undefined); return json(res, 200, { ok: true });
         case 'rename': mgr.rename(id, String(b.name ?? '')); return json(res, 200, { ok: true });
         case 'archive': mgr.archive(id); return json(res, 200, { ok: true });
@@ -486,9 +490,34 @@ export function startServer(cfg: Config, secrets: Secrets, store: Store, mgr: Ag
   const send = (c: Client, msg: unknown) => { if (c.ws.readyState === c.ws.OPEN) c.ws.send(JSON.stringify(msg)); };
   const broadcast = (msg: unknown) => { const s = JSON.stringify(msg); for (const c of clients) if (c.ws.readyState === c.ws.OPEN) c.ws.send(s); };
 
+  // Voice has its own socket, one per note: audio up, progress down. A busy agent's flood of screen and
+  // chat events on /ws never sits in front of a voice packet, and a slow main socket never stalls dictation.
+  const vss = new WebSocketServer({ noServer: true, maxPayload: 256_000 });
+  const voiceSocket = (ws: WebSocket, url: URL) => {
+    const agentId = url.searchParams.get('agent') ?? '';
+    const say = (m: unknown) => { if (ws.readyState === ws.OPEN) ws.send(JSON.stringify(m)); };
+    let take: VoiceTake;
+    let ended = false;
+    try { take = mgr.startVoice(agentId, (s) => say({ type: 'voice.state', agentId, ...s })); }
+    catch (e: any) { say({ type: 'voice.state', agentId, state: 'error', error: e?.message ?? String(e) }); ws.close(); return; }
+    // The page closes the socket once it has the result; close it ourselves a little later in case it doesn't.
+    void take.result.catch(() => {}).finally(() => setTimeout(() => ws.close(), 2000));
+    ws.on('message', (raw, isBinary) => {
+      if (isBinary) { take.push(Buffer.isBuffer(raw) ? raw : Buffer.from(raw as ArrayBuffer)); return; }
+      let m: any;
+      try { m = JSON.parse(String(raw)); } catch { return; }
+      if (m.type === 'draft') take.draft({ text: String(m.text ?? '').slice(0, 20_000), attach: Array.isArray(m.attach) ? m.attach : [] });
+      else if (m.type === 'end') { ended = true; take.end(); } else if (m.type === 'cancel') take.cancel();
+    });
+    // A note the owner finished is written down even if the page goes away; one dropped mid-sentence is not.
+    ws.on('close', () => { if (!ended) take.cancel(); });
+  };
+
   const upgrade = (pub: boolean) => (req: http.IncomingMessage, socket: Duplex, head: Buffer) => {
     const url = new URL(req.url ?? '/', 'http://local');
-    if (url.pathname !== '/ws' || !hostOk(req, pub) || !authed(req, pub) || !originOk(req, pub)) { socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n'); return socket.destroy(); }
+    const voice = url.pathname === '/ws/voice';
+    if ((url.pathname !== '/ws' && !voice) || !hostOk(req, pub) || !authed(req, pub) || !originOk(req, pub)) { socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n'); return socket.destroy(); }
+    if (voice) { vss.handleUpgrade(req, socket, head, (ws) => voiceSocket(ws, url)); return; }
     wss.handleUpgrade(req, socket, head, (ws) => {
       const c: Client = { ws, id: crypto.randomBytes(6).toString('hex'), term: null, voice: null };
       clients.add(c);

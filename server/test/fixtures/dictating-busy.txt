@@ -1,0 +1,19 @@
+ ▐▛███▜▌   Claude Code v2.1.334
+▝▜█████▛▘  Opus 5.5 with medium effort
+  ▘▘ ▝▝    ~/work/demo
+
+❯ Run this exact shell command: mkdir demo1
+  Then reply with exactly: pong
+
+  Ran 1 shell command
+
+● pong
+
+✻ Brewed for 4s
+  one hundred thirty-seven
+                                                                                                   ● REC · tap to send
+──────────────────────────────────────────────────────────────────────────────────────────────────── boxy ─
+❯ Status of this folder.▁
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  demo  Opus 5.5  ctx 7%
+  ⏸ manual mode on

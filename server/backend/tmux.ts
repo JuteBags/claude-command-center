@@ -10,7 +10,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { CCC_HOME } from '../config.ts';
 
-const SOCKET = ['-L', 'ccc'];
+/**
+ * The tmux server agents live on: `tmux -L ccc`. CCC_TMUX_SOCKET names another one, so a second CCC
+ * (a test instance with its own CCC_HOME) never shares, lists or kills the real install's sessions.
+ */
+export const TMUX_SOCKET_NAME = process.env.CCC_TMUX_SOCKET || 'ccc';
+export const TMUX_SOCKET = ['-L', TMUX_SOCKET_NAME];
+const SOCKET = TMUX_SOCKET;
 const sessionName = (id: string) => `ccc-${id}`;
 
 function tmux(args: string[], env?: Record<string, string>): string {

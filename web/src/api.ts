@@ -73,6 +73,7 @@ export const api = {
     act(call<AgentView>('POST', '/api/agents', b)),
   send: (id: string, text: string) => act(call('POST', `/api/agents/${enc(id)}/send`, { text })),
   key: (id: string, key: string) => act(call('POST', `/api/agents/${enc(id)}/key`, { key })),
+  draft: (id: string, action: 'send' | 'discard') => act(call('POST', `/api/agents/${enc(id)}/draft`, { action })),
   /** Wake (or reopen) an agent. Errors read "Couldn't wake <name>: <reason>", one line. */
   async open(id: string, mode?: PermissionMode, name?: string) {
     try { return await call<AgentView>('POST', `/api/agents/${enc(id)}/open`, { mode }); }
@@ -139,15 +140,16 @@ export const api = {
   rules: (agent?: string) => call<Record<string, { allow: string[]; ask: string[]; deny: string[] } | null>>('GET', `/api/rules${agent ? `?agent=${enc(agent)}` : ''}`),
   audit: () => call<AuditRow[]>('GET', '/api/audit'),
   /** Slash commands this agent understands: built-ins + the user's and project's commands and skills. */
-  commands: (id: string) => call<{ name: string; description: string; source: 'built-in' | 'user' | 'project' | 'skill' }[]>('GET', `/api/agents/${enc(id)}/commands`),
+  commands: (id: string) => call<{ name: string; description: string; source: 'built-in' | 'user' | 'project' | 'skill' | 'plugin'; hint?: string }[]>('GET', `/api/agents/${enc(id)}/commands`),
   /**
    * Send a voice note (a 16 kHz mono WAV from voice.ts) to Claude's own dictation. Resolves when Claude has
    * transcribed it: `heard` is the text ('' = nothing understood), `submitted` whether it went in as a message.
    * Only when state.config.voice is true (the Linux box); 501 otherwise.
    */
-  async voice(id: string, wav: Blob): Promise<{ heard: string; submitted: boolean }> {
+  async voice(id: string, wav: Blob, draft?: { text: string; attach: string[] } | null): Promise<{ heard: string; submitted: boolean; queued?: boolean; merged?: boolean }> {
     if (getState().demo) return { heard: '(demo) voice note', submitted: true };
-    const r = await fetch(`/api/agents/${enc(id)}/voice`, {
+    const q = draft && (draft.text || draft.attach.length) ? `?draft=${encodeURIComponent(JSON.stringify(draft))}` : '';
+    const r = await fetch(`/api/agents/${enc(id)}/voice${q}`, {
       method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'audio/wav', 'x-ccc': '1' }, body: wav,
     });
     if (r.status === 401) { setState({ conn: 'login' }); throw new ApiError(401, 'login required'); }
@@ -201,12 +203,7 @@ let focusId: string | null = null;
 
 export function onTerm(h: ((m: any) => void) | null) { termHandler = h; }
 export function wsSend(msg: unknown) { if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify(msg)); }
-/** Binary frame on the live socket (voice audio). False when the socket is not open. */
-export function wsSendBinary(data: ArrayBuffer): boolean { if (ws?.readyState !== WebSocket.OPEN) return false; ws.send(data); return true; }
 export const wsOpen = () => ws?.readyState === WebSocket.OPEN;
-/** Live voice progress from the server (see voice.ts). */
-const voiceListeners = new Set<(m: any) => void>();
-export function onVoiceState(fn: (m: any) => void): () => void { voiceListeners.add(fn); return () => voiceListeners.delete(fn); }
 export function setFocus(agentId: string | null) { focusId = agentId; wsSend({ type: 'focus', agentId }); }
 
 export async function loadState() {
@@ -281,7 +278,6 @@ async function open() {
     let m: any; try { m = JSON.parse(ev.data); } catch { return; }
     switch (m.type) {
       case 'tick': break; // server heartbeat
-      case 'voice.state': for (const fn of voiceListeners) fn(m); break;
       case 'agent': upsertAgent(m.agent); break;
       case 'agents': setState({ agents: m.agents }); break;
       case 'approvals': setState((s) => {

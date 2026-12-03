@@ -5,12 +5,15 @@ import path from 'node:path';
 import { claudeConfigDir } from './config.ts';
 
 export type ChatItem =
-  | { kind: 'user'; id: string; ts: string; text: string }
+  /** `midTurn`: sent while a turn ran; Claude handed it to that turn instead of starting a new one. */
+  | { kind: 'user'; id: string; ts: string; text: string; midTurn?: boolean }
   | { kind: 'assistant'; id: string; ts: string; text: string }
   | { kind: 'command'; id: string; ts: string; text: string }
   | { kind: 'tool'; id: string; ts: string; name: string; summary: string; input: unknown; result?: string; error?: boolean; agentType?: string }
   /** A note from Claude Code itself. `compact` marks a compaction; `summary` is the text Claude carried over. */
   | { kind: 'system'; id: string; ts: string; text: string; compact?: boolean; summary?: string }
+  /** A message from another agent (Claude Code's cross-session messages): `from` is its name. */
+  | { kind: 'peer'; id: string; ts: string; from: string; text: string }
   /** End of one turn (Claude's own turn_duration record). */
   | { kind: 'turn'; id: string; ts: string; ms: number }
   /** Something the owner should see inline: a blocked or denied tool call. */
@@ -60,28 +63,55 @@ function cleanUserText(t: string): { kind: 'user' | 'command'; text: string } | 
   const cmd = /<command-name>([^<]*)<\/command-name>[\s\S]*?(?:<command-args>([^<]*)<\/command-args>)?/.exec(t);
   if (cmd) return { kind: 'command', text: `${cmd[1].trim()} ${(cmd[2] ?? '').trim()}`.trim() };
   if (/^<(local-command-stdout|local-command-caveat|system-reminder|task-notification)/.test(t.trim())) return null;
-  return { kind: 'user', text: t };
+  return { kind: 'user', text: unwrapPastes(t) };
 }
 
 /** How Claude Code opens the summary it carries over after a compaction (older transcripts lack isCompactSummary). */
 const COMPACT_RE = /^\s*This session is being continued from a previous conversation/;
 
 /** The plain text of a user record's content (a string, or text blocks). */
+/** Claude records a bracketed paste as <pasted_content id="…">text</pasted_content id="…">: show just the text. */
+export function unwrapPastes(t: string): string {
+  return t.replace(/<pasted_content id="[^"]*">\n?([\s\S]*?)\n?<\/pasted_content(?: id="[^"]*")?>/g, '$1');
+}
+
 function userText(content: unknown): string {
+  return unwrapPastes(rawUserText(content));
+}
+function rawUserText(content: unknown): string {
   if (typeof content === 'string') return content;
   if (!Array.isArray(content)) return '';
   return content.map((c) => (c && typeof c === 'object' && (c as { type?: unknown }).type === 'text' ? String((c as { text?: unknown }).text ?? '') : '')).filter(Boolean).join('\n');
 }
 
+/** Messages from other agents inside a text: <cross-session-message from="…" from-name="…">body</cross-session-message>. */
+export function peerMessages(t: string): { from: string; text: string }[] {
+  const out: { from: string; text: string }[] = [];
+  for (const m of t.matchAll(/<cross-session-message\b([^>]*)>([\s\S]*?)<\/cross-session-message>/g)) {
+    const attr = (k: string) => new RegExp(`\\b${k}="([^"]*)"`).exec(m[1])?.[1];
+    const text = m[2].trim();
+    const from = attr('from');
+    if (text) out.push({ from: attr('from-name') || (from && !/^(uds:|\/)/.test(from) ? from : '') || 'another agent', text });
+  }
+  return out;
+}
+
 export class TranscriptReader {
   items: ChatItem[] = [];
   usage: Usage = { contextTokens: 0, outputTokens: 0 };
+  /** Prompts put in Claude's own queue (typed or dictated while a turn runs), and the last one's text. */
+  enqueued = 0;
+  lastEnqueued = '';
+  /** The latest queued prompts' full text (newest last): Claude shows long ones as "[Pasted text #n]". */
+  recentEnqueued: { text: string; at: number }[] = [];
   private file: string | null = null;
   private offset = 0;
   private partial = '';
   private tools = new Map<string, Extract<ChatItem, { kind: 'tool' }>>();
   private timer: NodeJS.Timeout | null = null;
   private max = 800;
+  /** Peer messages already shown (one can be recorded twice: queued mid-turn, then as a meta prompt). */
+  private peersSeen: string[] = [];
   /** The last compaction row, until its summary record arrives. */
   private compacted: Extract<ChatItem, { kind: 'system' }> | null = null;
 
@@ -128,8 +158,25 @@ export class TranscriptReader {
 
   private push(item: ChatItem, added: ChatItem[]) { this.items.push(item); added.push(item); }
 
+  private pushPeers(list: { from: string; text: string }[], id: string, ts: string, added: ChatItem[]) {
+    list.forEach((p, n) => {
+      const key = `${p.from}\u0000${p.text.slice(0, 300)}`;
+      if (this.peersSeen.includes(key)) return;
+      this.peersSeen.push(key);
+      if (this.peersSeen.length > 200) this.peersSeen.shift();
+      this.push({ kind: 'peer', id: `${id}:p${n}`, ts, from: p.from, text: p.text }, added);
+    });
+  }
+
   private ingest(rec: Record<string, any>, added: ChatItem[], updated: ChatItem[]) {
     if (rec.isSidechain) return;
+    // Claude's own queue: a prompt sent while a turn runs. Its UserPromptSubmit only comes when it is dequeued,
+    // so this is the first sign that a dictated note went in. Task notifications are queued too: not prompts.
+    if (rec.type === 'queue-operation') {
+      const queued = typeof rec.content === 'string' ? unwrapPastes(rec.content) : '';
+      if (rec.operation === 'enqueue' && queued && !queued.trimStart().startsWith('<')) { this.enqueued++; this.lastEnqueued = queued; this.recentEnqueued = [...this.recentEnqueued.slice(-19), { text: queued, at: Date.parse(rec.timestamp ?? '') || Date.now() }]; }
+      return;
+    }
     const ts: string = rec.timestamp ?? new Date().toISOString();
     const uuid: string = rec.uuid ?? `${ts}-${Math.random()}`;
     const msg = rec.message;
@@ -165,6 +212,9 @@ export class TranscriptReader {
         }
         return;
       }
+      // Another agent's message arrives as a meta prompt wrapped in <cross-session-message>.
+      const peers = peerMessages(userText(content));
+      if (peers.length) { this.pushPeers(peers, uuid, ts, added); return; }
       if (rec.isMeta) return;
       if (typeof content === 'string') {
         const c = cleanUserText(content);
@@ -191,6 +241,23 @@ export class TranscriptReader {
           this.push({ kind: 'user', id: `${uuid}:${n}`, ts, text: '[image]' }, added);
         }
       });
+    } else if (rec.type === 'attachment' && rec.attachment?.type === 'queued_command') {
+      // A prompt sent while a turn ran, delivered into that turn: Claude writes no user record for it.
+      // Only the owner's own (origin human); task notifications and other agents' messages are not.
+      const a = rec.attachment;
+      const kind = a.origin?.kind;
+      const text = userText(a.prompt);
+      if (kind === 'peer' || /^\s*<cross-session-message\b/.test(text)) {
+        const body = typeof a.origin?.body === 'string' ? a.origin.body.trim() : '';
+        const from = String(a.origin?.name ?? '') || peerMessages(text)[0]?.from || 'another agent';
+        this.pushPeers(body ? [{ from, text: body }] : peerMessages(text), uuid, a.timestamp ?? ts, added);
+        return;
+      }
+      const human = kind === 'human' || (!kind && a.commandMode === 'prompt' && !/^\s*<task-notification\b/.test(text));
+      if (!human || a.isMeta || !text.trim()) return;
+      const c = cleanUserText(text);
+      if (c?.kind === 'user') this.push({ kind: 'user', id: uuid, ts: a.timestamp ?? ts, text: c.text, midTurn: true }, added);
+      else if (c) this.push({ kind: c.kind, id: uuid, ts, text: c.text }, added);
     } else if (rec.type === 'system' && rec.subtype === 'turn_duration') {
       this.push({ kind: 'turn', id: uuid, ts, ms: Number(rec.durationMs) || 0 }, added);
     } else if (rec.type === 'system' && rec.subtype === 'compact_boundary') {

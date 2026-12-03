@@ -23,6 +23,10 @@ export interface Dialog {
 const FOOTER_RE = /(Enter to (confirm|select|continue)|Esc to (cancel|reject|go back|exit)|Space to select|to navigate|Tab to amend|Esc to close)/i;
 const CURSOR_RE = /^(\s*)([❯›>])\s+(.*)$/;
 const CHECK_RE = /^\[([ ✔✓x×])\]\s+(.*)$/;
+/** Tallest input box we still recognise (a long prompt Claude put back after an interrupt can be many lines). */
+const INPUT_MAX_LINES = 30;
+/** Claude's greyed hints in an empty input box: not text anyone typed or said. */
+const HINT_RE = /^(Press up to edit queued messages|Try ".*"|\? for shortcuts)$/;
 const RULE_RE = /^[\s─━═╌—-]{20,}$/;
 /** A horizontal rule, possibly with a label in it ("──── boxy ─"). */
 function isRuleish(l: string): boolean {
@@ -72,7 +76,7 @@ export class Screen {
     lines.forEach((l, i) => { if (isRuleish(l) && !/^\s*❯/.test(l)) rules.push(i); });
     if (rules.length < 2) return false;
     const bottom = rules[rules.length - 1], top = rules[rules.length - 2];
-    if (bottom - top > 8) return false;
+    if (bottom - top > INPUT_MAX_LINES + 1) return false;
     const below = lines.slice(bottom + 1).filter((l) => l.trim()).length;
     return below <= 4 && /^\s*❯/.test(lines[top + 1] ?? '');
   }
@@ -83,8 +87,18 @@ export class Screen {
     lines.forEach((l, i) => { if (isRuleish(l) && !/^\s*❯/.test(l)) rules.push(i); });
     if (rules.length < 2) return null;
     const bottom = rules[rules.length - 1], top = rules[rules.length - 2];
-    if (bottom - top > 12 || !/^\s*❯/.test(lines[top + 1] ?? '')) return null;
+    if (bottom - top > INPUT_MAX_LINES + 1 || !/^\s*❯/.test(lines[top + 1] ?? '')) return null;
     return lines.slice(top + 1, bottom).map((l, i) => (i === 0 ? l.replace(/^\s*❯\s?/, '') : l.trim())).join('\n').trim();
+  }
+
+  /**
+   * What dictation has written so far: the input box only, without the level meter or cursor at its end and
+   * without Claude's greyed hints. '' when there is none. Reading the box (not the whole screen) keeps the
+   * spinner and the streaming reply above it out.
+   */
+  dictationText(lines = this.lines()): string {
+    const t = (this.inputText(lines) ?? '').replace(/[▁▂▃▄▅▆▇█\s]+$/u, '').trim();
+    return HINT_RE.test(t) ? '' : t;
   }
 
   /** Claude's /voice is recording: the input box shows a level meter (❯ ▁▂▃…) instead of text. */
@@ -170,4 +184,24 @@ export class Screen {
     while (rest.length && !rest[0].trim()) rest.shift();
     return { key, title: title.trim(), body: rest, options, cursor, multi, footer: lines[footerIdx].trim() };
   }
+}
+
+/**
+ * Claude shows a long pasted prompt as "[Pasted text #3 +11 lines]" in its input box (also when it puts queued
+ * prompts back after an interrupt). Put the real text back from what we know was sent: the newest candidate
+ * with that many lines, each used once. A placeholder we can't match stays as it is.
+ */
+export function expandPastes(text: string, candidates: string[]): string {
+  const pool = [...candidates];
+  const re = /\[Pasted text #\d+(?: \+(\d+) lines?)?\]/g;
+  const found = [...text.matchAll(re)];
+  // Last placeholder first, taking the newest match: several queued prompts come back oldest first.
+  const subs = new Map<number, string>();
+  for (const m of found.reverse()) {
+    const lines = m[1] ? Number(m[1]) + 1 : 1;
+    for (let i = pool.length - 1; i >= 0; i--) {
+      if (pool[i].split('\n').length === lines) { subs.set(m.index!, pool.splice(i, 1)[0]); break; }
+    }
+  }
+  return text.replace(re, (ph, _n, at: number) => subs.get(at) ?? ph);
 }

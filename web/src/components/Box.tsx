@@ -207,7 +207,7 @@ export function Box() {
         <h2 id="h-voice" className="sec-h">Voice notes</h2>
         <div className="card">
           <p>Stop after silence</p>
-          <div className="seg" role="radiogroup" aria-label="Stop a voice note after this much silence">
+          <div className="seg fit" role="radiogroup" aria-label="Stop a voice note after this much silence">
             {SILENCE_CHOICES.map((x) => (
               <button key={x} role="radio" aria-checked={silence === x} onClick={() => setVoiceSilence(x)}>{x ? `${x} s` : 'Off'}</button>
             ))}

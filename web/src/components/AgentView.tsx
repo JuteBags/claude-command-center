@@ -67,14 +67,19 @@ export function AgentView({ id, pane, desktop }: { id: string; pane: Pane; deskt
   // Waking: from Wake, or from a message sent while asleep. "Starting…" until it's really up (10–30 s on a
   // long conversation). Messages sent meanwhile show as pending until they land in the conversation.
   const [waking, setWaking] = useState(false);
-  const [pending, setPending] = useState<{ text: string; at: number }[]>([]);
+  const [pending, setPending] = useState<Pending[]>([]);
   const up = agent?.status === 'idle' || agent?.status === 'working' || agent?.status === 'needs-you';
   useEffect(() => { if (up) setWaking(false); }, [up]);
   useEffect(() => {
     if (!pending.length || !chat) return;
     const sent = new Set(chat.filter((c) => c.kind === 'user' || c.kind === 'command').map((c) => (c as { text: string }).text.trim()));
-    setPending((p) => p.filter((x) => !sent.has(x.text.trim())));
+    setPending((p) => p.filter((x) => x.voice || !sent.has(x.text.trim())));
   }, [chat]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Queued text that Claude put back into its input box (after Stop) is shown by the draft card instead.
+  useEffect(() => {
+    const d = agent?.draft?.replace(/\s+/g, ' ');
+    if (d) setPending((p) => p.filter((x) => x.voice || !d.includes(x.text.trim().replace(/\s+/g, ' ').slice(0, 200))));
+  }, [agent?.draft]); // eslint-disable-line react-hooks/exhaustive-deps
 
   if (!agent && syncing) return <div className="agent-missing"><span className="spin" /><p className="muted">Loading…</p></div>;
   if (!agent) {
@@ -91,7 +96,13 @@ export function AgentView({ id, pane, desktop }: { id: string; pane: Pane; deskt
   const termTabOn = showSplit || pane === 'terminal';
   const starting = !up && (waking || agent.status === 'starting');
   const wake = () => { setWaking(true); navigator.vibrate?.(10); void api.open(agent.id, undefined, agent.name).catch(() => setWaking(false)); };
-  const onQueued = (text: string) => { setPending((p) => [...p, { text, at: Date.now() }]); setWaking(true); };
+  const onQueued = (text: string, voice = false) => {
+    const at = Date.now() + Math.random();
+    setPending((p) => [...p, { text, at, voice }]);
+    if (!voice && agent.status !== 'working') setWaking(true);
+    return at;
+  };
+  const dropPending = (at: number) => setPending((p) => p.filter((x) => x.at !== at));
 
   return (
     <div className={`agent ${showSplit ? 'split' : ''}`}>
@@ -151,7 +162,8 @@ export function AgentView({ id, pane, desktop }: { id: string; pane: Pane; deskt
               {mine.map((a, i) => <ApprovalCard key={a.id} a={a} agent={agent} compact={v !== 'detailed' && i > 0} hotkeys={desktop && i === 0} timeoutSec={timeout} />)}
               {agent.dialog && !mine.length ? <DialogCard key={agent.dialog.key} agent={agent} dialog={agent.dialog} /> : null}
               {!mine.length && !agent.dialog ? <NextUp current={agent.id} /> : null}
-              <Composer agent={agent} desktop={desktop} onQueued={onQueued} />
+              {agent.draft ? <DraftCard agent={agent} /> : null}
+              <Composer agent={agent} desktop={desktop} onQueued={onQueued} dropPending={dropPending} />
             </div>
           ) : null}
         </div>
@@ -184,7 +196,7 @@ function turns(items: ChatItem[], live: boolean): Turn[] {
   const out: Turn[] = [];
   let cur: Turn | null = null;
   for (const it of items) {
-    if (it.kind === 'user' || it.kind === 'command') { cur = { id: it.id, ask: it, work: [], final: null, notices: [], done: false, ms: 0 }; out.push(cur); continue; }
+    if (it.kind === 'user' || it.kind === 'command' || it.kind === 'peer') { cur = { id: it.id, ask: it, work: [], final: null, notices: [], done: false, ms: 0 }; out.push(cur); continue; }
     // A compaction stands on its own between turns, never tucked inside the previous turn's work.
     if (it.kind === 'system' && it.compact) { out.push({ id: it.id, ask: it, work: [], final: null, notices: [], done: true, ms: 0 }); cur = null; continue; }
     if (!cur) { cur = { id: `pre-${it.id}`, ask: null, work: [], final: null, notices: [], done: false, ms: 0 }; out.push(cur); }
@@ -217,7 +229,34 @@ function dur(ms: number) {
   return m < 60 ? `${m}m ${s % 60 ? `${s % 60}s` : ''}`.trim() : `${Math.floor(m / 60)}h ${m % 60}m`;
 }
 
-function Chat({ items, agent, pending = [], starting, onWake }: { items: ChatItem[] | undefined; agent: A; pending?: { text: string; at: number }[]; starting?: boolean; onWake?: () => void }) {
+/** A message sent while the agent can't take it yet; `voice` is a voice note still being written down. */
+interface Pending { text: string; at: number; voice?: boolean }
+
+/** After an interrupt, Claude puts the prompts it had queued back into its input box: never drop them silently. */
+function DraftCard({ agent }: { agent: A }) {
+  const [busy, setBusy] = useState(false);
+  const act = async (action: 'send' | 'discard', edit = false) => {
+    const text = agent.draft ?? '';
+    setBusy(true);
+    try {
+      await api.draft(agent.id, action);
+      if (edit) window.dispatchEvent(new CustomEvent('ccc:compose', { detail: { agentId: agent.id, text } }));
+    } catch { /* toasted by the data layer */ } finally { setBusy(false); }
+  };
+  return (
+    <div className="draft-card" role="status">
+      <p className="faint small">Returned to Claude's input box after Stop</p>
+      <p className="draft-text">{agent.draft}</p>
+      <div className="actions tight">
+        <button className="btn small primary" disabled={busy} onClick={() => void act('send')}>Send</button>
+        <button className="btn small" disabled={busy} onClick={() => void act('discard', true)}>Edit</button>
+        <button className="btn small ghost" disabled={busy} onClick={() => void act('discard')}>Discard</button>
+      </div>
+    </div>
+  );
+}
+
+function Chat({ items, agent, pending = [], starting, onWake }: { items: ChatItem[] | undefined; agent: A; pending?: Pending[]; starting?: boolean; onWake?: () => void }) {
   const scroller = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
   const [below, setBelow] = useState(false);
@@ -256,14 +295,18 @@ function Chat({ items, agent, pending = [], starting, onWake }: { items: ChatIte
         ) : null}
         {ts.map((t, i) => <TurnView key={t.id} t={t} agent={agent} running={live && i === ts.length - 1 && !t.done} />)}
         {pending.map((p) => (
-          <div key={p.at} className="msg user pending"><div className="bubble"><Md text={p.text} fileBase={agent.id} /></div>
-            <span className="faint small pending-note"><span className="spin" />{starting || agent.status === 'closed' ? 'Will send when it’s awake' : 'Sending…'}</span></div>
+          <div key={p.at} className="msg user pending"><div className="bubble">{p.voice ? <span className="voice-pending"><Icon name="mic" size={15} />{p.text}</span> : <Md text={p.text} fileBase={agent.id} />}</div>
+            <span className="faint small pending-note"><span className="spin" />{starting || agent.status === 'closed' ? 'Will send when it’s awake'
+              : agent.draft ? 'Waits for the returned text: send or discard it'
+              : agent.status === 'working' || agent.status === 'needs-you' ? (p.voice ? 'Writing it down · sends after this turn' : 'Queued · sends after this turn') : p.voice ? 'Writing it down…' : 'Sending…'}</span></div>
         ))}
         {agent.status === 'closed' && ts.length && !starting && !pending.length && onWake ? (
           <div className="asleep-bar"><Icon name="moon" size={16} /><span>Asleep. Its conversation is kept.</span><button className="btn small primary" onClick={onWake}>Wake</button></div>
         ) : null}
-        {live && !ts.length ? (
-          <Progress agent={agent} steps={0} since={ts[ts.length - 1]?.ask?.ts} />
+        {/* Working, but no running turn shows it (a prompt handed to a running turn, a background task's
+            turn, a message still being typed in): one live row at the bottom, always. */}
+        {agent.status === 'working' && (!ts.length || ts[ts.length - 1].done) ? (
+          <Progress agent={agent} steps={0} since={agent.turnStart ? new Date(agent.turnStart).toISOString() : undefined} />
         ) : null}
       </div>
       {below ? <button className="jump" onClick={toEnd}><Icon name="down" size={16} />New</button> : null}
@@ -317,6 +360,10 @@ function TurnView({ t, agent, running }: { t: Turn; agent: A; running: boolean }
           {open ? <Timeline work={t.work} agent={agent} /> : null}
         </div>
       ) : null}
+      {/* What this agent told other agents (its SendMessage calls), visible without opening the steps. */}
+      {tools.filter((x) => x.name === 'SendMessage' && x.input && typeof x.input.to === 'string').map((x) => (
+        <PeerBubble key={`${x.id}:out`} dir="out" name={String(x.input.to).replace(/\s*\[[^\]]*\]$/, '')} text={String(x.input.message ?? '')} summary={typeof x.input.summary === 'string' ? x.input.summary : undefined} ts={x.ts} fileBase={fileBase} />
+      ))}
       {t.final ? <div className="msg assistant final"><Md text={t.final.text} fileBase={fileBase} /></div> : null}
     </section>
   );
@@ -362,12 +409,36 @@ function Timeline({ work, agent }: { work: ChatItem[]; agent: A }) {
 }
 
 function Msg({ it, fileBase, interim }: { it: ChatItem; fileBase: string; interim?: boolean }) {
-  if (it.kind === 'user') return <div className="msg user"><div className="bubble"><Md text={it.text} fileBase={fileBase} /></div><time className="faint small">{clock(it.ts)}</time></div>;
+  if (it.kind === 'user') return <div className="msg user"><div className="bubble"><Md text={it.text} fileBase={fileBase} /></div><time className="faint small">{it.midTurn ? 'sent mid-turn · ' : ''}{clock(it.ts)}</time></div>;
   if (it.kind === 'assistant') return <div className={`msg assistant ${interim ? 'interim' : ''}`}><Md text={it.text} fileBase={fileBase} /></div>;
   if (it.kind === 'command') return <div className="msg command"><span className="cmd-chip">{it.text}</span></div>;
+  if (it.kind === 'peer') return <PeerBubble dir="in" name={it.from} text={it.text} ts={it.ts} fileBase={fileBase} />;
   if (it.kind === 'system' && it.compact) return <Compacted it={it} fileBase={fileBase} />;
   if (it.kind === 'system') return <p className="msg system faint small">{it.text}</p>;
   return null;
+}
+
+/**
+ * A message between agents: "↘ from CCC-Tester" (it came in) or "↗ to Vm-Manager" (this agent's SendMessage).
+ * Collapsed to its first line; tap to read it all. The name opens that agent when it is one of ours.
+ */
+function PeerBubble({ dir, name, text, summary, ts, fileBase }: { dir: 'in' | 'out'; name: string; text: string; summary?: string; ts: string; fileBase: string }) {
+  const [open, setOpen] = useState(false);
+  const peer = useStore((st) => st.agents.find((a) => a.name === name));
+  const first = (summary || text.split('\n').find((l) => l.trim()) || '').trim();
+  return (
+    <div className={`peer-msg ${dir} ${open ? 'open' : ''}`}>
+      <div className="peer-head">
+        <span className="peer-dir" aria-hidden="true">{dir === 'in' ? '↘' : '↗'}</span>
+        <span className="faint small">{dir === 'in' ? 'from' : 'to'}</span>
+        {peer ? <button className="peer-name" onClick={() => go(`agent/${peer.id}`)} title={`Open ${peer.name}`}><Avatar agent={peer} size={18} />{name}</button> : <b className="peer-name">{name}</b>}
+        <time className="faint small">{clock(ts)}</time>
+      </div>
+      <button className="peer-body" onClick={() => setOpen(!open)} aria-expanded={open} aria-label={open ? 'Collapse message' : 'Expand message'}>
+        {open ? <Md text={text} fileBase={fileBase} /> : <span className="peer-preview">{first}</span>}
+      </button>
+    </div>
+  );
 }
 
 /** "Session compacted · 14:02": collapsed by default; open it to read the summary Claude carried over. */
@@ -466,7 +537,7 @@ function Changes({ files, cwd, loading }: { files: ReturnType<typeof changes>; c
 
 // ---------- composer ----------
 
-interface Cmd { name: string; description: string; source: 'built-in' | 'user' | 'project' | 'skill' }
+interface Cmd { name: string; description: string; source: 'built-in' | 'user' | 'project' | 'skill' | 'plugin'; hint?: string }
 /** Used when the daemon can't list commands (older daemon, demo): Claude Code's common built-ins. */
 const BUILTINS: Cmd[] = [
   ['compact', 'Summarise the conversation to free up context'], ['clear', 'Start a fresh conversation'], ['model', 'Switch the model'],
@@ -495,7 +566,7 @@ function matchCommands(cmds: Cmd[], q: string): Cmd[] {
   return [...starts, ...inName, ...inDesc].slice(0, 40);
 }
 
-function Composer({ agent, desktop, onQueued }: { agent: A; desktop: boolean; onQueued?: (text: string) => void }) {
+function Composer({ agent, desktop, onQueued, dropPending }: { agent: A; desktop: boolean; onQueued?: (text: string, voice?: boolean) => number; dropPending?: (at: number) => void }) {
   const key = `ccc.draft.${agent.id}`;
   const [text, setText] = useState(() => { try { return sessionStorage.getItem(key) ?? ''; } catch { return ''; } });
   const [sel, setSel] = useState(0);
@@ -512,7 +583,12 @@ function Composer({ agent, desktop, onQueued }: { agent: A; desktop: boolean; on
   const [liveDone, setLiveDone] = useState(false);
   // Files attached to the next message: uploaded at once (into the agent's folder) with progress, sent as
   // lines Claude knows how to use (attachmentText: images inline, PDFs via Read, video/audio via ffmpeg…).
-  const [files, setFiles] = useState<Att[]>([]);
+  // Uploaded attachments outlive a reload (sessionStorage, like the typed text); previews of blobs don't.
+  const filesKey = `${key}.files`, heldKey = `${key}.held`;
+  const [files, setFiles] = useState<Att[]>(() => { try { return JSON.parse(sessionStorage.getItem(filesKey) ?? '[]') as Att[]; } catch { return []; } });
+  useEffect(() => {
+    try { sessionStorage.setItem(filesKey, JSON.stringify(files.filter((f) => f.up).map(({ url: _u, ...f }) => f))); } catch { /* full or private */ }
+  }, [filesKey, files]);
   const [attachMenu, setAttachMenu] = useState(false);
   const imageInput = useRef<HTMLInputElement>(null);
   const pdfInput = useRef<HTMLInputElement>(null);
@@ -547,7 +623,7 @@ function Composer({ agent, desktop, onQueued }: { agent: A; desktop: boolean; on
   const others = useStore((st) => st.agents.filter((x) => x.id !== agent.id));
   type Opt = { key: string; name: string; desc: string; src?: string; apply: () => string; avatar?: A };
   const options: Opt[] = dismissed ? []
-    : typingCmd ? matchCommands(cmds, text.slice(1)).map((c) => ({ key: `${c.source}:${c.name}`, name: `/${c.name}`, desc: c.description, src: c.source !== 'built-in' ? c.source : undefined, apply: () => `/${c.name} ` }))
+    : typingCmd ? matchCommands(cmds, text.slice(1)).map((c) => ({ key: `${c.source}:${c.name}`, name: `/${c.name}`, desc: c.hint ? `${c.hint} · ${c.description}` : c.description, src: c.source !== 'built-in' ? c.source : undefined, apply: () => `/${c.name} ` }))
     : atMatch ? others.filter((x) => x.name.toLowerCase().startsWith(atMatch[2].toLowerCase())).slice(0, 8)
         .map((x) => ({ key: x.id, name: `@${x.name}`, desc: statusLine(x, []), avatar: x, apply: () => `${text.slice(0, text.length - atMatch[2].length - 1)}@${x.name} ` }))
     : [];
@@ -568,53 +644,108 @@ function Composer({ agent, desktop, onQueued }: { agent: A; desktop: boolean; on
     setText(''); setFiles([]);
     navigator.vibrate?.(8);
     const asleepNow = agent.status === 'closed' || agent.status === 'starting';
-    if (asleepNow) onQueued?.(t);
-    try { await api.send(agent.id, t); if (busy) toast(`Queued for ${agent.name}`); } catch { setText(t); }
+    // Held behind text Claude put back after Stop: show it waiting, like a message sent to a busy agent.
+    const held = !!agent.draft;
+    if (asleepNow || busy || held) onQueued?.(t);
+    try { await api.send(agent.id, t); if (busy || held) toast(held ? `Waits until you send or discard the returned text` : `Queued for ${agent.name}`); } catch { setText(t); }
     ta.current?.focus();
   };
 
+  // A voice note finished while the agent works (or sleeps) shows in the chat at once, like typed text.
+  const voiceWait = useRef<number | null>(null);
+  const voiceQueued = () => { if (agent.status !== 'idle' && onQueued) voiceWait.current = onQueued('Voice note', true); };
+  const voiceDone = (heard?: string, submitted?: boolean, queued?: boolean) => {
+    const waited = voiceWait.current !== null;
+    if (waited) { dropPending?.(voiceWait.current!); voiceWait.current = null; }
+    // In Claude's queue (or sent to a working agent): show it until it lands in the conversation.
+    if (heard && submitted && (waited || queued)) onQueued?.(heard);
+  };
+  useEffect(() => {
+    const f = (e: Event) => { const d = (e as CustomEvent<{ agentId: string; text: string }>).detail; if (d.agentId === agent.id) { setText(d.text); ta.current?.focus(); } };
+    window.addEventListener('ccc:compose', f);
+    return () => window.removeEventListener('ccc:compose', f);
+  }, [agent.id]);
   const onLive = (st: LiveVoiceState) => {
     setVs(st);
+    if (st.state === 'done') { voiceDone(st.heard, st.submitted, st.queued); settleDraft(!!st.merged); }
+    if (st.state === 'error') { voiceDone(); settleDraft(false); }
     if (st.state === 'done') {
       setLive(null); setLiveDone(false);
-      toast(!st.heard ? "Didn't catch that" : st.submitted ? `Sent: “${st.heard.slice(0, 80)}”` : `Heard: “${st.heard.slice(0, 80)}” · it's in the input box`);
+      toast(!st.heard ? "Didn't catch that" : st.queued ? `Queued: “${st.heard.slice(0, 80)}” · sends after this turn` : st.submitted ? `Sent: “${st.heard.slice(0, 80)}”` : `Heard: “${st.heard.slice(0, 80)}” · it's in the input box`);
     }
     if (st.state === 'error') { setLive(null); setLiveDone(false); toast(st.error || 'Voice note failed', 'error'); }
   };
+  // Voice continues the draft: what's typed and attached goes with the note, as one message. Once the note
+  // is sent the draft leaves the box but is held (in sessionStorage, so a reload keeps it) until the server
+  // says it went out; if nothing was heard, it comes back.
+  const voiceDraft = useRef<{ text: string; files: Att[] } | null>(null);
+  const draftOf = (d: { text: string; files: Att[] } | null) => (d ? { text: d.text, attach: d.files.filter((f) => f.up).map((f) => attachmentText(f.up!, f.name)) } : null);
+  const holdDraft = () => {
+    const d = voiceDraft.current;
+    if (!d) return;
+    try { sessionStorage.setItem(heldKey, JSON.stringify({ text: d.text, files: d.files.map(({ url: _u, ...f }) => f), at: Date.now() })); } catch { /* full */ }
+    setText(''); setFiles([]);
+  };
+  const settleDraft = (merged: boolean) => {
+    const d = voiceDraft.current;
+    voiceDraft.current = null;
+    try { sessionStorage.removeItem(heldKey); } catch { /* ignore */ }
+    if (d && !merged) { setText((t) => (t.trim() ? `${d.text} ${t}` : d.text)); setFiles((f) => [...d.files, ...f]); }
+  };
+  // After a reload mid-note: a held draft that never made it into the conversation comes back.
+  const chatNow = useStore((st) => st.chats[agent.id]);
+  useEffect(() => {
+    if (!chatNow || live || rec || voiceDraft.current) return;
+    let held: { text: string; files: Att[]; at: number } | null = null;
+    try { held = JSON.parse(sessionStorage.getItem(heldKey) ?? 'null'); } catch { /* none */ }
+    if (!held) return;
+    try { sessionStorage.removeItem(heldKey); } catch { /* ignore */ }
+    const probe = held.text.trim().slice(0, 60);
+    const landed = probe && chatNow.some((c) => (c.kind === 'user' || c.kind === 'command') && Date.parse(c.ts) >= held!.at - 5000 && c.text.includes(probe));
+    if (!landed) { setText((t) => (t.trim() ? `${held!.text} ${t}` : held!.text)); setFiles((f) => [...held!.files, ...f]); }
+  }, [!!chatNow]); // eslint-disable-line react-hooks/exhaustive-deps
   // Sustained silence after speech ends the note like tapping send (Settings → Voice notes; per device).
   const autoStop = useRef<(() => void) | null>(null);
   const voiceOpts = () => ({
+    draft: draftOf(voiceDraft.current),
     silenceMs: getVoiceSilence() * 1000,
     onSilence: () => { navigator.vibrate?.([10, 60, 10]); toast('Stopped after silence'); autoStop.current?.(); },
   });
   const startVoice = async () => {
+    if (uploading) { toast('Wait for the attachment to finish uploading', 'warn'); return; }
     navigator.vibrate?.(15);
+    const ready = files.filter((f) => f.up);
+    voiceDraft.current = text.trim() || ready.length ? { text: text.trim(), files: ready } : null;
     try { setVs({ state: 'preparing' }); setLive(await startLiveVoice(agent.id, onLive, voiceOpts())); return; }
     catch { setVs(null); /* no live connection: record, then upload */ }
     try { setRec(await startRecording(voiceOpts())); }
-    catch (e: any) { toast(e?.name === 'NotAllowedError' ? 'Microphone blocked. Allow it in the browser to send voice notes.' : 'Could not start the microphone', 'warn'); }
+    catch (e: any) { voiceDraft.current = null; toast(e?.name === 'NotAllowedError' ? 'Microphone blocked. Allow it in the browser to send voice notes.' : 'Could not start the microphone', 'warn'); }
   };
   const sendVoice = async () => {
     if (!rec) return;
     const r = rec; setRec(null); setSending(true);
+    voiceQueued();
+    const draft = draftOf(voiceDraft.current);
+    holdDraft();
+    let res: { heard: string; submitted: boolean; queued?: boolean; merged?: boolean } | null = null;
     try {
       const wav = await r.stop();
-      const res = await api.voice(agent.id, wav);
+      res = await api.voice(agent.id, wav, draft);
       if (!res.heard) toast("Didn't catch that");
       else if (!res.submitted) toast(`Heard: “${res.heard.slice(0, 80)}” · it's in the input box; finish it in Terminal`);
-      else toast(`Heard: “${res.heard.slice(0, 80)}”`);
-    } catch { /* errors are toasted by the data layer */ } finally { setSending(false); }
+      else toast(res.queued ? `Queued: “${res.heard.slice(0, 80)}” · sends after this turn` : `Heard: “${res.heard.slice(0, 80)}”`);
+    } catch { /* errors are toasted by the data layer */ } finally { setSending(false); voiceDone(res?.heard, res?.submitted, res?.queued); settleDraft(!!res?.merged); }
   };
 
-  const stopLive = () => { if (live && !liveDone) { live.stop(); setLiveDone(true); navigator.vibrate?.(10); } };
+  const stopLive = () => { if (live && !liveDone) { live.stop(); setLiveDone(true); voiceQueued(); holdDraft(); navigator.vibrate?.(10); } };
   autoStop.current = live ? stopLive : rec ? () => void sendVoice() : null;
 
   if (live) {
     return <VoiceBar rec={live} state={vs} sent={liveDone} busy={busy}
-      onCancel={() => { live.cancel(); setLive(null); setLiveDone(false); setVs(null); }}
+      onCancel={() => { live.cancel(); setLive(null); setLiveDone(false); setVs(null); voiceDone(); settleDraft(false); }}
       onSend={stopLive} />;
   }
-  if (rec) return <VoiceBar rec={rec} onCancel={() => { rec.cancel(); setRec(null); }} onSend={() => void sendVoice()} busy={busy} />;
+  if (rec) return <VoiceBar rec={rec} onCancel={() => { rec.cancel(); setRec(null); settleDraft(false); }} onSend={() => void sendVoice()} busy={busy} />;
 
   return (
     <div className="composer-wrap">
@@ -678,8 +809,11 @@ function Composer({ agent, desktop, onQueued }: { agent: A; desktop: boolean; on
             {desktop && !text ? <span className="faint small hint">Enter sends · / commands · @ another agent</span> : null}
           </div>
           {sending ? <span className="send sending" aria-label="Sending voice note"><span className="spin" /></span>
-            : voiceOn && !text.trim() && !files.length ? <button type="button" className="send mic" onClick={() => void startVoice()} aria-label="Record a voice note" title="Voice note"><Icon name="mic" size={19} /></button>
-            : <button className="send" disabled={(!text.trim() && !files.some((f) => f.up)) || uploading} aria-label="Send"><Icon name="send" size={18} /></button>}
+            : <>
+              {/* The mic is always there: a note continues whatever is typed and attached. */}
+              {voiceOn ? <button type="button" className="send mic" onClick={() => void startVoice()} disabled={uploading} aria-label={text.trim() || files.length ? 'Continue by voice' : 'Record a voice note'} title={text.trim() || files.length ? 'Continue by voice: your words are added to this message' : 'Voice note'}><Icon name="mic" size={19} /></button> : null}
+              {!voiceOn || text.trim() || files.length ? <button className="send" disabled={(!text.trim() && !files.some((f) => f.up)) || uploading} aria-label="Send"><Icon name="send" size={18} /></button> : null}
+            </>}
         </div>
       </form>
     </div>
@@ -749,6 +883,7 @@ function VoiceBar({ rec, onCancel, onSend, busy, state, sent }: { rec: { level()
   }, [rec]); // eslint-disable-line react-hooks/exhaustive-deps
   const s = Math.floor(ms / 1000);
   const partial = state && state.state === 'transcribing' ? state.partial : undefined;
+  const hearing = state && state.state === 'listening' ? state.partial : undefined; // live caption while you talk
   const label = sent ? (partial ? null : 'Writing it down…')
     : state?.state === 'preparing' ? 'Getting ready… keep talking'
     : state?.state === 'transcribing' ? null
@@ -770,7 +905,8 @@ function VoiceBar({ rec, onCancel, onSend, busy, state, sent }: { rec: { level()
       <span className="rec-dot" aria-hidden="true" />
       <span className="rec-time num">{Math.floor(s / 60)}:{String(s % 60).padStart(2, '0')}</span>
       <span className="meter-wave" aria-hidden="true">{lv.map((v, i) => <span key={i} style={{ transform: `scaleY(${0.12 + v * 0.88})` }} />)}</span>
-      {label ? <span className="faint small rec-note show" role={quiet ? 'status' : undefined}>{label}</span> : busy ? <span className="faint small rec-note">sends when it's idle</span> : null}
+      {label ? <span className="faint small rec-note show" role={quiet ? 'status' : undefined}>{label}</span>
+        : hearing ? <span className="vb-live" aria-live="polite">{hearing}</span> : busy ? <span className="faint small rec-note">sends when it's idle</span> : null}
       <button className="send" onClick={onSend} aria-label="Send voice note"><Icon name="send" size={18} /></button>
     </div>
   );

@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { Screen } from '../screen.ts';
+import { Screen, expandPastes } from '../screen.ts';
 
 const dir = path.join(import.meta.dirname, 'fixtures');
 
@@ -94,4 +94,38 @@ test('auto-compact notice is a menu with three choices', async () => {
   assert.ok(d);
   assert.deepEqual(d.options.map((o) => o.label), ['Apply (all models)', 'Apply (Opus 5.5 only)', 'Keep 1M']);
   assert.match(d.body.join(' ') + d.title, /compact near 400k/);
+});
+
+test('a tall input box (long prompt put back after Stop) is still the ready input box', async () => {
+  const s = await load('restored-input.txt');
+  assert.equal(s.ready(), true);
+  assert.equal(s.busy(), false);
+  const t = s.inputText() ?? '';
+  assert.match(t, /^Please also check the voice bar/);
+  assert.match(t, /line 12 of the long prompt/);
+});
+
+test('dictation mid-turn: interim text from the input box only, meter stripped', async () => {
+  const s = await load('dictating-busy.txt');
+  assert.equal(s.ready(), true);
+  assert.equal(s.recording(), true);
+  assert.equal(s.dictationText(), 'Status of this folder.');
+});
+
+test("Claude's greyed queue hint is not dictated text", async () => {
+  const s = await load('queued-hint.txt');
+  assert.equal(s.inputText(), 'Press up to edit queued messages');
+  assert.equal(s.dictationText(), '');
+});
+
+test('paste placeholders in a put-back draft get their real text back', () => {
+  const twelve = Array.from({ length: 12 }, (_, i) => `line ${i + 1}`).join('\n');
+  const three = 'a\nb\nc';
+  assert.equal(expandPastes('[Pasted text #5 +11 lines]', ['older', twelve]), twelve);
+  assert.equal(expandPastes('[Pasted text #1 +2 lines] then [Pasted text #2 +11 lines]', [twelve, three]), `${three} then ${twelve}`);
+  assert.equal(expandPastes('[Pasted text #3 +4 lines]', [twelve]), '[Pasted text #3 +4 lines]'); // unknown: left alone
+  assert.equal(expandPastes('plain text', [twelve]), 'plain text');
+  // Two placeholders with the same size: two different texts, in the order they were sent.
+  const t2 = twelve.replace('line 1', 'other 1');
+  assert.equal(expandPastes('[Pasted text #1 +11 lines]\n[Pasted text #2 +11 lines]', ['unrelated\n'.repeat(11) + 'x', twelve, t2]), `${twelve}\n${t2}`);
 });

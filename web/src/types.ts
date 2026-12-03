@@ -14,6 +14,10 @@ export interface AgentView {
   activity: string | null; dialog: Dialog | null; footer: string[]; usage: Usage; subagents: Subagent[];
   needsSince: number | null; queued: number; background: string | null; pinned: boolean; notify: boolean;
   label: string | null; unread: boolean; seenAt: number;
+  /** Text Claude put back into its input box after an interrupt, waiting for send or discard. */
+  draft?: string | null;
+  /** When the running turn started (ms), for the elapsed time in the chat. */
+  turnStart?: number | null;
   /** Fixed at creation: icon index (0-23) and hue index (0-11). */
   look?: { icon: number; hue: number };
   /** From Claude's own status line; null until its first update. */
@@ -26,12 +30,15 @@ export interface ApprovalView {
 }
 
 export type ChatItem =
-  | { kind: 'user'; id: string; ts: string; text: string }
+  /** `midTurn`: sent while a turn ran; Claude handed it to that turn instead of starting a new one. */
+  | { kind: 'user'; id: string; ts: string; text: string; midTurn?: boolean }
   | { kind: 'assistant'; id: string; ts: string; text: string }
   | { kind: 'command'; id: string; ts: string; text: string }
   | { kind: 'tool'; id: string; ts: string; name: string; summary: string; input: any; result?: string; error?: boolean; agentType?: string }
   /** A note from Claude Code itself. `compact` marks a compaction; `summary` is the text Claude carried over. */
   | { kind: 'system'; id: string; ts: string; text: string; compact?: boolean; summary?: string }
+  /** A message from another agent (Claude Code's cross-session messages): `from` is its name. */
+  | { kind: 'peer'; id: string; ts: string; from: string; text: string }
   /** End of a turn, from Claude's own turn_duration record. */
   | { kind: 'turn'; id: string; ts: string; ms: number }
   /** A blocked or denied tool call (deny rule, hook, classifier), shown inline. */

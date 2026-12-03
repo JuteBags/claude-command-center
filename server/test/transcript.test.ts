@@ -7,7 +7,7 @@ import path from 'node:path';
 // Point the reader at a throwaway Claude config folder before loading it.
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ccc-transcript-'));
 process.env.CLAUDE_CONFIG_DIR = home;
-const { TranscriptReader } = await import('../transcript.ts');
+const { TranscriptReader, unwrapPastes } = await import('../transcript.ts');
 type Item = import('../transcript.ts').ChatItem;
 
 const SUMMARY = 'This session is being continued from a previous conversation that ran out of context. The conversation is summarized below:\n1. Primary request: fix the voice bar.';
@@ -74,4 +74,72 @@ test('ordinary user text after a boundary stays a user message', () => {
   write('s5', [boundary(), user('what did we do?')]);
   const { r } = read('s5');
   assert.deepEqual(r.items.map((i) => i.kind), ['system', 'user']);
+});
+
+test('prompts put in Claude\'s own queue are counted (task notifications are not)', () => {
+  write('s6', [
+    user('long task'),
+    rec({ type: 'queue-operation', operation: 'enqueue', content: 'Status of this folder.' }),
+    rec({ type: 'queue-operation', operation: 'enqueue', content: '<task-notification>\n<task-id>x</task-id>' }),
+    rec({ type: 'queue-operation', operation: 'dequeue' }),
+  ]);
+  const { r } = read('s6');
+  assert.equal(r.enqueued, 1);
+  assert.equal(r.lastEnqueued, 'Status of this folder.');
+  assert.deepEqual(r.items.map((i) => i.kind), ['user']);
+});
+
+test('a message sent mid-turn (queued_command attachment) shows as the owner\'s message', () => {
+  const att = (attachment: Record<string, unknown>) => rec({ type: 'attachment', attachment: { type: 'queued_command', commandMode: 'prompt', ...attachment } });
+  write('s7', [
+    user('build the thing'),
+    assistant('Working on it.'),
+    rec({ type: 'queue-operation', operation: 'enqueue', content: 'also add tests' }),
+    rec({ type: 'queue-operation', operation: 'remove' }),
+    att({ prompt: 'also add tests', origin: { kind: 'human' } }),
+    att({ prompt: '<pasted_content id="x">log</pasted_content> what is this?', origin: { kind: 'human' } }),
+    att({ prompt: '<task-notification>\n<task-id>b1</task-id>', commandMode: 'task-notification', origin: { kind: 'task-notification' } }),
+    att({ prompt: '<cross-session-message from="x">hi</cross-session-message>', origin: { kind: 'peer' }, isMeta: true }),
+    att({ prompt: 'older build without origin' }),
+  ]);
+  const { r } = read('s7');
+  const users = r.items.filter((i) => i.kind === 'user') as Extract<Item, { kind: 'user' }>[];
+  assert.deepEqual(users.map((u) => [u.text.slice(0, 26), !!u.midTurn]), [
+    ['build the thing', false],
+    ['also add tests', true],
+    ['log what is this?', true],
+    ['older build without origin', true],
+  ]);
+});
+
+test('messages from other agents become peer items (meta prompt and mid-turn), once each', () => {
+  const wrapped = 'Another Claude session sent a message while you were working:\n<cross-session-message from="uds:/run/x.sock" from-name="CCC-Tester" from-mode="bypass">\nPR #4 passes.\nDetails follow.\n</cross-session-message>\n\nThis came from another Claude session.';
+  write('s8', [
+    user('start'),
+    rec({ type: 'attachment', attachment: { type: 'queued_command', commandMode: 'prompt', isMeta: true, prompt: '<cross-session-message from="x">Heads-up: port 7711</cross-session-message>', origin: { kind: 'peer', name: 'CCC-Tester', body: 'Heads-up: port 7711' } } }),
+    user(wrapped, { isMeta: true }),
+    user(wrapped, { isMeta: true }), // the same message recorded again
+    user('<cross-session-message from="uds:/y">no name given</cross-session-message>'),
+  ]);
+  const { r } = read('s8');
+  const peers = r.items.filter((i) => i.kind === 'peer') as Extract<Item, { kind: 'peer' }>[];
+  assert.deepEqual(peers.map((p) => [p.from, p.text]), [
+    ['CCC-Tester', 'Heads-up: port 7711'],
+    ['CCC-Tester', 'PR #4 passes.\nDetails follow.'],
+    ['another agent', 'no name given'],
+  ]);
+  assert.equal(r.items.filter((i) => i.kind === 'user').length, 1);
+});
+
+test('a bracketed paste shows as its text, without the pasted_content wrapper', () => {
+  assert.equal(unwrapPastes('<pasted_content id="8bb9">\nline 1\nline 2\n</pasted_content id="8bb9">'), 'line 1\nline 2');
+  assert.equal(unwrapPastes('before <pasted_content id="a1">x</pasted_content> after'), 'before x after');
+  assert.equal(unwrapPastes('no paste here'), 'no paste here');
+});
+
+test('a pasted user prompt (string and block content) shows without the wrapper', () => {
+  write('s9', [user('<pasted_content id="8bb9">\nline 1\nline 2\n</pasted_content id="8bb9">')]);
+  const { r } = read('s9');
+  const u = r.items.find((i) => i.kind === 'user') as Extract<Item, { kind: 'user' }>;
+  assert.equal(u.text, 'line 1\nline 2');
 });

@@ -1,0 +1,29 @@
+ ▐▛███▜▌   Claude Code v2.1.334
+▝▜█████▛▘  Opus 5.5 with medium effort
+  ▘▘ ▝▝    ~/work/demo
+
+❯ Run this exact shell command: mkdir demo1
+  Then reply with exactly: pong
+
+  Ran 1 shell command
+
+● pong
+
+✻ Brewed for 4s
+
+──────────────────────────────────────────────────────────────────────────────────────────────────── boxy ─
+❯ Please also check the voice bar on the phone and then
+  line 2 of the long prompt that Claude put back after Stop
+  line 3 of the long prompt that Claude put back after Stop
+  line 4 of the long prompt that Claude put back after Stop
+  line 5 of the long prompt that Claude put back after Stop
+  line 6 of the long prompt that Claude put back after Stop
+  line 7 of the long prompt that Claude put back after Stop
+  line 8 of the long prompt that Claude put back after Stop
+  line 9 of the long prompt that Claude put back after Stop
+  line 10 of the long prompt that Claude put back after Stop
+  line 11 of the long prompt that Claude put back after Stop
+  line 12 of the long prompt that Claude put back after Stop
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  demo  Opus 5.5  ctx 7%
+  ⏸ manual mode on
