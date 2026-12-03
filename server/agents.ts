@@ -653,6 +653,14 @@ export class AgentManager extends EventEmitter {
     await this.push.send(p);
   }
 
+  /** A problem with the box itself (not one agent), e.g. the direct channel's certificate: same switch as agents'. */
+  async notifyBox(p: PushPayload) {
+    if (this.notifyPrefs().problems === false) return;
+    p = { ...p, kind: 'problems', title: plainText(p.title).slice(0, 120), body: plainText(p.body).slice(0, 400) };
+    this.emit('notify', p);
+    await this.push.send(p);
+  }
+
   markSeen(idOrName: string) {
     const row = this.row(idOrName);
     this.store.updateAgent(row.id, { seen_at: Date.now() });
