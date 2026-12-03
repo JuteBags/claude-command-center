@@ -1,7 +1,7 @@
 // tmux backend: each agent is a detached tmux session `ccc-<id>` running claude.
 // The daemon attaches a PTY client to it; the session survives daemon restarts and SSH drops,
 // and you can always `tmux attach -t ccc-<id>` by hand.
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import pty from '@lydell/node-pty';
 import type { Backend, SessionHandle, SpawnOptions } from './types.ts';
 import { wrapPty } from './pty.ts';
@@ -99,6 +99,18 @@ export class TmuxBackend implements Backend {
 
   reattach(id: string, cols: number, rows: number): SessionHandle | null {
     return this.exists(id) ? this.attach(id, cols, rows) : null;
+  }
+
+  holdKey(id: string, key: string, everyMs: number): () => void {
+    // A plain shell loop of `tmux send-keys`: it keeps the beat whatever the daemon is doing. It stops by
+    // itself if the daemon goes away ($P gone) or after 11 minutes, so a crash can't leave a key held down.
+    const loop = 'i=0; while [ $i -lt "$N" ] && kill -0 "$P" 2>/dev/null; do tmux "$@" send-keys -t "$T" -l "$K" 2>/dev/null || exit 0; sleep "$S"; i=$((i+1)); done';
+    const p = spawn('sh', ['-c', loop, 'ccc-hold', ...SOCKET], {
+      env: { ...process.env, T: sessionName(id), K: key, S: (everyMs / 1000).toFixed(3), P: String(process.pid), N: String(Math.ceil(660_000 / everyMs)) },
+      stdio: 'ignore',
+    });
+    p.on('error', () => { /* no sh: nothing held, the caller's own check sees recording stop */ });
+    return () => { try { p.kill('SIGKILL'); } catch { /* gone */ } };
   }
 
   claudePid(id: string): number | null {

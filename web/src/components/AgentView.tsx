@@ -688,7 +688,11 @@ function Composer({ agent, desktop, onQueued, dropPending }: { agent: A; desktop
   };
   const onLive = (st: LiveVoiceState) => {
     setVs(st);
-    if (st.state === 'done') { setLive(null); setLiveDone(false); finishVoice(st); }
+    if (st.state === 'done') {
+      setLive(null); setLiveDone(false); finishVoice(st);
+      // Ended on the box's side (Claude stopped, a question opened, the server's cap): say so too.
+      if (st.stopped && SERVER_STOPS.has(st.stopped)) setStopNote(STOP_WHY[st.stopped](capMin));
+    }
     if (st.state === 'error') { setLive(null); setLiveDone(false); finishVoice(null); toast(st.error || 'Voice note failed', 'error'); }
   };
   const autoStop = useRef<((why: string) => void) | null>(null);
@@ -716,6 +720,7 @@ function Composer({ agent, desktop, onQueued, dropPending }: { agent: A; desktop
     silence: () => `Stopped after ${getVoiceSilence()} s of silence · not sent`,
     stalled: () => 'Stopped: the microphone went quiet (screen locked?) · not sent',
     claude: () => 'Claude stopped the dictation · not sent',
+    dialog: () => `Stopped: ${agent.name} asked something. Your words come back here once it's answered · not sent`,
   };
   /** End the note. `then`: leave the words in the composer (stop) or send it all (send). `why`: for the log. */
   const endVoice = (then: 'stop' | 'send', why: string = then) => {
@@ -860,6 +865,9 @@ function uploadWithProgress(agentId: string, file: Blob, name: string, onProgres
 }
 
 // ---------- voice note: one thumb — tap the mic, talk, then Stop (review) or Send ----------
+
+/** Stop reasons that come from the box, not from a tap on this page. */
+const SERVER_STOPS = new Set(['claude', 'dialog', 'cap']);
 
 /**
  * The bar while a note records: Cancel, the time, the level meter, Stop and Send. No words while you talk

@@ -3,17 +3,18 @@
 // tested with node.
 //
 // Speech is judged against the room, not a fixed level: a soft voice, a phone held further away or noise
-// suppression eating the level must not read as "silence". The watch keeps a running noise floor (it follows
-// quiet moments down at once and creeps up slowly) and counts a reading as speech when it is clearly above it.
+// suppression eating the level must not read as "silence". The watch keeps a running noise floor (the
+// quietest moment of the last few seconds) and counts a reading as speech when it is clearly above it.
 
 /** A reading this far above the noise floor is speech. */
 export const SPEECH_OVER_FLOOR_DB = 9;
 /** Below this nothing counts as speech, whatever the floor (digital silence has no floor at all). */
 export const ABS_MIN_DB = -72;
-/** The floor never goes below this (it must be able to creep back up after digital silence). */
-export const FLOOR_MIN_DB = -100;
-/** The floor creeps up this fast while it is louder than the floor (a fan turning on); it drops at once. */
-export const FLOOR_RISE_DB_PER_S = 0.5;
+/** Readings below this are digital silence (a muted or just-started input), not a room. */
+export const DIGITAL_SILENCE_DB = -90;
+/** The noise floor is the quietest reading of this long a window: the gaps between words reach it, and a
+ *  louder room (a fan turning on) is learnt within this time. */
+export const FLOOR_WINDOW_MS = 8000;
 /** A short gap between words is still speech (VAD hangover). */
 export const HANGOVER_MS = 300;
 /** Speech needed (in total) before the silence timer arms, so a cough or a click while starting does not. */
@@ -52,7 +53,7 @@ export const toDb = (rms: number) => (rms > 0 ? 20 * Math.log10(rms) : -Infinity
  */
 export class SilenceWatch {
   readonly limitMs: number;
-  private floor = Infinity; // dB; Infinity until the first reading (nothing is speech before it)
+  private recent: { t: number; db: number }[] = [];
   private voicedMs = 0;
   private armed = false;
   private lastVoice = 0;
@@ -62,21 +63,23 @@ export class SilenceWatch {
   }
   /** Has the owner said something yet? */
   get heardSpeech() { return this.armed; }
-  /** The current noise floor in dB (for tests and logs). */
-  get floorDb() { return this.floor; }
+  /** The current noise floor in dB (-Infinity during digital silence; Infinity before the first reading). */
+  get floorDb() { return this.recent.reduce((m, r) => Math.min(m, r.db), Infinity); }
   /** Is this reading speech, against the floor as it stands? */
   isSpeech(db: number) {
-    return db >= Math.max(ABS_MIN_DB, this.floor + SPEECH_OVER_FLOOR_DB);
+    return db >= Math.max(ABS_MIN_DB, this.floorDb + SPEECH_OVER_FLOOR_DB);
   }
   /** One reading (RMS 0..1) at time `now` (ms). Returns ms left before auto-stop (0 = stop now), or null while not counting. */
   feed(rms: number, now: number): number | null {
     // Cap the step so a stalled timer (backgrounded tab) can't turn one loud reading into "lots of speech".
     const dt = this.lastT ? Math.min(Math.max(0, now - this.lastT), 250) : 0;
     this.lastT = now;
-    const db = Math.max(FLOOR_MIN_DB, toDb(rms)); // zeros would pin the floor at -Infinity for good
-    const speech = this.isSpeech(db);
-    if (db < this.floor) this.floor = db;
-    else if (!speech || db < this.floor + 2 * SPEECH_OVER_FLOOR_DB) this.floor += (FLOOR_RISE_DB_PER_S * dt) / 1000;
+    const db = toDb(rms);
+    // Digital silence counts as no floor at all (then only ABS_MIN_DB applies), and only while it lasts.
+    this.recent.push({ t: now, db: db > DIGITAL_SILENCE_DB ? db : -Infinity });
+    while (now - this.recent[0].t > FLOOR_WINDOW_MS) this.recent.shift();
+    // The first readings of a room are its floor, not speech (nothing counts until there is a floor).
+    const speech = this.recent.length > 3 && this.isSpeech(db);
     if (speech) {
       this.voicedMs += dt;
       this.lastVoice = now;

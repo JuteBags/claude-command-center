@@ -78,6 +78,25 @@ test('digital silence (zeros) never counts as speech', () => {
   assert.equal(run(w, t, 1500, 0), 0);
 });
 
+test('a zero reading (a just-started analyser) does not pin the floor: room noise is not speech (advisor case)', () => {
+  const w = new SilenceWatch(30_000), t = { now: 1000 };
+  w.feed(0, t.now += 100);
+  run(w, t, 1500, LOUD); // says something
+  assert.equal(w.heardSpeech, true);
+  // then a real room at -55 dB, not digital zeros: it must count as silence. The zero leaves the floor window
+  // within 8 s, so the stop comes at most that much late (it used to never come).
+  assert.ok(run(w, t, 29_000, ROOM)! > 0);
+  assert.equal(run(w, t, 9_000, ROOM), 0);
+});
+
+test('a fan turning on mid-note is learnt as the new floor within seconds', () => {
+  const w = new SilenceWatch(30_000), t = { now: 1000 };
+  run(w, t, 600, QUIET);
+  run(w, t, 3000, softTalk);
+  const fan = db(-42); // 23 dB louder than the room was
+  assert.equal(run(w, t, 40_000, fan), 0);
+});
+
 test('off (0) never counts down', () => {
   const w = new SilenceWatch(0), t = { now: 1000 };
   run(w, t, 2000, LOUD);

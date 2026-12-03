@@ -199,6 +199,8 @@ interface Live {
   voiceBusy: boolean;
   /** Started with editor.sh (CCC_GRAB): Ctrl-G hands over the input box's exact text. undefined: not checked. */
   grab?: boolean;
+  /** Started with hold-to-talk dictation (see hookSettings). undefined: not checked. */
+  hold?: boolean;
   /** UserPromptSubmit count and the last prompt text (to see what dictation produced). */
   submits: number;
   lastPrompt: string;
@@ -465,7 +467,19 @@ export class AgentManager extends EventEmitter {
       throw new HttpError(502, `couldn't start ${row.name}: ${e?.message ?? e}`);
     }
     this.attachLive(row, handle, autoTrust);
-    this.live.get(row.id)!.grab = this.voice.available && !/\s/.test(EDITOR_SH);
+    const nl = this.live.get(row.id)!;
+    nl.grab = this.voice.available && !/\s/.test(EDITOR_SH);
+    nl.hold = this.voice.available;
+  }
+
+  /** Was this agent's claude started with hold-to-talk dictation (not the old tap mode, which sends)? */
+  private holdMode(id: string, l: Live): boolean {
+    if (l.hold === undefined) {
+      l.hold = false;
+      const pid = this.backend.claudePid?.(id);
+      try { if (pid) l.hold = fs.readFileSync(`/proc/${pid}/cmdline`, 'utf8').includes('"mode":"hold"'); } catch { /* can't tell: assume not */ }
+    }
+    return l.hold;
   }
 
   /** Was this agent's claude started with editor.sh (agents from before it, or re-attached ones, may not be)? */
@@ -484,7 +498,9 @@ export class AgentManager extends EventEmitter {
     const f = grabFile(id);
     fs.mkdirSync(path.dirname(f), { recursive: true, mode: 0o700 });
     fs.rmSync(f, { force: true });
-    fs.writeFileSync(`${f}.want`, '', { mode: 0o600 });
+    // The request stands for a minute (editor.sh checks the time and removes it once used): Claude may run the
+    // editor later than we wait, and then it must still not open a real editor in the agent's pane.
+    fs.writeFileSync(`${f}.want`, String(Math.floor(Date.now() / 1000) + 60), { mode: 0o600 });
     try {
       l.handle.write('\x07');
       for (let end = Date.now() + 3000; !fs.existsSync(f) && Date.now() < end;) await wait(60);
@@ -493,7 +509,7 @@ export class AgentManager extends EventEmitter {
       // Claude redraws its screen when the editor returns: wait for the input box to be back.
       for (let end = Date.now() + 2000; l.screen.typedText() === null && Date.now() < end;) await wait(60);
       return t.replace(/\s+$/, '');
-    } finally { fs.rmSync(`${f}.want`, { force: true }); fs.rmSync(f, { force: true }); }
+    } finally { fs.rmSync(f, { force: true }); }
   }
 
   private attachLive(row: AgentRow, handle: SessionHandle, autoTrust: boolean) {
@@ -874,6 +890,8 @@ export class AgentManager extends EventEmitter {
     if (!this.live.has(row.id)) this.open(row.id, actor);
     const l = this.live.get(row.id)!;
     if (l.voiceBusy) throw new HttpError(409, 'already taking a voice note for this agent');
+    // Agents started before hold-to-talk run Claude's tap mode, which sends what it hears: no notes there.
+    if (!this.holdMode(row.id, l)) throw new HttpError(409, `${row.name} was started before this CCC update: put it to sleep and wake it, then talk`);
     l.voiceBusy = true;
 
     const pending: Buffer[] = [];
@@ -901,8 +919,8 @@ export class AgentManager extends EventEmitter {
     // The input box must be there (it is during a turn too); no menu open; not closing.
     const inputOk = () => l.ready && !l.dialog && !l.closing;
     let recording = false;
-    let holding: ReturnType<typeof setInterval> | null = null;
-    const letGo = () => { if (holding) { clearInterval(holding); holding = null; } };
+    let holding: (() => void) | null = null;
+    const letGo = () => { if (holding) { holding(); holding = null; } };
     const until = async (ok: () => boolean, ms: number) => {
       const end = Date.now() + ms;
       while (!ok()) {
@@ -937,7 +955,14 @@ export class AgentManager extends EventEmitter {
         // Hold Space: the first press starts recording, the repeats keep it going (Claude lets go ~200 ms after
         // the last one). The extra spaces are Claude's key repeat, which it strips itself.
         l.handle.write(' ');
-        holding = setInterval(() => { if (this.live.get(row.id) === l) l.handle.write(' '); }, HOLD_REPEAT_MS);
+        const held = this.backend.holdKey?.(row.id, ' ', HOLD_REPEAT_MS);
+        const tick = setInterval(() => {
+          if (this.live.get(row.id) !== l) return;
+          // A menu or question opened: Space would answer it. Let go; the note ends with what was said.
+          if (l.dialog) { letGo(); if (!ended) { why = 'dialog'; ended = true; poke(); } return; }
+          if (!held) l.handle.write(' ');
+        }, HOLD_REPEAT_MS);
+        holding = () => { clearInterval(tick); held?.(); };
         if (!(await until(() => l.screen.recording(), 4000))) throw new HttpError(502, 'Claude did not start recording');
         recording = true;
         setOwn('Listening…');

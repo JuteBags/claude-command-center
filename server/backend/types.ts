@@ -29,4 +29,9 @@ export interface Backend {
   reattach(id: string, cols: number, rows: number): SessionHandle | null;
   /** The pid of the claude process in a session (tmux), to read the environment it was started with. */
   claudePid?(id: string): number | null;
+  /**
+   * Hold a key down in a session (a repeat every `everyMs`) from a separate process, so a busy daemon (a sync
+   * spawn, a slow pactl) can't make Claude think it was let go. Returns the function that lets go.
+   */
+  holdKey?(id: string, key: string, everyMs: number): () => void;
 }
