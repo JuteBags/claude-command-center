@@ -406,7 +406,8 @@ async function directUrl(): Promise<string> {
 const direct = new Channel(directUrl, (m) => {
   if (m.type === 'rpc.res') { const p = pendingRpc.get(m.id); if (p) { pendingRpc.delete(m.id); clearTimeout(p.timer); p.resolve(m); } return; }
   if (m.type === 'chat' || m.type === 'chat.sync' || m.type === 'chat.sync.error') chatCh.deliver(m);
-  else if (typeof m.type === 'string' && m.type.startsWith('term.')) termCh.deliver(m);
+  // The terminal's own frames: its live output is plain `term` (term.snap and the rest have a dot).
+  else if (typeof m.type === 'string' && (m.type === 'term' || m.type.startsWith('term.'))) termCh.deliver(m);
   else control.deliver(m);
 }, () => {
   directFails = 0; directBackoff = 0; directOffUntil = 0;
