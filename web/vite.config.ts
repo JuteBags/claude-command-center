@@ -1,5 +1,6 @@
 import { defineConfig, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
+import tailwindcss from '@tailwindcss/vite';
 import { fileURLToPath } from 'node:url';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -48,7 +49,9 @@ function keepOldAssets(): Plugin {
 
 export default defineConfig(({ command }) => ({
   root,
-  plugins: [react(), keepOldAssets()],
+  // shadcn's import style: '@/ui/button'.
+  resolve: { alias: { '@': path.join(root, 'src') } },
+  plugins: [react(), tailwindcss(), keepOldAssets()],
   // Under `vite dev` the page is always current: 'dev' never shows "Update ready".
   define: { __CCC_BUILD__: JSON.stringify(command === 'build' ? BUILD : 'dev') },
   // Not emptied: old hashed assets stay for open pages (pruned after a week by keepOldAssets).

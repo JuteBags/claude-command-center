@@ -54,7 +54,7 @@ class Boundary extends Component<{ children: ReactNode }, { err: Error | null; h
 }
 import '@fontsource-variable/hanken-grotesk';
 import '@fontsource/ibm-plex-mono/400.css';
-import './styles.css';
+import './app.css';
 
 // Test-only (server started with CCC_TEST_HOOKS=1): window.__cccCrash(n) makes rendering throw until the error
 // boundary has caught it n times (React's own retry doesn't count), to check error reporting and self-heal.
