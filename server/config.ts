@@ -48,6 +48,16 @@ export interface Config {
   sessionIdleHours: number;
   /** After 5 wrong codes in a row, block that IP for this long. */
   ipBlockMinutes: number;
+  /**
+   * Direct data channel (#29): one secure WebSocket straight to the box for everything live, skipping Funnel's slow
+   * relays. Funnel still serves the app and the sign-in, and issues a short single-use ticket for this socket.
+   * dataPort: the loopback port a reverse proxy (nginx) forwards wss://<dataUrl host> to. null = off.
+   */
+  dataPort: number | null;
+  /** Interface the data listener binds. 127.0.0.1 behind nginx; 0.0.0.0 only when it terminates TLS itself. */
+  dataBind: string;
+  /** The URL pages open, e.g. wss://203-0-113-7.sslip.io/ws. null = off (pages use Funnel for everything). */
+  dataUrl: string | null;
   /** Voice notes through Claude's own /voice dictation (Linux + tmux + PulseAudio). 'auto' = on when possible. */
   voice: boolean | 'auto';
 }
@@ -85,6 +95,9 @@ export function defaultConfig(): Config {
     voice: 'auto',
     publicPort: null,
     publicHosts: [],
+    dataPort: null,
+    dataBind: '127.0.0.1',
+    dataUrl: null,
     sessionHours: 12,
     passkeySessionHours: 24 * 7,
     sessionIdleHours: 24,
