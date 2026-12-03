@@ -78,6 +78,14 @@ export function peerIp(req: http.IncomingMessage): string {
 export interface RpcFrame { type: 'rpc'; id: number; method: string; path: string; body?: unknown }
 export type RpcReply = { type: 'rpc.res'; id: number; status: number; body?: string; ctype?: string } | { type: 'rpc.res'; id: number; status: 0; http: true; error: string };
 
+/** The headers a call replayed for a socket carries: its session's credentials, Host and Origin, and who sent it. */
+export function grantHeaders(grant: Grant, ip: string): Record<string, string> {
+  const headers: Record<string, string> = { host: grant.host, origin: grant.origin, 'x-forwarded-for': ip, 'x-ccc': '1', 'accept-encoding': 'identity' };
+  if (grant.cookie) headers.cookie = grant.cookie;
+  if (grant.authorization) headers.authorization = grant.authorization;
+  return headers;
+}
+
 /**
  * Run one API call for a socket: a loopback HTTP request to `port` (the listener the ticket came from) with the
  * grant's credentials. `http: true` in the reply = do this one over HTTP instead (too big, not JSON, or refused here).
@@ -94,9 +102,7 @@ export function replay(port: number, grant: Grant, ip: string, f: RpcFrame): Pro
   const body = method === 'POST' ? Buffer.from(JSON.stringify(f.body ?? {})) : null;
   if (body && body.length > RPC_MAX) return Promise.resolve({ type: 'rpc.res', id, status: 0, http: true, error: 'too big' });
   return new Promise<RpcReply>((resolve) => {
-    const headers: Record<string, string> = { host: grant.host, origin: grant.origin, 'x-forwarded-for': ip, 'x-ccc': '1', 'accept-encoding': 'identity' };
-    if (grant.cookie) headers.cookie = grant.cookie;
-    if (grant.authorization) headers.authorization = grant.authorization;
+    const headers = grantHeaders(grant, ip);
     if (body) { headers['content-type'] = 'application/json'; headers['content-length'] = String(body.length); }
     let req: http.ClientRequest;
     try {

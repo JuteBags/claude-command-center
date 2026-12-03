@@ -243,6 +243,10 @@ class Channel {
   private timer: ReturnType<typeof setTimeout> | null = null;
   private pinger: ReturnType<typeof setInterval> | null = null;
   private lastMsg = 0;
+  /** What the server said it can do when this socket opened. */
+  hello: any = null;
+  /** bufferedAmount at the last check: our own outgoing bytes draining is progress, not silence. */
+  private lastBuffered = 0;
   wanted = false;
   private path: string | (() => Promise<string>);
   private onMsg: Handler;
@@ -254,6 +258,18 @@ class Channel {
   }
   get open(): boolean { return this.relay ? this.relay.open : this.ws?.readyState === WebSocket.OPEN; }
   send(msg: unknown) { if (this.relay) this.relay.send(msg); else if (this.open) this.ws!.send(JSON.stringify(msg)); }
+  sendBinary(b: Uint8Array<ArrayBuffer>): boolean { if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return false; this.ws.send(b); return true; }
+  get buffered(): number { return this.ws?.bufferedAmount ?? 0; }
+  /**
+   * Last sign of life. A ping (and its pong) can sit behind a file chunk we are still sending, so while our own
+   * outgoing bytes keep draining, that counts as life: the socket is busy, not dead.
+   */
+  private heard(): number {
+    const b = this.ws?.bufferedAmount ?? 0;
+    if (b > 0 && b < this.lastBuffered) this.lastMsg = Math.max(this.lastMsg, Date.now());
+    this.lastBuffered = b;
+    return this.lastMsg;
+  }
   start() {
     this.wanted = true;
     if (this.relay) { if (this.relay.open) this.onOpen(); return; }
@@ -288,7 +304,7 @@ class Channel {
     const w = this.ws;
     this.send({ type: 'ping', t: Date.now() });
     const asked = Date.now();
-    setTimeout(() => { if (this.ws === w && this.lastMsg < asked) this.drop(); }, Math.max(8000, 3 * rtt));
+    setTimeout(() => { if (this.ws === w && this.heard() < asked) this.drop(); }, Math.max(8000, 3 * rtt));
   }
   private drop() { const w = this.ws; if (!w) return; const was = w.readyState === WebSocket.OPEN; this.ws = null; this.stopPing(); w.onclose = null; try { w.close(); } catch { /* gone */ } if (!was) this.onFail?.(); this.onDown(); this.later(); }
   private stopPing() { if (this.pinger) clearInterval(this.pinger); this.pinger = null; }
@@ -313,12 +329,12 @@ class Channel {
       clearTimeout(slow);
       if (this.ws !== w) return;
       opened = true;
-      this.retry = 0; this.lastMsg = Date.now();
+      this.retry = 0; this.lastMsg = Date.now(); this.lastBuffered = 0; this.hello = null;
       // Dead-socket check: browsers can't see protocol pings, so ask; silence past DEAD_MS means a half-open socket.
       this.stopPing();
       this.pinger = setInterval(() => {
         if (document.visibilityState !== 'visible') return; // the phone throttles hidden pages; kick() checks on return
-        if (Date.now() - this.lastMsg > deadAfter()) { this.drop(); return; }
+        if (Date.now() - this.heard() > deadAfter()) { this.drop(); return; }
         this.send({ type: 'ping', t: Date.now() });
       }, PING_MS);
       this.onOpen();
@@ -327,7 +343,9 @@ class Channel {
       if (this.ws !== w) return;
       this.lastMsg = Date.now();
       let m: any; try { m = JSON.parse(ev.data); } catch { return; }
-      if (m?.type === 'pong' && typeof m.t === 'number') { const r = Date.now() - m.t; if (r >= 0 && r < 60000) rtt = Math.max(r, rtt * 0.8); }
+      // A pong that waited behind our own upload chunks says nothing about the link: not a round trip.
+      if (m?.type === 'pong' && typeof m.t === 'number' && !uploads.size) { const r = Date.now() - m.t; if (r >= 0 && r < 60000) rtt = Math.max(r, rtt * 0.8); }
+      if (m?.type === 'hello') this.hello = m;
       if (!m || typeof m !== 'object' || m.type === 'pong' || m.type === 'hello') return;
       try { this.onMsg(m); } catch (e) { console.error('[ccc] bad frame', m?.type, e); }
     };
@@ -384,6 +402,7 @@ async function directUrl(): Promise<string> {
   return `${t.url}${t.url.includes('?') ? '&' : '?'}ticket=${encodeURIComponent(t.ticket)}`;
 }
 const direct = new Channel(directUrl, (m) => {
+  if (typeof m.type === 'string' && m.type.startsWith('up.')) { uploads.get(m.id)?.(m); return; }
   if (m.type === 'rpc.res') { const p = pendingRpc.get(m.id); if (p) { pendingRpc.delete(m.id); clearTimeout(p.timer); p.resolve(m); } return; }
   if (m.type === 'chat' || m.type === 'chat.sync' || m.type === 'chat.sync.error') chatCh.deliver(m);
   else if (typeof m.type === 'string' && m.type.startsWith('term.')) termCh.deliver(m);
@@ -468,6 +487,106 @@ function directReady(ms: number): Promise<boolean> {
   });
 }
 const wakeDirectWaiters = () => { const w = directWaiters; directWaiters = []; for (const f of w) f(); };
+// ---------- uploads over the direct socket (#29 part 3a) ----------
+// The file goes as binary frames, one chunk in flight: each chunk is sized to ~250 ms of the link's measured speed
+// (16–256 KB), so a ping or a chat frame never waits long behind it. The box spools the chunks and hands the whole
+// file to the ordinary upload route. If the socket drops, the upload carries on from the last byte the box
+// acknowledged, on the next socket, with the resume token the box gave it.
+const UP_MIN = 16 * 1024, UP_MAX = 256 * 1024, UP_SLICE_S = 0.25, FRAME_UPLOAD = 1;
+/** Uploads in progress: their frame handlers, by upload id (a fresh id for each socket an upload rides on). */
+const uploads = new Map<number, (m: any) => void>();
+let upId = 0;
+/** The chunk size used last: the next upload starts from what this link managed. */
+let upChunk = UP_MIN;
+function upFrame(id: number, offset: number, data: ArrayBuffer): Uint8Array<ArrayBuffer> {
+  const b = new Uint8Array(13 + data.byteLength), v = new DataView(b.buffer);
+  b[0] = FRAME_UPLOAD; v.setUint32(1, id); v.setBigUint64(5, BigInt(offset));
+  b.set(new Uint8Array(data), 13);
+  return b;
+}
+/** Thrown when the upload should go over HTTP instead (no direct socket, or it went away for good). */
+class UseHttp extends Error {}
+/**
+ * Upload `file` over the direct socket, with progress. null: there's no direct socket (or it went to Funnel
+ * mid-file): the caller uploads over HTTP. An error the box gave (too big, no such agent) is thrown as ApiError.
+ */
+export async function directUpload(agentId: string, file: Blob, name: string, onProgress: (p: number) => void): Promise<Upload | null> {
+  if (!directOn || !direct.open || !direct.hello?.upload) return null;
+  let token: string | null = null;
+  let offset = 0;
+  for (let attempt = 0; ; attempt++) {
+    // Wait out a dropped socket (the page reconnects on its own); a fall-back to Funnel means HTTP from here.
+    if (!direct.open && !(await directReady(Math.max(30_000, 4 * rtt)))) return null;
+    if (!direct.hello?.upload) return null;
+    try {
+      return await uploadOnce(agentId, file, name, onProgress, token, offset, (t, o) => { token = t; offset = o; });
+    } catch (e) {
+      if (e instanceof UseHttp) return null;
+      if (!(e instanceof ApiError) || e.status !== 0 || attempt >= 5) throw e;
+      // The socket went: try again on the next one, from what the box acknowledged.
+    }
+  }
+}
+function uploadOnce(agentId: string, file: Blob, name: string, onProgress: (p: number) => void, token: string | null, from: number, keep: (token: string, offset: number) => void): Promise<Upload> {
+  const id = ++upId >>> 0;
+  return new Promise<Upload>((resolve, reject) => {
+    let done = false, sentAt = 0, acked = from;
+    const base = rtt; // the round trip measured before our chunks started to share the link
+    let stall: ReturnType<typeof setTimeout> | null = null;
+    const finish = (err: unknown, up?: Upload) => {
+      if (done) return; done = true;
+      uploads.delete(id); if (stall) clearTimeout(stall);
+      clearInterval(watch);
+      if (err) reject(err); else resolve(up!);
+    };
+    // The socket closed (or the page fell back to Funnel) under this upload.
+    const ws0 = direct.ws;
+    const watch = setInterval(() => { if (!direct.open || direct.ws !== ws0) finish(directOn ? new ApiError(0, 'connection lost') : new UseHttp()); }, 250);
+    const armStall = () => {
+      if (stall) clearTimeout(stall);
+      // No acknowledgement for this long while the socket still looks open: treat it as lost and resume.
+      stall = setTimeout(() => finish(new ApiError(0, 'no answer')), Math.max(DEAD_MS, 4 * base));
+    };
+    const next = async () => {
+      if (done) return;
+      if (acked >= file.size) { direct.send({ type: 'up.end', id }); armStall(); return; }
+      const len = Math.min(upChunk, file.size - acked);
+      const at = acked;
+      const data = await file.slice(at, at + len).arrayBuffer();
+      if (done) return;
+      sentAt = performance.now();
+      if (!direct.sendBinary(upFrame(id, at, data))) { finish(new ApiError(0, 'connection lost')); return; }
+      armStall();
+    };
+    uploads.set(id, (m) => {
+      if (done) return;
+      if (m.type === 'up.err') { finish(new ApiError(Number(m.status) || 500, String(m.error ?? 'upload failed'))); return; }
+      if (m.type === 'up.done') {
+        let body: any = {}; try { body = JSON.parse(m.body); } catch { /* not JSON */ }
+        if (m.status >= 200 && m.status < 300) { onProgress(1); finish(null, body as Upload); }
+        else finish(new ApiError(Number(m.status) || 500, body?.error ?? `upload failed (${m.status})`));
+        return;
+      }
+      if (m.type !== 'up.ack') return;
+      if (typeof m.token === 'string') { token = m.token; }
+      const off = Number(m.offset) || 0;
+      if (sentAt && off > acked) {
+        // Link speed from this chunk: its bytes over the time they took, less one round trip. Next chunk ≈ 250 ms of it.
+        const secs = Math.max((performance.now() - sentAt - base) / 1000, (performance.now() - sentAt) / 4000, 0.005);
+        const bw = (off - acked) / secs;
+        upChunk = Math.round(Math.min(UP_MAX, Math.max(UP_MIN, upChunk * 0.5 + bw * UP_SLICE_S * 0.5)));
+        sentAt = 0;
+      }
+      acked = off;
+      keep(token!, acked);
+      onProgress(file.size ? Math.min(0.99, acked / file.size) : 0.99);
+      void next();
+    });
+    direct.send({ type: 'up.start', id, agent: agentId, name, ctype: file.type || 'application/octet-stream', size: file.size, ...(token ? { token } : {}) });
+    armStall();
+  });
+}
+
 /** Where the live connection goes now (Settings shows it). */
 export const linkInfo = () => ({ link: getState().link, rtt: Math.round(rtt), host: directHost });
 

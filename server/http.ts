@@ -7,7 +7,8 @@ import crypto from 'node:crypto';
 import zlib from 'node:zlib';
 import { WebSocketServer, type WebSocket } from 'ws';
 import { DataChannel } from './datachannel.ts';
-import { Tickets, Throttle, peerIp, replay, refuse, DIRECT_PROTO, type Grant, type RpcFrame } from './direct.ts';
+import { Tickets, Throttle, peerIp, replay, refuse, grantHeaders, DIRECT_PROTO, type Grant, type RpcFrame } from './direct.ts';
+import { Spools, parseUpFrame, postFile } from './transfer.ts';
 import type { Config, Secrets } from './config.ts';
 import { PERMISSION_MODES } from './config.ts';
 import type { Store } from './db.ts';
@@ -588,7 +589,7 @@ export function startServer(cfg: Config, secrets: Secrets, store: Store, mgr: Ag
   /**
    * One page's socket: the channels it carries, and its frames. `rpc`: the direct channel (#29) also runs API calls.
    */
-  function attach(ws: WebSocket, chans: Chan[], legacy: boolean, extra: { rpc?: (c: Client, m: RpcFrame) => void; hello?: Record<string, unknown> } = {}): Client {
+  function attach(ws: WebSocket, chans: Chan[], legacy: boolean, extra: { rpc?: (c: Client, m: RpcFrame) => void; up?: (c: Client, m: any) => void; bin?: (c: Client, b: Buffer) => boolean; hello?: Record<string, unknown> } = {}): Client {
       const c: Client = { ws, id: crypto.randomBytes(6).toString('hex'), chans: new Set(chans), legacy, term: null, voice: null, alive: true };
       clients.add(c);
       ws.on('pong', () => { c.alive = true; });
@@ -597,12 +598,18 @@ export function startServer(cfg: Config, secrets: Secrets, store: Store, mgr: Ag
       ws.on('message', (raw, isBinary) => {
         c.alive = true;
         // Live voice (old pages): binary frames are 16 kHz mono s16le PCM for the take this client started.
-        if (isBinary) { c.voice?.take.push(Buffer.isBuffer(raw) ? raw : Buffer.from(raw as ArrayBuffer)); return; }
+        // Direct channel (#29): binary frames that start with a known kind are file chunks.
+        if (isBinary) {
+          const b = Buffer.isBuffer(raw) ? raw : Buffer.from(raw as ArrayBuffer);
+          if (extra.bin?.(c, b)) return;
+          c.voice?.take.push(b); return;
+        }
         let m: any;
         try { m = JSON.parse(String(raw)); } catch { return; }
         // The page's own heartbeat: it can't see protocol pings, so it asks, and treats a missing pong as a dead socket.
         if (m.type === 'ping') { send(c, { type: 'pong', t: m.t ?? null }); return; }
         if (m.type === 'rpc' && extra.rpc) { extra.rpc(c, m as RpcFrame); return; }
+        if (typeof m.type === 'string' && m.type.startsWith('up.') && extra.up) { extra.up(c, m); return; }
         if (has('chat') && m.type === 'chat.since') {
           // A page catching up after a gap or a reconnect: only what it missed, in order with the deltas that follow.
           try { send(c, { type: 'chat.sync', id: String(m.id), ...mgr.chatSince(String(m.id), Number(m.seq) || 0, typeof m.epoch === 'string' ? m.epoch : null, Math.min(500, Number(m.limit) || 0) || undefined) }); }
@@ -676,6 +683,9 @@ export function startServer(cfg: Config, secrets: Secrets, store: Store, mgr: Ag
   // ---------- direct data channel (#29) ----------
   // Off unless config.json sets dataPort and dataUrl. A reverse proxy (nginx) forwards wss://<dataUrl host> here.
   const tickets = new Tickets(), throttle = new Throttle();
+  // Uploads over the direct socket (#29 part 3a) spool here until complete, then go to the upload route on loopback.
+  const spools = new Spools(path.join(CCC_HOME, 'spool'), { maxSize: files.MAX_UPLOAD });
+  setInterval(() => spools.sweep(), 60_000).unref();
   /** POST /api/data-ticket (over Funnel): a 60 s single-use ticket for the direct socket, bound to this session and Origin. */
   function dataTicket(req: http.IncomingMessage, res: http.ServerResponse, pub: boolean) {
     const dataUrl = dataChannel.url();
@@ -711,13 +721,66 @@ export function startServer(cfg: Config, secrets: Secrets, store: Store, mgr: Ag
       if (!alive()) return refuse(socket, 401, 'Unauthorized');
       wss.handleUpgrade(req, socket, head, (ws) => {
         const port = grant.pub ? cfg.publicPort! : cfg.port;
+        // Uploads: the page's ids (u32) → the box's resume tokens, for this socket. A resumed upload gets a new id.
+        const owner = grant.sessionHash ?? 'owner';
+        const ups = new Map<number, string>();
+        const upDone = (cl: Client, id: number, r: Promise<{ status: number; body: string }>) =>
+          void r.then((x) => { ups.delete(id); send(cl, { type: 'up.done', id, status: x.status, body: x.body }); });
         const c = attach(ws, ['control', 'chat', 'term'], false, {
-          hello: { proto: DIRECT_PROTO, direct: true },
+          hello: { proto: DIRECT_PROTO, direct: true, upload: 1 },
           rpc: (cl, f) => { void replay(port, grant, ip, f).then((r) => send(cl, r), () => send(cl, { type: 'rpc.res', id: f.id, status: 0, http: true, error: 'failed' })); },
+          bin: (cl, b) => {
+            const f = parseUpFrame(b);
+            if (!f) return false;
+            const token = ups.get(f.id);
+            try {
+              const at = token ? spools.write(token, owner, f.offset, f.data) : null;
+              send(cl, at === null ? { type: 'up.err', id: f.id, status: 410, error: 'no such upload' } : { type: 'up.ack', id: f.id, offset: at });
+            } catch (e: any) {
+              // A full or unwritable disk: this upload is over (the page tries HTTP); the box carries on.
+              console.warn('[upload]', e?.message ?? e);
+              if (token) { ups.delete(f.id); spools.remove(token); }
+              send(cl, { type: 'up.err', id: f.id, status: 507, error: 'the box could not store the upload' });
+            }
+            return true;
+          },
+          up: (cl, m) => {
+            const id = Number(m.id) >>> 0;
+            try { upFrameJson(cl, m, id); } catch (e: any) {
+              console.warn('[upload]', e?.message ?? e);
+              send(cl, { type: 'up.err', id, status: 507, error: 'the box could not store the upload' });
+            }
+          },
         });
+        function upFrameJson(cl: Client, m: any, id: number) {
+            if (m.type === 'up.cancel' && typeof m.token === 'string') { spools.cancel(m.token, owner); return; }
+            if (m.type === 'up.start') {
+              const agentId = String(m.agent ?? '');
+              if (!mgr.views().some((v) => v.id === agentId)) return send(cl, { type: 'up.err', id, status: 404, error: 'no such agent' });
+              const r = spools.start(owner, agentId, { name: String(m.name ?? 'upload').slice(0, 255), ctype: String(m.ctype ?? '').slice(0, 200), size: Number(m.size) }, typeof m.token === 'string' ? m.token : null);
+              if ('error' in r) return send(cl, { type: 'up.err', id, status: r.status, error: r.error });
+              ups.set(id, r.token);
+              send(cl, { type: 'up.ack', id, token: r.token, offset: r.offset });
+              if (r.result) upDone(cl, id, r.result);
+              return;
+            }
+            const token = ups.get(id);
+            if (!token) return send(cl, { type: 'up.err', id, status: 410, error: 'no such upload' });
+            if (m.type === 'up.end') {
+              const r = spools.finish(token, owner, (file, meta) =>
+                postFile(port, `/api/agents/${encodeURIComponent(meta.target)}/upload`, grantHeaders(grant!, ip), file, meta));
+              if (!r) return send(cl, { type: 'up.err', id, status: 409, error: 'the upload is not complete' });
+              upDone(cl, id, r);
+            } else if (m.type === 'up.cancel') { ups.delete(id); spools.cancel(token, owner); }
+        }
         // Pushes aren't checked per frame: a session signed out or expired closes its socket within half a minute.
         const watch = setInterval(() => { if (!alive()) { clearInterval(watch); c.ws.close(4401, 'session ended'); } }, 30_000);
-        ws.on('close', () => clearInterval(watch));
+        ws.on('close', () => {
+          clearInterval(watch);
+          // An upload started on this socket that never got a byte: its start's answer may never have reached the
+          // page (so it can't resume it). Don't hold its space for the TTL.
+          for (const t of ups.values()) if (spools.held(t) === 0) spools.cancel(t, owner);
+        });
       });
     });
     dataServer.listen(cfg.dataPort, cfg.dataBind);

@@ -1,7 +1,7 @@
 // Depth 1: one agent. Header (who, what it's doing), panes Chat · Changes · Terminal, then what waits on
 // you docked above the composer so your thumb finds it in the same place every time.
 import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { api, attachmentText, loadChat, loadOlder, setFocus, type Upload } from '../api.ts';
+import { api, attachmentText, directUpload, loadChat, loadOlder, setFocus, type Upload } from '../api.ts';
 import { getState, pendingApprovals, toast, useStore } from '../store.ts';
 import { MODE_LABEL, MODE_HINT, type AgentView as A, type ChatItem, type PermissionMode } from '../types.ts';
 import { ago, base, byAttention, changes, clock, diffCount, getVoiceSilence, go, kTokens, pendingLabel, waitLabel, prettyActivity, shortPath, statusLine, toolDiff, useMedia, useTick, useVerbosity, useSyncing } from '../util.ts';
@@ -878,6 +878,14 @@ function uploadWithProgress(agentId: string, file: Blob, name: string, onProgres
   if (getState().demo) {
     return new Promise((res) => { let p = 0; const t = setInterval(() => { p += 0.25; onProgress(Math.min(p, 1)); if (p >= 1) { clearInterval(t); res({ path: `/demo/.ccc/uploads/${name}`, rel: `.ccc/uploads/${name}`, kind: file.type.startsWith('image/') ? 'image' : /pdf/.test(file.type) ? 'pdf' : 'file', bytes: file.size }); } }, 150); });
   }
+  // Over the direct socket when there is one (#29): resumes after a dropped connection. Else (or if it goes to
+  // Funnel mid-file) over HTTP from the start.
+  return directUpload(agentId, file, name, onProgress).then((up) => up ?? xhrUpload(agentId, file, name, onProgress), (e) => {
+    toast(e?.status === 413 ? `${name} is over 200 MB` : `Upload of ${name} failed: ${e?.message ?? e}`, 'error');
+    throw e;
+  });
+}
+function xhrUpload(agentId: string, file: Blob, name: string, onProgress: (p: number) => void): Promise<Upload> {
   return new Promise((resolve, reject) => {
     const x = new XMLHttpRequest();
     x.open('POST', `/api/agents/${encodeURIComponent(agentId)}/upload`);
