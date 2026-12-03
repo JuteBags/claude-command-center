@@ -27,8 +27,9 @@ fs.writeFileSync(path.join(dated, 'chart.png'), 'png');
 fs.writeFileSync(path.join(cwd, 'report.pdf'), '%PDF');
 fs.writeFileSync(path.join(cwd, '.ccc', 'uploads', 'sent-by-owner.png'), 'png');
 const outside = path.join(tmp, 'elsewhere.html'); fs.writeFileSync(outside, 'x');
-// Made but never named: a script's ./auto.html (in the folder its --out wrote into).
+// Made by a script the agent wrote (it names auto.html); and one by a script it didn't write (never named).
 fs.writeFileSync(path.join(cwd, 'auto.html'), '<p>auto</p>');
+fs.writeFileSync(path.join(cwd, 'unnamed.html'), '<p>?</p>');
 const notes = path.join(work, 'shared', 'plan.md'); fs.mkdirSync(path.dirname(notes)); fs.writeFileSync(notes, '# plan');
 
 const rec = (type: string, content: unknown, ts = new Date(t0).toISOString()) => JSON.stringify({ type, timestamp: ts, message: { role: type, content } });
@@ -39,22 +40,21 @@ const lines = [
   tool('Bash', { command: `cd ${briefs} && python3 - <<'EOF'\nopen('03-Dec.html','w').write(build())\nEOF` }),
   tool('Bash', { command: `cd ${briefs} && mkdir -p 2026/December && mv *.html 2026/December/` }),
   tool('Bash', { command: `python3 render.py --out ${path.join(cwd, 'report.pdf')}` }),
-  tool('Bash', { command: `cat ${old} && cat ${path.join(cwd, 'readme-old.html')} && python3 gen.py` }),
+  tool('Write', { file_path: path.join(cwd, 'gen.py'), content: "open('auto.html', 'w').write(page())" }),
+  tool('Bash', { command: `cat ${old} && cat ${path.join(cwd, 'readme-old.html')} && python3 ${path.join(cwd, 'gen.py')} && python3 other.py` }),
   rec('assistant', [{ type: 'text', text: `Done: the plan is in ${notes}, and ${outside} too. I also saw ${path.join(cwd, '.ccc/uploads/sent-by-owner.png')}.` }]),
 ];
 const transcript = path.join(tmp, 's.jsonl');
 fs.writeFileSync(transcript, lines.join('\n') + '\n');
 
-test('lists what the session made, where it is now (a script\'s unnamed ./auto.html too); not uploads, files outside, or ones it only read', () => {
+test('lists what the session made, where it is now; not uploads, files outside, ones it only read or mentioned, or ones it never named', () => {
   const list = localArtifacts(transcript, cwd, work);
   const got = Object.fromEntries(list.map((a) => [path.relative(tmp, a.path), a.kind]));
   assert.deepEqual(got, {
     'work/brief/briefs/2026/December/02-Dec.html': 'html',
     'work/brief/briefs/2026/December/03-Dec.html': 'html',
-    'work/brief/briefs/2026/December/chart.png': 'image',
     'work/brief/auto.html': 'html',
     'work/brief/report.pdf': 'pdf',
-    'work/shared/plan.md': 'md',
   });
 });
 
@@ -115,5 +115,34 @@ test('a home-folder agent never lists another agent\'s files, even ones it menti
     tool('Write', { file_path: path.join(x, 'for-x.html'), content: 'mine' }),
   ].join('\n') + '\n');
   const got = localArtifacts(t, h, path.join(tmp, 'nowork-h2'), [x, h]).map((a) => path.relative(h, a.path)).sort();
-  assert.deepEqual(got, ['notes/chart.png', 'notes/today.md', 'work/x/for-x.html']);
+  assert.deepEqual(got, ['notes/today.md', 'work/x/for-x.html']);
+});
+
+test('CCC-Tester\'s case: another agent\'s files in a shared folder, before and after this one wrote there, and one it only listed', async () => {
+  const r = path.join(tmp, 'r'), shared = path.join(r, 'shared'), px = path.join(r, 'projects', 'x');
+  fs.mkdirSync(shared, { recursive: true }); fs.mkdirSync(px, { recursive: true });
+  const start = Date.now();
+  fs.writeFileSync(path.join(shared, 'b-shared.html'), 'B, before A');
+  fs.writeFileSync(path.join(px, 'b-proj.html'), 'B');
+  fs.writeFileSync(path.join(shared, 'a-shared.html'), 'A');
+  fs.writeFileSync(path.join(shared, 'b-late.html'), 'B, after A');
+  const at = (ms: number) => new Date(start + ms).toISOString();
+  const t = path.join(tmp, 'r.jsonl');
+  fs.writeFileSync(t, [
+    rec('user', 'hi', at(0)),
+    tool('Write', { file_path: path.join(shared, 'a-shared.html'), content: 'A' }),
+    tool('Bash', { command: `cd ${r} && ls projects/x shared && cat shared/b-shared.html` }),
+    rec('assistant', [{ type: 'text', text: `See ${path.join(px, 'b-proj.html')} and ${path.join(shared, 'b-late.html')}.` }], at(1000)),
+  ].join('\n') + '\n');
+  assert.deepEqual(localArtifacts(t, r, path.join(tmp, 'nowork-r'), [r, path.join(r, 'work', 'b')]).map((a) => path.relative(r, a.path)), ['shared/a-shared.html']);
+});
+
+test('a heredoc for cat is content: the files it names are not made; one for python is a script', () => {
+  const h = path.join(tmp, 'hd'); fs.mkdirSync(path.join(h, 'apex'), { recursive: true });
+  for (const n of ['apex/README.md', 'apex/CLAUDE.md', 'out.html']) fs.writeFileSync(path.join(h, n), 'x');
+  const t = path.join(tmp, 'hd.jsonl');
+  fs.writeFileSync(t, [rec('user', 'hi'),
+    tool('Bash', { command: `cd ${h} && cat > apex/CLAUDE.md <<'EOF'\nSee README.md in apex/README.md\nEOF\npython3 - <<'EOF'\nopen('out.html','w').write('x')\nEOF` }),
+  ].join('\n') + '\n');
+  assert.deepEqual(localArtifacts(t, h, path.join(tmp, 'nowork-hd')).map((a) => path.relative(h, a.path)).sort(), ['apex/CLAUDE.md', 'out.html']);
 });

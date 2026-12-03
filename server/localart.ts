@@ -1,14 +1,14 @@
-// Local files an agent made, for its Artifacts tab (#49 part 3): web pages, documents, PDFs and images it wrote or
-// edited in its current session, wherever in its folder (or the work folder) they ended up.
+// Local files an agent made, for its Artifacts tab (#49 part 3): web pages, documents, PDFs and images it produced in
+// its current session, wherever in its folder (or the work folder) they ended up.
 //
-// From the session's transcript: the paths of Write/Edit calls, paths in its shell commands (from the folder the
-// shell was in) that changed after the command, and paths it mentions in replies that changed this session. A file a
-// script made or a command moved (`mv brief.html briefs/2026/December/`) has no such path, so the folders the agent's
-// own commands wrote into (Write/Edit targets; mv/cp destinations; `>`, tee, -o/--output targets) are looked
-// through, one level, for files changed after it did. Never the agent's folder or the work folder as a whole: with a
-// home folder that would be every agent's work. Only files that exist now, inside the agent's or the work folder,
-// not in another agent's folder (unless this one wrote it), not the owner's attachments, nothing under a dot-folder
-// and no secret-looking names.
+// Precision over recall: only files this agent produced. That is the paths of its Write/Edit calls, and in its shell
+// commands (from the folder the shell was in): the targets of `>`/`>>`, tee and -o/--output; mv/cp destinations
+// (`mv brief.html briefs/2026/December/` is that folder's brief.html; a glob moves only files it already produced);
+// and paths it names literally in a command that isn't only reading, or in a script it wrote, that changed after.
+// Never a folder looked through, a file only listed or read, or one a reply mentions: in a home folder those are
+// other agents' work. A script's output whose name the agent never wrote is missed, on purpose. Only files that exist
+// now, inside the agent's or the work folder, not in another agent's folder (unless this one wrote it with
+// Write/Edit), not the owner's attachments, nothing under a dot-folder and no secret-looking names.
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
@@ -20,7 +20,7 @@ const EXT = /\.(html?|md|markdown|pdf|svg|png|jpe?g|gif|webp)$/i;
 const PATHS = /(?:~|\.{1,2})?(?:\/?[\w@%+=:,.-]+\/)*[\w@%+=,.-]+\.(?:html?|md|markdown|pdf|svg|png|jpe?g|gif|webp)\b/gi;
 /** Names never listed, even when written by the agent. */
 const SECRET = /^(\.env|secrets?|credentials?|id_)|\.(key|pem)$/i;
-const MAX_FILES = 100, MAX_SCAN = 4000;
+const MAX_FILES = 100;
 /** When a file last changed, a move included (mv keeps the modified time; it changes the inode's ctime). */
 const changed = (s: fs.Stats) => Math.max(s.mtimeMs, s.ctimeMs);
 
@@ -83,21 +83,25 @@ export function localArtifacts(transcript: string | null, cwd: string, work: str
   const found = new Map<string, LocalArtifact['via']>();
   /** When a path from a command was named (it counts only if the file changed after that). */
   const named = new Map<string, number>();
-  /** Folders the agent's own commands wrote into, and when they first did: the only ones looked through. */
-  const targets = new Map<string, number>();
-  const target = (d: string, at: number) => { if (!targets.has(d) || targets.get(d)! > at) targets.set(d, at); };
   let since = Infinity;
-  const dirMemo = new Map<string, boolean>();
-  const isDir = (d: string) => { let v = dirMemo.get(d); if (v === undefined) { try { v = fs.statSync(d).isDirectory(); } catch { v = false; } dirMemo.set(d, v); } return v; };
+  const isDir = (d: string) => { try { return fs.statSync(d).isDirectory(); } catch { return false; } };
   // Claude Code's shell keeps the folder a command cd'd into for the next one: relative paths are from there.
   let shell = cwd;
-  const consider = (p: string, base: string, via: LocalArtifact['via'], at: number) => {
-    const abs = path.resolve(base, home(unq(p)));
+  const add = (abs: string, via: LocalArtifact['via'], at: number) => {
     if (!EXT.test(abs)) return;
-    if (via === 'wrote') target(path.dirname(abs), at);
     if (via === 'shell' && !named.has(abs)) named.set(abs, at);
-    if (via === 'wrote' || !found.has(abs) || (via === 'shell' && found.get(abs) !== 'wrote')) found.set(abs, via);
+    if (via === 'wrote' || !found.has(abs)) found.set(abs, via);
   };
+  const resolve = (p: string, base: string) => path.resolve(base, home(unq(p)));
+  /** A glob in an mv/cp source, as a test on a file name. */
+  const globRe = (g: string) => new RegExp('^' + g.replace(/[.+^${}()|\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.') + '$');
+  // Commands that only look at files: a path they name wasn't made by them.
+  const READS = /^(cat|less|more|head|tail|ls|ll|tree|stat|file|wc|grep|rg|ugrep|find|diff|md5sum|sha\d*sum|du|open|xdg-open|code|echo|printf|test|\[)$/;
+  const scripts = new Map<string, string>();
+  // A heredoc is text for its command: a script for python/node/sh (what it names is what it makes), else content
+  // (`cat > notes.md <<EOF` naming other files makes only notes.md), dropped.
+  const heredocs = (cmd: string) => cmd.replace(/^(.*?)<<-?\s*(['"]?)(\w+)\2([^\n]*)\n([\s\S]*?)\n\s*\3\s*$/gm, (all: string, before: string, _q: string, _tag: string, rest: string) =>
+    (/(^|[\s;&|(])(python3?|node|deno|bun|bash|sh|zsh|ruby|perl|Rscript)\b/.test(before) ? all : `${before}${rest}`));
 
   let raw = '';
   try { raw = fs.readFileSync(transcript, 'utf8'); } catch { return []; }
@@ -108,53 +112,53 @@ export function localArtifacts(transcript: string | null, cwd: string, work: str
     const t0 = Date.parse(rec?.timestamp ?? '');
     if (t0 < since) since = t0;
     const t = Number.isFinite(t0) ? t0 : since;
-    for (const { tool, text } of texts(rec)) {
-      if (tool) {
-        const fp = tool.input?.file_path ?? tool.input?.notebook_path;
-        if (typeof fp === 'string' && /^(Write|Edit|MultiEdit|NotebookEdit)$/.test(tool.name)) consider(fp, cwd, 'wrote', t);
-        if (tool.name === 'Bash' && typeof tool.input?.command === 'string') {
-          const cmd: string = tool.input.command;
-          const start = shell;
-          // Step by step: `cd` moves the shell; mv/cp/rsync/install, `>`/`>>`, tee and -o/--output name where files go.
-          for (const seg of cmd.split(/&&|\|\||;|\n/)) {
-            const cd = /^\s*cd\s+("[^"]+"|'[^']+'|[^\s;&|)]+)\s*$/.exec(seg);
-            if (cd) { shell = path.resolve(shell, home(unq(cd[1]))); continue; }
-            const outs: string[] = [];
-            const words = seg.trim().split(/\s+/).map(unq);
-            if (/^(mv|cp|rsync|install)$/.test(words[0] ?? '')) { const args = words.slice(1).filter((w) => w && !w.startsWith('-')); if (args.length >= 2) outs.push(args.at(-1)!); }
-            for (const m of seg.matchAll(/(?:>>?|\btee(?:\s+-a)?|\s-o|--output(?:=|\s+)|--out(?:=|\s+))\s*("[^"]+"|'[^']+'|[^\s;&|<>)]+)/g)) outs.push(unq(m[1]));
-            for (const o of outs) {
-              if (!o || o.startsWith('&') || o === '/dev/null') continue;
-              const abs = path.resolve(shell, home(o));
-              target(isDir(abs) ? abs : path.dirname(abs), t);
+    for (const { tool } of texts(rec)) {
+      if (!tool) continue;
+      const fp = tool.input?.file_path ?? tool.input?.notebook_path;
+      if (typeof fp === 'string' && /^(Write|Edit|MultiEdit|NotebookEdit)$/.test(tool.name)) {
+        const abs = resolve(fp, cwd);
+        add(abs, 'wrote', t);
+        // A script it wrote: the pages it names are what running it makes (checked when it runs).
+        if (/\.(py|m?js|ts|sh|rb|r)$/i.test(abs) && typeof tool.input?.content === 'string') scripts.set(abs, tool.input.content);
+      }
+      if (tool.name !== 'Bash' || typeof tool.input?.command !== 'string') continue;
+      const cmd = heredocs(tool.input.command as string);
+      // Step by step: `cd` moves the shell; mv/cp/rsync/install, `>`/`>>`, tee and -o/--output name what is made.
+      for (const seg of cmd.split(/&&|\|\||;|\n/)) {
+        const cd = /^\s*cd\s+("[^"]+"|'[^']+'|[^\s;&|)]+)\s*$/.exec(seg);
+        if (cd) { shell = resolve(cd[1], shell); continue; }
+        const words = seg.trim().split(/\s+/).map(unq);
+        const verb = path.basename(words[0] ?? '');
+        if (/^(mv|cp|rsync|install)$/.test(verb)) {
+          const args = words.slice(1).filter((w) => w && !w.startsWith('-'));
+          if (args.length >= 2) {
+            const dest = resolve(args.at(-1)!, shell), srcs = args.slice(0, -1);
+            const intoDir = srcs.length > 1 || /\/$/.test(args.at(-1)!) || isDir(dest);
+            for (const src of srcs) {
+              if (!intoDir) { add(dest, 'shell', t); continue; }
+              if (/[*?]/.test(src)) {
+                // `mv *.html 2026/December/`: only the files it already produced that the glob takes.
+                const from = path.dirname(resolve(src, shell)), re = globRe(path.basename(src));
+                for (const f of [...found.keys()]) if (path.dirname(f) === from && re.test(path.basename(f))) add(path.join(dest, path.basename(f)), 'shell', t);
+              } else add(path.join(dest, path.basename(src)), 'shell', t);
             }
           }
-          for (const m of cmd.matchAll(PATHS)) {
-            if (m[0].startsWith('/') || m[0].startsWith('~')) consider(m[0], cwd, 'shell', t);
-            else for (const b of new Set([start, shell])) consider(m[0], b, 'shell', t);
-          }
+          continue;
         }
-      } else if (text) {
-        for (const m of text.matchAll(PATHS)) if (m[0].startsWith('/') || m[0].startsWith('~')) consider(m[0], cwd, 'mentioned', t);
+        for (const m of seg.matchAll(/(?:>>?|\btee(?:\s+-a)?|\s-o|--output(?:=|\s+)|--out(?:=|\s+))\s*("[^"]+"|'[^']+'|[^\s;&|<>)]+)/g)) {
+          const o = unq(m[1]);
+          if (o && !o.startsWith('&') && o !== '/dev/null') add(resolve(o, shell), 'shell', t);
+        }
+        if (READS.test(verb)) continue;
+        // A path named in a command that isn't only reading (python -c "open('brief.html','w')…", a heredoc), and the
+        // pages named in a script it wrote and runs here: counted if they changed after.
+        const bases = [...new Set([shell, cwd])];
+        for (const m of seg.matchAll(PATHS)) for (const b of bases) add(resolve(m[0], b), 'shell', t);
+        for (const [file, body] of scripts) {
+          if (!seg.includes(path.basename(file))) continue;
+          for (const m of body.matchAll(PATHS)) for (const b of new Set([shell, path.dirname(file)])) add(resolve(m[0], b), 'shell', t);
+        }
       }
-    }
-  }
-
-  // Files a script made or moved there: only in the folders its own commands wrote into, one level, and only ones
-  // changed after it first did (never the agent's or the work folder as a whole: other agents work there too).
-  let scanned = 0;
-  for (const [d, at] of targets) {
-    let real: string;
-    try { real = fs.realpathSync(d); } catch { continue; }
-    if (!allowed(path.join(real, 'x.md'), 'folder') || otherAgents(path.join(real, 'x'))) continue;
-    let ents: fs.Dirent[];
-    try { ents = fs.readdirSync(real, { withFileTypes: true }); } catch { continue; }
-    for (const e of ents) {
-      if (++scanned > MAX_SCAN) break;
-      if (e.name.startsWith('.') || !e.isFile() || !EXT.test(e.name)) continue;
-      const p = path.join(real, e.name);
-      if (found.has(p)) continue;
-      try { if (changed(fs.statSync(p)) >= at - 2000) found.set(p, 'folder'); } catch { /* gone */ }
     }
   }
 
@@ -164,10 +168,8 @@ export function localArtifacts(transcript: string | null, cwd: string, work: str
     try { real = fs.realpathSync(p); s = fs.statSync(real); } catch { continue; }
     if (!s.isFile() || !allowed(real, via) || (via === 'wrote' && real !== path.resolve(p) && hidden(real))) continue;
     if (via !== 'wrote' && otherAgents(real)) continue;
-    // Read, listed or mentioned isn't made: a path from a command counts only if it changed after that command,
-    // one from a reply only if it changed this session.
+    // Named isn't made: a path from a command counts only if it changed after that command.
     if (via === 'shell' && changed(s) < (named.get(path.resolve(p)) ?? since) - 2000) continue;
-    if (via !== 'wrote' && changed(s) < since - 60_000) continue;
     list.push({ path: real, kind: kindOf(real), title: path.basename(real), mtime: Math.round(s.mtimeMs), size: s.size, via });
   }
   const seen = new Set<string>();
