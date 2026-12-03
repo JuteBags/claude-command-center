@@ -13,7 +13,7 @@ import { Box } from './components/Box.tsx';
 import { PingChip } from './components/Ping.tsx';
 import { Icon } from './components/Icon.tsx';
 import { Inbox } from './components/Inbox.tsx';
-import { NewAgent } from './components/NewAgent.tsx';
+import { NewAgent } from '@/ui/new-agent';
 import { Palette } from './components/Palette.tsx';
 import { plain } from './components/Md.tsx';
 import { PasskeyNudge, SignInGate } from './components/SignIn.tsx';
@@ -133,7 +133,8 @@ export function App() {
       <LimitsBar compact />
       <div className="topbar-actions">
         {desktop ? <button className="icon-btn" onClick={() => setSheet('palette')} aria-label="Go to (Ctrl K)" title="Go to  ⌘K"><Icon name="search" size={19} /></button> : null}
-        <button className="btn primary small new-btn" onClick={openNew} title="New agent  N" aria-label="New agent"><Icon name="plus" size={16} /><span className="new-word">New</span></button>
+        {/* Phone: "New agent" is the pearl pill at the bottom right (thumb zone, docs/VISUAL.md rule 1), not up here. */}
+        {desktop ? <button className="btn primary small new-btn" onClick={openNew} title="New agent  N" aria-label="New agent"><Icon name="plus" size={16} /><span className="new-word">New</span></button> : null}
       </div>
     </header>
   );
@@ -168,6 +169,9 @@ export function App() {
         <>
           {topbar}
           <main className={`main scroll t-${route.tab}`}><h1 className="page-title">{titles[route.tab]}</h1>{listPane}</main>
+          {route.tab === 'inbox' || route.tab === 'agents' ? (
+            <button type="button" className="new-pill" onClick={openNew} aria-label="New agent" title="New agent  N"><Icon name="plus" size={20} />New agent</button>
+          ) : null}
           {tabs}
         </>
       )}
