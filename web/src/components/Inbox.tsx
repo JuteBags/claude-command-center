@@ -4,7 +4,7 @@ import { api } from '../api.ts';
 import { pendingApprovals, useStore } from '../store.ts';
 import type { AgentView } from '../types.ts';
 import { Skeleton } from './Skeleton.tsx';
-import { ago, byAttention, go, useSyncing, pendingLabel, waitLabel, prettyActivity, useTick, useVerbosity } from '../util.ts';
+import { ago, byAttention, go, useSyncing, prettyActivity, useTick, useVerbosity } from '../util.ts';
 import { Avatar } from './Avatar.tsx';
 import { NeedsList } from '@/ui/needs';
 import { Icon } from './Icon.tsx';
@@ -29,14 +29,16 @@ export function Inbox({ desktop, onNew, current }: { desktop: boolean; onNew: ()
   const v = useVerbosity();
   const syncing = useSyncing();
   // Answers confirmed a moment ago stay visible as Done, even when nothing else waits.
-  const justDone = useStore((s) => s.recent.length > 0);
+  // The group stays while anything is listed: an answer on its way shows as Sending in place, and a confirmed one
+  // as Done for a moment, even when nothing else waits.
+  const shown = useStore((s) => s.recent.length > 0 || s.approvals.length > 0);
 
   if (syncing && !agents.length) return <div className="inbox"><Skeleton /></div>;
   return (
     <div className="inbox">
-      {needCount || justDone ? (
+      {needCount || shown ? (
         <section aria-labelledby="h-needs">
-          <h2 id="h-needs" className="sec-h">Needs you <span className="count num">{needCount}</span></h2>
+          <h2 id="h-needs" className="sec-h">Needs you {needCount ? <span className="count num">{needCount}</span> : null}</h2>
           <NeedsList agents={agents} verbosity={v} hotkeysOn={desktop && !approvals.some((p) => p.agentId === current)} timeoutSec={timeout} />
         </section>
       ) : null}

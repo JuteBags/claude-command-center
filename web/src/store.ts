@@ -211,7 +211,9 @@ export function mergeChat(id: string, added: ChatItem[], updated: ChatItem[], at
 export const pendingApprovals = (s: State) => s.approvals.filter((a) => s.decisions[a.id]?.state !== 'sending');
 
 export type DecisionKind = 'allow' | 'always' | 'deny' | 'answer';
-export interface Decision { kind: DecisionKind; state: 'sending' | 'failed' | 'unsure'; error?: string; at: number }
+/** `args`: what was sent, so "Try again" repeats exactly that (safe: the box answers 410 to a second answer). */
+export interface DecisionArgs { decision: 'allow' | 'always' | 'deny'; message?: string; interrupt?: boolean; answers?: Record<string, string> }
+export interface Decision { kind: DecisionKind; state: 'sending' | 'failed' | 'unsure'; error?: string; at: number; args: DecisionArgs }
 export interface Recent { id: string; agentId: string; agentName: string; text: string; at: number }
 /** How long a confirmed answer stays visible as Done. */
 export const RECENT_MS = 3500;

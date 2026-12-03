@@ -174,6 +174,11 @@ export const api = {
    * Answer Claude's question form (an approval whose tool is 'AskUserQuestion'; questions in approval.input.questions).
    * `answers`: { [question text]: chosen label, or labels joined with ", " for multiSelect, or free text for "Other" }.
    */
+  /** "Try again": the same answer once more. */
+  retryDecision(id: string) {
+    const a = getState().decisions[id]?.args;
+    if (a) void api.decide(id, a.decision, a.message, a.interrupt, a.answers);
+  },
   answerQuestions: (approvalId: string, answers: Record<string, string>) => api.decide(approvalId, 'allow', undefined, undefined, answers),
   /**
    * File actions in an agent's folder, or in the whole work folder with id = WORKSPACE.
@@ -248,7 +253,8 @@ export const api = {
     const kind: DecisionKind = answers ? 'answer' : decision;
     if (getState().decisions[id]?.state === 'sending') return;
     const snap = getState().approvals.find((a) => a.id === id);
-    setState((s) => ({ decisions: { ...s.decisions, [id]: { kind, state: 'sending', at: Date.now() } } }));
+    const args = { decision, message, interrupt, answers };
+    setState((s) => ({ decisions: { ...s.decisions, [id]: { kind, state: 'sending', at: Date.now(), args } } }));
     navigator.vibrate?.(12);
     try {
       await call('POST', `/api/approvals/${enc(id)}`, { decision, message, interrupt, ...(answers ? { answers } : {}) });
@@ -257,7 +263,7 @@ export const api = {
       const status = typeof e?.status === 'number' ? e.status : 0;
       if (status === 410) settle(id, kind, true, snap);
       else if (status === 401) setState((s) => { const d = { ...s.decisions }; delete d[id]; return { decisions: d }; });
-      else setState((s) => (s.decisions[id] ? { decisions: { ...s.decisions, [id]: { kind, state: status >= 400 ? 'failed' : 'unsure', error: String(e?.message ?? ''), at: Date.now() } } } : {}));
+      else setState((s) => (s.decisions[id] ? { decisions: { ...s.decisions, [id]: { kind, state: status >= 400 ? 'failed' : 'unsure', error: String(e?.message ?? ''), at: Date.now(), args } } } : {}));
     }
   },
 };

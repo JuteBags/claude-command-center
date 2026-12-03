@@ -45,10 +45,8 @@ export const isRisky = (a: ApprovalView) => a.risk.some((r) => DANGER.includes(r
 const PENDING: Record<DecisionKind, string> = { allow: 'Allowing', always: 'Allowing always', deny: 'Denying', answer: 'Sending your answer' };
 const FAILED: Record<DecisionKind, string> = { allow: 'Allow', always: 'Always allow', deny: 'Deny', answer: 'Your answer' };
 
-type Retry = () => void;
-
 /** Sending, failed, unsure or reconnecting, as words: never a faded button. */
-function DecisionState({ id, retry }: { id: string; retry: React.RefObject<Retry | null> }) {
+function DecisionState({ id }: { id: string }) {
   const d = useStore((s) => s.decisions[id]);
   const stale = useSyncing();
   if (d?.state === 'sending') {
@@ -67,7 +65,7 @@ function DecisionState({ id, retry }: { id: string; retry: React.RefObject<Retry
             ? <><p className="text-[15px] font-[560] text-foreground">{FAILED[d.kind]} didn't reach the box</p><p className="text-muted-foreground">Nothing ran. It is still waiting for you.</p></>
             : <><p className="text-[15px] font-[560] text-foreground">No answer from the box</p><p className="text-muted-foreground">If it arrived, this clears by itself. Trying again is safe.</p></>}
         </div>
-        <Button variant="secondary" className="h-11 rounded-[14px] px-4 text-[15px]" onClick={() => retry.current?.()}><RotateCw aria-hidden />Try again</Button>
+        <Button variant="secondary" className="h-11 rounded-[14px] px-4 text-[15px]" onClick={() => api.retryDecision(id)}><RotateCw aria-hidden />Try again</Button>
       </div>
     );
   }
@@ -102,7 +100,6 @@ export function ApprovalDecision({ a, agent, of, hotkeys, timeoutSec }: {
   const [reason, setReason] = useState('');
   const d = useStore((s) => s.decisions[a.id]);
   const stale = useSyncing();
-  const retry = useRef<Retry | null>(null);
   const area = useRef<HTMLTextAreaElement>(null);
   const risky = isRisky(a);
   const tags = a.risk.filter((r) => RISK_LABEL[r]);
@@ -114,10 +111,7 @@ export function ApprovalDecision({ a, agent, of, hotkeys, timeoutSec }: {
   const locked = stale || sending;
   useEffect(() => { if (denying) area.current?.focus(); }, [denying]);
 
-  const decide = (decision: 'allow' | 'always' | 'deny', message?: string, interrupt?: boolean) => {
-    retry.current = () => void api.decide(a.id, decision, message, interrupt);
-    retry.current();
-  };
+  const decide = (decision: 'allow' | 'always' | 'deny', message?: string, interrupt?: boolean) => void api.decide(a.id, decision, message, interrupt);
 
   // Number keys answer only what you can read in full here, and never allow something risky (App.tsx checks too).
   const keys = !!hotkeys && !denying && !locked;
@@ -150,7 +144,7 @@ export function ApprovalDecision({ a, agent, of, hotkeys, timeoutSec }: {
         {isCmd && a.input?.description ? <p className="m-0 text-[13px] text-muted-foreground">{a.input.description}</p> : null}
       </div>
 
-      <DecisionState id={a.id} retry={retry} />
+      <DecisionState id={a.id} />
 
       {sending ? null : denying ? (
         <form className="flex flex-col gap-2" onSubmit={(e) => { e.preventDefault(); decide('deny', reason || undefined); }}>
@@ -209,7 +203,6 @@ export function QuestionDecision({ a, of }: { a: ApprovalView; of?: string }) {
   const [other, setOther] = useState<Record<number, string>>({});
   const d = useStore((s) => s.decisions[a.id]);
   const stale = useSyncing();
-  const retry = useRef<Retry | null>(null);
   const locked = stale || d?.state === 'sending';
   const q = qs[step];
   if (!q) return null;
@@ -217,8 +210,7 @@ export function QuestionDecision({ a, of }: { a: ApprovalView; of?: string }) {
   const finish = (p: Record<number, string[]>, o: Record<number, string>) => {
     if (step < qs.length - 1) { setStep(step + 1); return; }
     const answers = Object.fromEntries(qs.map((x, i) => [x.question, answerOf(i, p, o)]));
-    retry.current = () => void api.answerQuestions(a.id, answers);
-    retry.current();
+    void api.answerQuestions(a.id, answers);
   };
   const choose = (label: string) => {
     if (q.multiSelect) { const cur = picked[step] ?? []; setPicked({ ...picked, [step]: cur.includes(label) ? cur.filter((x) => x !== label) : [...cur, label] }); setOther({ ...other, [step]: '' }); return; }
@@ -257,7 +249,7 @@ export function QuestionDecision({ a, of }: { a: ApprovalView; of?: string }) {
         })}
       </div>
 
-      <DecisionState id={a.id} retry={retry} />
+      <DecisionState id={a.id} />
 
       {d?.state === 'sending' ? null : (
         <form className="flex gap-2" onSubmit={(e) => { e.preventDefault(); if (own || count) finish(picked, other); }}>
@@ -271,7 +263,7 @@ export function QuestionDecision({ a, of }: { a: ApprovalView; of?: string }) {
       )}
       <div className="flex items-center gap-2">
         {step > 0 ? <Button variant="ghost" className={btn} disabled={locked} onClick={() => setStep(step - 1)}>Back</Button> : null}
-        <Button variant="ghost" className={cn(btn, 'ml-auto text-muted-foreground')} disabled={locked} onClick={() => { retry.current = () => void api.decide(a.id, 'deny'); retry.current(); }}>Skip</Button>
+        <Button variant="ghost" className={cn(btn, 'ml-auto text-muted-foreground')} disabled={locked} onClick={() => void api.decide(a.id, 'deny')}>Skip</Button>
       </div>
     </section>
   );
