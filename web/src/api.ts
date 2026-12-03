@@ -208,6 +208,8 @@ export const api = {
 type Handler = (m: any) => void;
 /** How often a page asks "still there?", and how long silence may last before the socket counts as dead. */
 const PING_MS = 4000, DEAD_MS = 9000;
+/** A socket still connecting after this long went into a black hole (half-open network): drop it and retry. */
+const CONNECT_MS = 5000;
 
 class Channel {
   ws: WebSocket | null = null;
@@ -249,7 +251,10 @@ class Channel {
     const proto = location.protocol === 'https:' ? 'wss' : 'ws';
     const w = new WebSocket(`${proto}://${location.host}${this.path}`);
     this.ws = w;
+    // Browsers only give up on a swallowed upgrade after a minute or more; a phone can't wait that long.
+    const slow = setTimeout(() => { if (this.ws === w && w.readyState === WebSocket.CONNECTING) this.drop(); }, CONNECT_MS);
     w.onopen = () => {
+      clearTimeout(slow);
       if (this.ws !== w) return;
       this.retry = 0; this.lastMsg = Date.now();
       // Dead-socket check: browsers can't see protocol pings, so ask; silence past DEAD_MS means a half-open socket.
@@ -268,11 +273,11 @@ class Channel {
       if (!m || typeof m !== 'object' || m.type === 'pong' || m.type === 'hello') return;
       try { this.onMsg(m); } catch (e) { console.error('[ccc] bad frame', m?.type, e); }
     };
-    w.onclose = () => { if (this.ws !== w) return; this.ws = null; this.stopPing(); this.onDown(); this.later(); };
+    w.onclose = () => { clearTimeout(slow); if (this.ws !== w) return; this.ws = null; this.stopPing(); this.onDown(); this.later(); };
   }
   private later() {
     if (!this.wanted || this.timer) return;
-    this.timer = setTimeout(() => { this.timer = null; if (this.wanted && !this.ws) this.connect(); }, Math.min(15000, 500 * 2 ** this.retry++));
+    this.timer = setTimeout(() => { this.timer = null; if (this.wanted && !this.ws) this.connect(); }, Math.min(8000, 500 * 2 ** this.retry++));
   }
 }
 
