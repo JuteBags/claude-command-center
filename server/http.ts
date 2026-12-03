@@ -211,7 +211,7 @@ export function startServer(cfg: Config, secrets: Secrets, store: Store, mgr: Ag
     if (m === 'GET' && p === '/api/state') {
       return json(res, 200, {
         agents: mgr.views(), approvals: mgr.approvalViews(), host, limits: mgr.limits,
-        config: { voice: mgr.voice.available, voiceReason: mgr.voice.reason, hostLabel: cfg.hostLabel, workRoot: cfg.workRoot, defaultMode: cfg.defaultMode, modes: cfg.allowedModes, backend: cfg.backend, approvalTimeoutSec: cfg.approvalTimeoutSec, testHooks: TEST_HOOKS, direct: !!dataChannel.url() },
+        config: { voice: mgr.voice.available, voiceReason: mgr.voice.reason, hostLabel: cfg.hostLabel, workRoot: cfg.workRoot, defaultMode: cfg.defaultMode, modes: cfg.allowedModes, backend: cfg.backend, approvalTimeoutSec: cfg.approvalTimeoutSec, testHooks: TEST_HOOKS, direct: !!dataChannel.url() || dataChannel.pending() },
         // Shown when Bypass is picked: these "ask first" rules are skipped in bypass (deny rules still apply).
         bypassSkips: rulesFrom(path.join(claudeConfigDir(), 'settings.json'))?.ask ?? [],
         vapidPublicKey: secrets.vapidPublicKey, pushSubscriptions: pusher.count(),
@@ -679,7 +679,10 @@ export function startServer(cfg: Config, secrets: Secrets, store: Store, mgr: Ag
   /** POST /api/data-ticket (over Funnel): a 60 s single-use ticket for the direct socket, bound to this session and Origin. */
   function dataTicket(req: http.IncomingMessage, res: http.ServerResponse, pub: boolean) {
     const dataUrl = dataChannel.url();
-    if (!dataUrl) return json(res, 404, { error: 'no direct channel on this box' });
+    // Starting up (the first check after a restart isn't done): try again shortly, don't give up on direct.
+    if (!dataUrl && dataChannel.pending()) { res.setHeader('retry-after', '3'); return json(res, 503, { error: 'the direct channel is starting', retry: true }); }
+    // `off`: this box has none at all (the page stops asking for a long while); otherwise it isn't usable just now.
+    if (!dataUrl) return json(res, 404, { error: 'no direct channel on this box', off: dataChannel.mode === 'off' });
     if (req.headers['x-ccc'] !== '1') return json(res, 403, { error: 'missing x-ccc header' });
     const host = String(req.headers.host ?? '');
     const sid = pub ? cookie(req, SESSION_COOKIE) : undefined;

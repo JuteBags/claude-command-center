@@ -90,6 +90,33 @@ test('off and manual modes need no address or certificate', () => {
   assert.equal(m.url(), 'ws://127.0.0.1:1/ws');
 });
 
+test('a restart offers the saved name and certificate at once; with nothing saved it is pending, not off', { skip: !hasOpenssl && 'no openssl' }, async () => {
+  const { defaultConfig } = await import('../config.ts');
+  const NAME = '192-0-2-30.sslip.io';
+  const cfg = { ...defaultConfig(), dataPort: 1, acmeDirectory: 'https://127.0.0.1:1/dir', dataHost: NAME, dataPublicPort: 443, publicIpUrls: [] };
+  // A certificate for the name on disk: the URL is there before any check (pages open during an update stay direct).
+  const h = fs.mkdtempSync(path.join(home, 'dc-'));
+  const tlsDir = path.join(h, 'tls'); fs.mkdirSync(tlsDir, { mode: 0o700 });
+  selfSigned(NAME, tlsDir);
+  fs.copyFileSync(path.join(tlsDir, `${NAME}.crt`), path.join(tlsDir, 'data.crt')); fs.copyFileSync(path.join(tlsDir, `${NAME}.key`), path.join(tlsDir, 'data.key'));
+  const dc = new DataChannel(cfg, h, { log: () => {} });
+  assert.equal(dc.url(), `wss://${NAME}/ws`);
+  assert.equal(dc.pending(), false);
+  // Nothing on disk: no URL yet, but pending (the ticket route answers 503 "starting", not 404).
+  const h2 = fs.mkdtempSync(path.join(home, 'dc-'));
+  const dc2 = new DataChannel(cfg, h2, { log: () => {} });
+  assert.equal(dc2.url(), null);
+  assert.equal(dc2.pending(), true);
+  // Once a round has run without an address, it is no longer pending.
+  const dc3 = new DataChannel({ ...cfg, dataHost: null }, fs.mkdtempSync(path.join(home, 'dc-')), { log: () => {}, problem: () => {} });
+  assert.equal(dc3.pending(), true);
+  await dc3.tick();
+  assert.equal(dc3.pending(), false);
+  assert.equal(dc3.url(), null);
+  // Off and manual are never pending.
+  assert.equal(new DataChannel({ ...cfg, dataPort: null }, h2).pending(), false);
+});
+
 test('problems: a failing renewal while it works, a certificate nginx never serves, a new name', { skip: !hasOpenssl && 'no openssl' }, async () => {
   const h = fs.mkdtempSync(path.join(home, 'dc-'));
   const NAME = '192-0-2-20.sslip.io';

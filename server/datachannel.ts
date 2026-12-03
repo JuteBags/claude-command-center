@@ -170,7 +170,17 @@ export class DataChannel {
     const mode = !cfg.dataPort ? 'off' : cfg.dataUrl ? 'manual' : directoryUrl(cfg.acmeDirectory) ? 'auto' : 'off';
     const h = readHost(this.p);
     this.st = { mode, host: cfg.dataHost ?? h.host, ip: h.ip, url: mode === 'manual' ? cfg.dataUrl : null, cert: null, served: null, hookFailed: null, ready: mode === 'manual', checkedAt: null };
+    // A restart: what worked last time (the saved name and a valid certificate for it) is offered at once, and the
+    // first round checks it in the background. Pages open during an update stay on the direct channel.
+    if (mode === 'auto' && this.st.host) {
+      const c = currentCert(this.p, this.st.host);
+      if (c && c.notAfter > Date.now()) { this.st.url = this.urlFor(this.st.host); this.st.ready = true; }
+    }
   }
+  private urlFor(host: string) { return `wss://${host}${this.cfg.dataPublicPort === 443 ? '' : `:${this.cfg.dataPublicPort}`}/ws`; }
+
+  /** Configured but not known yet either way (the first round after a start hasn't finished): pages should retry soon. */
+  pending(): boolean { return this.st.mode === 'auto' && !this.st.ready && this.st.checkedAt === null; }
 
   get mode() { return this.st.mode; }
   /** The URL pages may open now, or null (pages use Funnel for everything). */
@@ -207,8 +217,8 @@ export class DataChannel {
         this.st.host = next.host; this.st.ip = next.ip;
       }
       const host = this.st.host;
-      if (!host) { this.st.ready = false; this.st.url = null; this.raise('no address', `The direct channel has no address: ${this.st.ipWhy ?? 'unknown'}. Pages use Funnel.`); return; }
-      const url = `wss://${host}${this.cfg.dataPublicPort === 443 ? '' : `:${this.cfg.dataPublicPort}`}/ws`;
+      if (!host) { this.st.ready = false; this.st.url = null; this.st.checkedAt = Date.now(); this.raise('no address', `The direct channel has no address: ${this.st.ipWhy ?? 'unknown'}. Pages use Funnel.`); return; }
+      const url = this.urlFor(host);
       // A new name has no certificate served yet: stop telling pages about the channel until it is checked again.
       if (url !== this.st.url) { if (this.st.ready) this.log(`direct channel not used until ${host} is served`); this.st.ready = false; this.unservedSince = null; }
       this.st.url = url;
@@ -219,6 +229,7 @@ export class DataChannel {
       await this.checkServing();
     } catch (e: any) {
       this.log(`direct channel: ${e?.message ?? e}`);
+      this.st.checkedAt ??= Date.now(); // not pending any more: pages stop waiting for it
     } finally { this.running = false; }
   }
 
