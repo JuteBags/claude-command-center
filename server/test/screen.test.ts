@@ -129,3 +129,18 @@ test('paste placeholders in a put-back draft get their real text back', () => {
   const t2 = twelve.replace('line 1', 'other 1');
   assert.equal(expandPastes('[Pasted text #1 +11 lines]\n[Pasted text #2 +11 lines]', ['unrelated\n'.repeat(11) + 'x', twelve, t2]), `${twelve}\n${t2}`);
 });
+
+test('typedText reads the input box without Claude\'s dim ghost suggestion', async () => {
+  const rule = '─'.repeat(60);
+  const box = async (input: string) => {
+    const s = new Screen(80, 12);
+    await s.write(`some reply\r\n${rule}\r\n❯ ${input}\x1b[0m\r\n${rule}\r\n  status line`);
+    return s.typedText();
+  };
+  assert.equal(await box('\x1b[2mList three fruits again'), ''); // ghost only: plain text would say otherwise
+  assert.equal(await box('real words'), 'real words');
+  assert.equal(await box('real \x1b[2mghost tail'), 'real');
+  const s = new Screen(80, 12);
+  await s.write('no input box here');
+  assert.equal(s.typedText(), null);
+});

@@ -350,7 +350,7 @@ export function startServer(cfg: Config, secrets: Secrets, store: Store, mgr: Ag
       switch (r[2]) {
         case 'open': return json(res, 200, mgr.open(id, 'owner', { mode: b.mode }));
         case 'close': return json(res, 200, mgr.close(id, b.how === 'kill' ? 'kill' : 'graceful'));
-        case 'send': mgr.send(id, String(b.text ?? '')); return json(res, 200, { ok: true });
+        case 'send': mgr.send(id, String(b.text ?? ''), 'owner', b.replace === true); return json(res, 200, { ok: true });
         case 'key': mgr.key(id, String(b.key ?? '')); return json(res, 200, { ok: true });
         case 'draft': await mgr.resolveDraft(id, b.action === 'send' ? 'send' : 'discard'); return json(res, 200, { ok: true });
         case 'choose': await mgr.choose(id, String(b.dialogKey ?? ''), Number(b.index ?? -1), b.action ?? 'select', 'owner', typeof b.label === 'string' ? b.label : undefined); return json(res, 200, { ok: true });

@@ -92,6 +92,35 @@ export class Screen {
   }
 
   /**
+   * The real text in Claude's input box: what was typed, said or put back, cell by cell without the dim ones
+   * (Claude's ghost prompt suggestion and hints are SGR 2, identical to input as plain text). Trailing level
+   * meter and blanks dropped. '' when the box is empty, null when no input box is the last thing on screen.
+   */
+  typedText(lines = this.lines()): string | null {
+    const rules: number[] = [];
+    lines.forEach((l, i) => { if (isRuleish(l) && !/^\s*❯/.test(l)) rules.push(i); });
+    if (rules.length < 2) return null;
+    const bottom = rules[rules.length - 1], top = rules[rules.length - 2];
+    if (bottom - top > INPUT_MAX_LINES + 1 || !/^\s*❯/.test(lines[top + 1] ?? '')) return null;
+    const b = this.term.buffer.active;
+    const cell = b.getNullCell();
+    const rows: string[] = [];
+    for (let i = top + 1; i < bottom; i++) {
+      const line = b.getLine(b.viewportY + i);
+      if (!line) continue;
+      let out = '';
+      for (let x = 0; x < this.term.cols; x++) {
+        if (!line.getCell(x, cell)) break;
+        if (cell.getWidth() === 0) continue; // the right half of a wide character
+        out += cell.isDim() ? ' ' : (cell.getChars() || ' ');
+      }
+      rows.push(rows.length === 0 ? out.replace(/^\s*❯\s?/, '').trimEnd() : out.trim());
+    }
+    const t = rows.join('\n').replace(/[▁▂▃▄▅▆▇█\s]+$/u, '').trim();
+    return HINT_RE.test(t) ? '' : t;
+  }
+
+  /**
    * What dictation has written so far: the input box only, without the level meter or cursor at its end and
    * without Claude's greyed hints. '' when there is none. Reading the box (not the whole screen) keeps the
    * spinner and the streaming reply above it out.

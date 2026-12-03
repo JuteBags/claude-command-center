@@ -16,6 +16,8 @@ export interface AgentView {
   label: string | null; unread: boolean; seenAt: number;
   /** Text Claude put back into its input box after an interrupt, waiting for send or discard. */
   draft?: string | null;
+  /** Claude's input box right now (pastes expanded, no ghost text): the composer mirrors it. */
+  input?: string;
   /** When the running turn started (ms), for the elapsed time in the chat. */
   turnStart?: number | null;
   /** Fixed at creation: icon index (0-23) and hue index (0-11). */

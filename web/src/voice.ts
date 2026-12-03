@@ -161,8 +161,9 @@ export type LiveVoiceState =
   /** `partial`: what Claude has heard so far, while you talk and while it finishes writing it down. */
   | { state: 'listening' | 'transcribing'; partial?: string }
   /** `queued`: it went into Claude's own queue behind the running turn (sent when the turn ends).
-   *  `merged`: sent as one message with the draft the note continued. */
-  | { state: 'done'; heard: string; submitted: boolean; queued?: boolean; merged?: boolean }
+   *  `merged`: sent as one message with the draft the note continued.
+   *  `held`: the note continued the composer's text; its words come back to go in at the cursor. */
+  | { state: 'done'; heard: string; submitted: boolean; queued?: boolean; merged?: boolean; held?: boolean }
   | { state: 'error'; error: string };
 
 export interface LiveVoice {

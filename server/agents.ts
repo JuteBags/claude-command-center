@@ -24,7 +24,8 @@ export type VoiceState =
   /** `partial`: the words Claude has heard so far (its input box shows them while you talk). */
   | { state: 'listening' | 'transcribing'; partial?: string }
   /** `queued`: it went into Claude's own queue behind the running turn (sent when that turn ends). */
-  | { state: 'done'; heard: string; submitted: boolean; queued?: boolean; merged?: boolean }
+  /** `held`: the note continued the composer's text; its words go back there, nothing was sent. */
+  | { state: 'done'; heard: string; submitted: boolean; queued?: boolean; merged?: boolean; held?: boolean }
   | { state: 'error'; error: string };
 /** What the owner had typed (and attached) when they started talking: the note continues it. */
 export interface VoiceDraft { text: string; attach: string[] }
@@ -37,7 +38,7 @@ export interface VoiceTake {
   result: Promise<VoiceResult>;
 }
 /** `merged`: sent together with the owner's draft (the page can clear its composer). */
-export interface VoiceResult { heard: string; submitted: boolean; queued?: boolean; merged?: boolean }
+export interface VoiceResult { heard: string; submitted: boolean; queued?: boolean; merged?: boolean; held?: boolean }
 
 /** A short notification for a waiting approval. Claude's question form is shown as the question, with its
  *  options as buttons when there is one single-choice question with at most two options. */
@@ -156,6 +157,9 @@ export interface AgentView {
   unread: boolean;
   /** Text Claude put back into its input box after an interrupt, waiting for send or discard. */
   draft: string | null;
+  /** What is in Claude's input box right now (typed in the Terminal, put back after Esc, ↑ history), pastes
+   *  expanded, ghost suggestions left out. The composer mirrors it. */
+  input: string;
   /** When the running turn started (ms), for the elapsed time in the chat; null when not working. */
   turnStart: number | null;
   seenAt: number;
@@ -203,6 +207,10 @@ interface Live {
   draft: string | null;
   /** Long texts CCC pasted into Claude (newest last): they come back as "[Pasted text #n]" placeholders. */
   pasted: { text: string; at: number }[];
+  /** Mirror of Claude's input box (see AgentView.input). */
+  input: string;
+  /** CCC itself is writing into the box until then (ms): don't mirror our own keystrokes back. */
+  syncHold: number;
 }
 
 /** Distinct agent icons the UI has (look.icon is 0..ICONS-1). */
@@ -277,6 +285,7 @@ export class AgentManager extends EventEmitter {
       look: this.ensureLook(row),
       unread: !!row.last_text && (row.last_reply_at ?? 0) > row.seen_at,
       draft: l?.draft ?? null,
+      input: l?.input ?? '',
       turnStart: l && (l.hookBusy || l.screenBusy) ? l.turnStart : null,
     };
   }
@@ -456,7 +465,7 @@ export class AgentManager extends EventEmitter {
       handle, screen: new Screen(cols, rows), reader, everReady: false, ready: false, hookBusy: false, screenBusy: false,
       idleChecks: 0, dialog: null, footer: [], activity: null, queue: [], closing: false, killed: false, autoTrust,
       subagents: new Map(), analyzeTimer: null, closeTimer: null, needsSince: null, turnStart: null, dialogKey: null, dialogAt: 0, lastOutputAt: Date.now(), answering: null,
-      voiceBusy: false, submits: 0, lastPrompt: '', interruptAt: 0, draft: null, voiceCatch: null, pasted: [],
+      voiceBusy: false, submits: 0, lastPrompt: '', interruptAt: 0, draft: null, voiceCatch: null, pasted: [], input: '', syncHold: 0,
     };
     this.live.set(row.id, l);
     reader.start();
@@ -673,7 +682,8 @@ export class AgentManager extends EventEmitter {
   // ---------- input ----------
 
   /** Send a message (or slash command). Opens the agent first if it is closed; queues until Claude is ready. */
-  send(idOrName: string, text: string, actor = 'owner') {
+  /** `replace`: the text comes from the composer, which mirrors Claude's input box: it replaces the box. */
+  send(idOrName: string, text: string, actor = 'owner', replace = false) {
     const row = this.row(idOrName);
     const t = text.replace(/\r\n/g, '\n');
     if (!t.trim()) throw new HttpError(400, 'empty message');
@@ -689,7 +699,10 @@ export class AgentManager extends EventEmitter {
       : t;
     // Text Claude put back after an interrupt is in its box: typing now would send it along. Queue instead
     // (also in the moment between the interrupt and the draft showing up).
-    if (l.ready && !l.dialog && !l.closing && !l.voiceBusy && l.draft === null && !(l.interruptAt && Date.now() - l.interruptAt < 60_000)) void this.typeText(row.id, out);
+    if (l.ready && !l.dialog && !l.closing && !l.voiceBusy && (replace || (l.draft === null && !(l.interruptAt && Date.now() - l.interruptAt < 60_000)))) {
+      if (replace) { l.draft = null; l.interruptAt = 0; }
+      void this.typeText(row.id, out, replace);
+    }
     else l.queue.push(out);
     this.emitAgent(row.id);
     for (const a of tagged) {
@@ -707,9 +720,25 @@ export class AgentManager extends EventEmitter {
     return this.store.agents().filter((a) => a.id !== senderId && !a.archived && names.has(a.name.toLowerCase()));
   }
 
-  private async typeText(id: string, text: string) {
+  /** Texts a "[Pasted text #n]" placeholder may stand for, oldest first. */
+  private pasteCandidates(l: Live): string[] {
+    return [...l.pasted, ...l.reader.recentEnqueued].sort((a, b) => a.at - b.at).map((c) => c.text);
+  }
+
+  private async typeText(id: string, text: string, replace = false) {
     const l = this.live.get(id);
     if (!l) return;
+    // Our own keystrokes must not come back to the composer as "typed in the box".
+    l.syncHold = Date.now() + 60_000;
+    try { await this.typeInto(l, id, text, replace); } finally {
+      l.syncHold = Date.now() + 1500; l.input = '';
+      setTimeout(() => this.scheduleAnalyze(id), 1600); // look again once the hold is over, output or not
+    }
+  }
+
+  private async typeInto(l: Live, id: string, text: string, replace: boolean) {
+    // The composer mirrors the box and is what the owner sends: empty the box first, or it would go twice.
+    if (replace) await this.clearInput(l);
     // Working from the moment we type, not from when Claude's hook fires, so nobody sees a false "idle".
     l.hookBusy = true;
     l.idleChecks = 0;
@@ -745,7 +774,7 @@ export class AgentManager extends EventEmitter {
 
   /** Empty Claude's input box: Ctrl-U clears back to the start of a line, Backspace joins the line above. */
   private async clearInput(l: Live) {
-    for (let i = 0; i < 80 && l.screen.dictationText(); i++) {
+    for (let i = 0; i < 80 && l.screen.typedText(); i++) {
       l.handle.write('\x15\x7f');
       await wait(40);
     }
@@ -850,14 +879,17 @@ export class AgentManager extends EventEmitter {
         // Only waking from sleep (or an open menu) waits; a working agent takes dictation straight away.
         if (!(await until(() => inputOk() || cancelled, 90_000))) throw new HttpError(409, l.dialog ? 'answer the open question first' : 'Claude is not ready for input');
         if (cancelled) { state({ state: 'done', heard: '', submitted: false }); return { heard: '', submitted: false }; }
-        // Text Claude put back after an interrupt sits in the box: clearing it for dictation would lose it.
-        if (l.draft !== null) throw new HttpError(409, 'Claude put text back in its input box: send or discard it first');
+        // Text in Claude's box (put back after Esc, typed in the Terminal) is mirrored in the composer, which
+        // the note continues: empty the box so dictation starts on a clean prompt.
         // While a turn runs, its own activity line stays; ours only shows on an idle agent.
         const mine = !l.hookBusy && !l.screenBusy;
         const setOwn = (a: string | null) => { if (mine) setActivity(a); };
         await this.voice.ensureSink(row.id);
         // Tap dictation is on per process through --settings (see hookSettings); nothing global changes.
-        l.handle.write('\x15'); // clear the input line: Space only starts recording on an empty prompt
+        l.syncHold = Date.now() + 60_000;
+        await this.clearInput(l); // Space only starts recording on an empty prompt
+        l.handle.write('\x15');
+        l.draft = null; l.interruptAt = 0;
         await wait(200);
         const baseline = l.screen.dictationText(); // a greyed suggestion is not speech: never submit it
         l.handle.write(' ');
@@ -923,22 +955,15 @@ export class AgentManager extends EventEmitter {
           if (!out.submitted) setOwn(null);
         }
         if (draft) {
-          // Claude's submit was caught: send the draft, the words and the attachments as one message.
+          // The note continues text in CCC's composer: Claude's submit was caught, and nothing is sent. The
+          // words go back to the composer (at the owner's cursor), and the whole message waits for Send.
           const words = (l.voiceCatch?.text ?? (out.submitted ? '' : out.heard)).trim();
-          if (words) {
-            const d: VoiceDraft = draft;
-            const body = d.text ? `${d.text}${/\s$/.test(d.text) ? '' : ' '}${words}` : words;
-            const full = [body, ...d.attach].join('\n');
-            const queued = l.hookBusy || l.screenBusy;
-            // Claude puts a blocked prompt back into its input box (and a short note may sit there unsent):
-            // empty the box first, or the merged message would be typed after it.
-            if (l.voiceCatch?.text) await until(() => l.screen.dictationText() !== '', 1500);
-            await this.clearInput(l);
-            l.voiceCatch = null;
-            this.send(row.id, full, actor);
-            out = { heard: full, submitted: true, merged: true, ...(queued ? { queued: true } : {}) };
-          } else if (!out.submitted) out = { heard: '', submitted: false };
-          // (Submitted but not caught: the words went alone; the page keeps the draft, so nothing is lost.)
+          // Claude puts a blocked prompt back into its input box (and a short note may sit there unsent).
+          if (l.voiceCatch?.text) await until(() => l.screen.typedText() !== '', 1500);
+          await this.clearInput(l);
+          l.voiceCatch = null;
+          out = words ? { heard: words, submitted: false, held: true } : out.submitted ? out : { heard: '', submitted: false };
+          // (Submitted but not caught: the words went alone; the composer keeps its text, so nothing is lost.)
         }
         state({ state: 'done', ...out });
         return out;
@@ -952,6 +977,7 @@ export class AgentManager extends EventEmitter {
         throw e;
       } finally {
         l.voiceBusy = false;
+        l.syncHold = 0; // the box is ours again: mirror it on the next look (scheduled just below)
         l.voiceCatch = null;
         this.scheduleAnalyze(row.id);
       }
@@ -1065,7 +1091,7 @@ export class AgentManager extends EventEmitter {
     const row = this.store.agent(id);
     if (!l || !row) return;
     const lines = l.screen.lines();
-    const before = `${this.status(id)}|${l.dialog?.key}|${l.footer.join('/')}|${l.draft}`;
+    const before = `${this.status(id)}|${l.dialog?.key}|${l.footer.join('/')}|${l.draft}|${l.input}`;
     const seen = l.screen.dialog(lines);
     if (seen && seen.key !== l.dialogKey) { l.dialogKey = seen.key; l.dialogAt = Date.now(); }
     if (!seen) l.dialogKey = null;
@@ -1090,8 +1116,14 @@ export class AgentManager extends EventEmitter {
     // silently: show them as a draft (send / edit / discard), and don't type queued text on top of them.
     if (!l.hookBusy && !l.screenBusy && l.ready && !l.voiceBusy && (interrupted || l.draft !== null)) {
       const t = l.screen.recording(lines) || l.screen.transcribing(lines) ? '' : (l.screen.inputText(lines) ?? '');
-      l.draft = t ? expandPastes(t, [...l.pasted, ...l.reader.recentEnqueued].sort((a, b) => a.at - b.at).map((c) => c.text)).slice(0, 20000) : null;
+      l.draft = t ? expandPastes(t, this.pasteCandidates(l)).slice(0, 20000) : null;
       if (!t) l.interruptAt = 0;
+    }
+    // Mirror Claude's input box for the composer: only the box (not the spinner or reply above it), only
+    // real text (not the dim suggestion), never while dictation or CCC's own typing is in it.
+    if (l.ready && !l.dialog && !l.voiceBusy && Date.now() > l.syncHold && !l.screen.recording(lines) && !l.screen.transcribing(lines)) {
+      const box = l.screen.typedText(lines);
+      if (box !== null) l.input = box ? expandPastes(box, this.pasteCandidates(l)).slice(0, 20000) : '';
     }
 
     if (dialog && l.autoTrust && isTrustPrompt(dialog)) {
@@ -1120,7 +1152,7 @@ export class AgentManager extends EventEmitter {
         }, 2500);
       }
     } else if (st !== 'needs-you') l.needsSince = null;
-    const after = `${st}|${l.dialog?.key}|${l.footer.join('/')}|${l.draft}`;
+    const after = `${st}|${l.dialog?.key}|${l.footer.join('/')}|${l.draft}|${l.input}`;
     if (after !== before) this.emitAgent(id);
     // Keep checking while something is pending, even with no output.
     if (l.hookBusy || l.queue.length || l.closing || (l.interruptAt && !l.draft)) setTimeout(() => this.scheduleAnalyze(id), 400);
