@@ -1,6 +1,6 @@
 // The box: is the machine healthy, are notifications on, which rules guard the agents, what happened.
 import { useEffect, useState } from 'react';
-import { api, linkInfo } from '../api.ts';
+import { api, linkInfo, tryDirectNow } from '../api.ts';
 import { disablePush, enablePush, pushStatus, type PushStatus } from '../push.ts';
 import { toast, useStore } from '../store.ts';
 import type { AuditRow } from '../types.ts';
@@ -299,17 +299,23 @@ export function Box() {
 function ConnectionSection() {
   const link = useStore((s) => s.link);
   const [info, setInfo] = useState(linkInfo);
+  const [trying, setTrying] = useState(false);
   useEffect(() => { const t = setInterval(() => setInfo(linkInfo()), 2000); return () => clearInterval(t); }, []);
+  useEffect(() => { if (!trying) return; const t = setTimeout(() => setTrying(false), 10_000); return () => clearTimeout(t); }, [trying]);
+  useEffect(() => { if (link === 'direct') setTrying(false); }, [link]);
   if (!link) return null;
+  const tap = () => { setTrying(true); tryDirectNow(); };
+  const tappable = link === 'funnel' ? { role: 'button', tabIndex: 0, 'aria-label': 'Try the direct connection now', onClick: tap,
+    onKeyDown: (e: React.KeyboardEvent) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); tap(); } } } : {};
   return (
     <section aria-labelledby="h-conn">
       <h2 id="h-conn" className="sec-h">Connection</h2>
-      <div className="card conn-card">
+      <div className="card conn-card" {...tappable}>
         <span className={`st-dot ${link === 'direct' ? 'ok' : 'warn'}`} />
-        <span>{link === 'direct' ? <>Direct{info.host ? <span className="faint"> · {info.host}</span> : null}</> : 'Through Tailscale Funnel'}</span>
+        <span>{link === 'direct' ? <>Direct{info.host ? <span className="faint"> · {info.host}</span> : null}</> : trying ? 'Trying direct…' : 'Through Tailscale Funnel'}</span>
         <span className="faint num push">{info.rtt ? `${info.rtt} ms` : '…'}</span>
       </div>
-      {link === 'funnel' ? <p className="faint small">Slower: the box's direct address isn't set up or can't be reached from this network. It is tried again every few minutes.</p> : null}
+      {link === 'funnel' ? <p className="faint small">Slower: the box's direct address isn't set up or can't be reached from this network. It is tried again in the background and when the network changes. Tap to try now.</p> : null}
     </section>
   );
 }
