@@ -205,3 +205,21 @@ test('#26: where Claude draws its voice state (logged with each note)', async ()
   assert.equal((await load('hold-processing-footer.txt')).voiceDrawnAt(), 'footer');
   assert.equal((await load('voice-short.txt')).voiceDrawnAt(), null);
 });
+
+test('a narrower screen crops what was drawn wider, as tmux does; it never re-wraps it (#41: the Terminal after a takeover)', async () => {
+  const s = new Screen(120, 10);
+  await s.write('hello\r\n' + '─'.repeat(120) + '\r\nprompt');
+  s.resize(56, 10);
+  const lines = s.lines();
+  const rules = lines.filter((l) => l.includes('─'));
+  assert.equal(rules.length, 1, `one rule line, not wrapped: ${JSON.stringify(lines)}`);
+  assert.equal(rules[0], '─'.repeat(56));
+  // A page attaching now replays the snapshot at 56 columns and sees the same.
+  // Claude redraws its box at the new width: a full-width rule, then a status line.
+  await s.write('\r\n' + '─'.repeat(56) + '\r\n  Haiku · ctx 8%');
+  // A page attaching now replays the snapshot at 56 columns and sees exactly what the box has.
+  const page = new Screen(56, 10);
+  await page.write(s.snapshot());
+  assert.deepEqual(page.lines(), s.lines());
+  assert.ok(page.lines().includes('  Haiku · ctx 8%'));
+});
