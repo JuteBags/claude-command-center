@@ -1,0 +1,50 @@
+# Claude Command Center: the direct data channel (#29). Installed by scripts/box-install.sh --data-channel.
+# Answers only for @SERVER_NAME_DOC@, and only two paths: the Let's Encrypt challenge
+# on port 80 and the /ws socket on @HTTPS_PORT@. Anything else gets 404. Nothing here changes how other sites are served:
+#   - no default_server, and the file is named zz-… so it loads last and never becomes the implicit default for a port;
+#   - an exact server_name in another site always wins over this one.
+# The name pattern is IPv4 only (<a-b-c-d>.sslip.io). A box reachable only over IPv6 has no such name: it keeps
+# using Tailscale Funnel for everything, or sets "dataHost" in config.json to a name of its own (then this file is
+# rendered with that exact name instead of the pattern).
+# IPv6 listens are there only if another site already listens on IPv6 on that port (setup.sh decides).
+# No http2 here: on this nginx it is a listen option, shared by every site on the port, and WebSockets need HTTP/1.1.
+# The certificate is a root-owned copy in /etc/ccc/data-tls/, put there by ccc-data-tls.service after nginx -t.
+server {
+    listen 80;
+    listen [::]:80;
+    server_name @SERVER_NAME@;
+
+    location ^~ /.well-known/acme-challenge/ {
+        proxy_pass http://127.0.0.1:@DATA_PORT@;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $remote_addr;
+    }
+    location / { return 404; }
+}
+
+server {
+    listen @HTTPS_PORT@ ssl;
+    listen [::]:@HTTPS_PORT@ ssl;
+    server_name @SERVER_NAME@;
+
+    ssl_certificate     /etc/ccc/data-tls/data.crt;
+    ssl_certificate_key /etc/ccc/data-tls/data.key;
+
+    location = /ws {
+        proxy_pass http://127.0.0.1:@DATA_PORT@;
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade websocket;
+        proxy_set_header Connection upgrade;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_buffering off;
+        # One socket per open page, idle for long stretches (pings every 20 s keep it up).
+        proxy_read_timeout 1h;
+        proxy_send_timeout 1h;
+        # The URL carries a one-time ticket: keep it out of the logs.
+        access_log off;
+    }
+    location / { return 404; }
+}

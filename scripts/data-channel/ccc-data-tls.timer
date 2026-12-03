@@ -1,0 +1,11 @@
+# Claude Command Center (#29): a daily check as well, in case a change was missed.
+[Unit]
+Description=CCC direct data channel: daily certificate check
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=1d
+RandomizedDelaySec=1h
+
+[Install]
+WantedBy=timers.target

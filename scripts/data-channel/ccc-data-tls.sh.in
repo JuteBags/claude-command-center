@@ -1,0 +1,50 @@
+#!/bin/sh
+# Claude Command Center: copies the direct data channel's certificate into nginx (#29). Runs as root, from
+# ccc-data-tls.service (started by ccc-data-tls.path when CCC writes a new certificate, and daily by its timer).
+# Installed by scripts/box-install.sh --data-channel.
+#
+# It only copies two files and reloads nginx. It never writes nginx configuration. It refuses links, oversized
+# files, a key that isn't the certificate's, an expired certificate, or a name the site doesn't serve.
+# If `nginx -t` or the reload fails, it puts the previous files back and reloads them. Reload only, never restart.
+set -eu
+SRC='@CCC_TLS@'            # $CCC_HOME/tls of the CCC user (owner: @CCC_USER@)
+DST=/etc/ccc/data-tls
+NAME_RE='@NAME_RE@'        # the names the site file serves (an extended regex)
+log() { echo "ccc-data-tls: $*"; }
+
+for f in "$SRC" "$SRC/data.crt" "$SRC/data.key"; do
+  [ -e "$f" ] || { log "no certificate yet ($f)"; exit 0; }
+  [ -L "$f" ] && { log "refused: $f is a link"; exit 1; }
+  [ "$(stat -c %U "$f")" = '@CCC_USER@' ] || { log "refused: $f is not owned by @CCC_USER@"; exit 1; }
+done
+[ -f "$SRC/data.crt" ] && [ -f "$SRC/data.key" ] || { log "refused: not regular files"; exit 1; }
+[ "$(stat -c %s "$SRC/data.crt")" -le 65536 ] && [ "$(stat -c %s "$SRC/data.key")" -le 16384 ] || { log "refused: too big"; exit 1; }
+
+tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+umask 077
+cat "$SRC/data.crt" > "$tmp/data.crt"; cat "$SRC/data.key" > "$tmp/data.key"
+
+openssl x509 -in "$tmp/data.crt" -noout -checkend 0 >/dev/null || { log "refused: certificate unreadable or expired"; exit 1; }
+a=$(openssl x509 -in "$tmp/data.crt" -noout -pubkey | openssl sha256)
+b=$(openssl pkey -in "$tmp/data.key" -pubout | openssl sha256)
+[ "$a" = "$b" ] || { log "refused: the key is not the certificate's"; exit 1; }
+names=$(openssl x509 -in "$tmp/data.crt" -noout -ext subjectAltName | tr ',' '\n' | sed -n 's/^ *DNS://p')
+# Every name must be one the site serves (a certificate for ours plus another name is refused too).
+if [ -z "$names" ] || echo "$names" | grep -Evqx "$NAME_RE"; then log "refused: certificate names ($names) are not all served by the site"; exit 1; fi
+
+if cmp -s "$tmp/data.crt" "$DST/data.crt" && cmp -s "$tmp/data.key" "$DST/data.key"; then log "unchanged"; exit 0; fi
+
+install -d -m 700 -o root -g root "$DST"
+for f in data.crt data.key; do if [ -f "$DST/$f" ]; then cp -p "$DST/$f" "$DST/$f.prev"; fi; done
+install -m 600 -o root -g root "$tmp/data.crt" "$DST/data.crt.new"; mv -f "$DST/data.crt.new" "$DST/data.crt"
+install -m 600 -o root -g root "$tmp/data.key" "$DST/data.key.new"; mv -f "$DST/data.key.new" "$DST/data.key"
+
+restore() {
+  log "nginx refused the new certificate: putting the previous one back"
+  for f in data.crt data.key; do if [ -f "$DST/$f.prev" ]; then mv -f "$DST/$f.prev" "$DST/$f"; fi; done
+  if nginx -t -q; then systemctl reload nginx; fi
+  exit 1
+}
+nginx -t -q || restore
+systemctl reload nginx || restore
+log "installed the certificate for $names (until $(openssl x509 -in "$DST/data.crt" -noout -enddate | cut -d= -f2))"
