@@ -6,7 +6,7 @@ import type { AgentView } from '../types.ts';
 import { Skeleton } from './Skeleton.tsx';
 import { ago, byAttention, go, useSyncing, pendingLabel, waitLabel, prettyActivity, useTick, useVerbosity } from '../util.ts';
 import { Avatar } from './Avatar.tsx';
-import { ApprovalCard, DialogCard } from './Cards.tsx';
+import { NeedsList } from '@/ui/needs';
 import { Icon } from './Icon.tsx';
 import { Md } from './Md.tsx';
 import { enablePush, pushStatus, type PushStatus } from '../push.ts';
@@ -17,7 +17,6 @@ export function Inbox({ desktop, onNew, current }: { desktop: boolean; onNew: ()
   const agents = useStore((s) => s.agents);
   const approvals = useStore(pendingApprovals);
   const timeout = useStore((s) => s.config?.approvalTimeoutSec);
-  const byId = new Map(agents.map((a) => [a.id, a]));
 
   const waiting = [...approvals].sort((a, b) => a.createdAt - b.createdAt);
   const dialogs = agents.filter((a) => a.dialog && !approvals.some((p) => p.agentId === a.id))
@@ -29,25 +28,16 @@ export function Inbox({ desktop, onNew, current }: { desktop: boolean; onNew: ()
   const needCount = waiting.length + dialogs.length;
   const v = useVerbosity();
   const syncing = useSyncing();
-  const waitingAgents = agents.filter((a) => approvals.some((p) => p.agentId === a.id) || a.dialog)
-    .sort((a, b) => (a.needsSince ?? a.lastActive) - (b.needsSince ?? b.lastActive));
+  // Answers confirmed a moment ago stay visible as Done, even when nothing else waits.
+  const justDone = useStore((s) => s.recent.length > 0);
 
   if (syncing && !agents.length) return <div className="inbox"><Skeleton /></div>;
   return (
     <div className="inbox">
-      {needCount ? (
+      {needCount || justDone ? (
         <section aria-labelledby="h-needs">
           <h2 id="h-needs" className="sec-h">Needs you <span className="count num">{needCount}</span></h2>
-          {v === 'minimal' ? (
-            <div className="list">{waitingAgents.map((a) => (
-              <CountRow key={a.id} a={a} badge={waitLabel(a)} tone="need" />
-            ))}</div>
-          ) : (
-          <div className="stack">
-            {waiting.map((a, i) => <ApprovalCard key={a.id} a={a} agent={byId.get(a.agentId)} inInbox compact={v === 'normal'} hotkeys={desktop && i === 0 && !approvals.some((p) => p.agentId === current)} timeoutSec={timeout} />)}
-            {dialogs.map((a) => <DialogCard key={a.id + a.dialog!.key} agent={a} dialog={a.dialog!} inInbox />)}
-          </div>
-          )}
+          <NeedsList agents={agents} verbosity={v} hotkeysOn={desktop && !approvals.some((p) => p.agentId === current)} timeoutSec={timeout} />
         </section>
       ) : null}
 

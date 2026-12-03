@@ -32,7 +32,7 @@ export function App() {
   const demo = useStore((s) => s.demo);
   const host = useStore((s) => s.config?.hostLabel ?? s.host?.label ?? '');
   const approvals = useStore(pendingApprovals);
-  const dialogs = useStore((s) => s.agents.filter((a) => a.dialog && !s.approvals.some((p) => p.agentId === a.id && !s.answered[p.id])).length);
+  const dialogs = useStore((s) => s.agents.filter((a) => a.dialog && !s.approvals.some((p) => p.agentId === a.id && s.decisions[p.id]?.state !== 'sending')).length);
   const agentsCount = useStore((s) => s.agents.filter((a) => a.status !== 'closed').length);
   const needs = approvals.length + dialogs;
   const syncing = useSyncing();

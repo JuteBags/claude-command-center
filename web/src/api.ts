@@ -1,8 +1,8 @@
 // Talking to the daemon: REST for actions, one WebSocket for everything live.
-import { getState, setState, toast, upsertAgent, mergeChat, markKept } from './store.ts';
+import { getState, setState, toast, upsertAgent, mergeChat, markKept, RECENT_MS, type Decision, type DecisionKind, type Recent, type State } from './store.ts';
 import { readChat } from './chatdb.ts';
 import { reconcile, prepend } from './sync.ts';
-import type { AgentView, AuditRow, ChatItem, PermissionMode } from './types.ts';
+import type { AgentView, ApprovalView, AuditRow, ChatItem, PermissionMode } from './types.ts';
 import { demoApi, demoFileUrl, startDemo } from './demo.ts';
 import { isOutdated } from './update.ts';
 
@@ -90,6 +90,27 @@ async function act<T>(p: Promise<T>): Promise<T> {
   try { return await p; } catch (e: any) { if (e?.status !== 401) toast(shortError(e?.message), 'error'); throw e; }
 }
 
+/** The box confirmed an answer: it leaves the waiting list and shows as Done for a moment. `snap`: the approval as it
+ *  was when answered (the box's list may have dropped it already). Settled once: by this reply or by the list. */
+function settle(id: string, kind: DecisionKind, elsewhere = false, snap?: ApprovalView) {
+  setState((s) => {
+    if (!s.decisions[id]) return {};
+    const d = { ...s.decisions }; delete d[id];
+    const r = recentOf(s, id, kind, elsewhere, snap);
+    return { decisions: d, approvals: s.approvals.filter((a) => a.id !== id), recent: r ? [...s.recent.filter((x) => Date.now() - x.at < RECENT_MS), r] : s.recent };
+  });
+  pruneRecentSoon();
+}
+/** Done rows go once their moment is over (the Inbox re-renders when `recent` changes). */
+function pruneRecentSoon() { setTimeout(() => setState((s) => ({ recent: s.recent.filter((r) => Date.now() - r.at < RECENT_MS) })), RECENT_MS + 50); }
+const DONE_VERB: Record<DecisionKind, string> = { allow: 'Allowed', always: 'Always allowed', deny: 'Denied', answer: 'Answered' };
+function recentOf(s: State, id: string, kind: DecisionKind, elsewhere = false, snap?: ApprovalView): Recent | null {
+  const a = s.approvals.find((x) => x.id === id) ?? snap;
+  if (!a) return null;
+  const what = a.tool === 'AskUserQuestion' ? '' : ` ${a.tool === 'Bash' ? String(a.input?.command ?? a.summary) : a.summary}`;
+  return { id, agentId: a.agentId, agentName: a.agentName, text: elsewhere ? 'Already answered' : `${DONE_VERB[kind]}${what}`.slice(0, 160), at: Date.now() };
+}
+
 export const api = {
   create: (b: { name: string; cwd?: string; mode?: PermissionMode; model?: string | null; prompt?: string; mkdir?: boolean }) =>
     act(call<AgentView>('POST', '/api/agents', b)),
@@ -153,8 +174,7 @@ export const api = {
    * Answer Claude's question form (an approval whose tool is 'AskUserQuestion'; questions in approval.input.questions).
    * `answers`: { [question text]: chosen label, or labels joined with ", " for multiSelect, or free text for "Other" }.
    */
-  answerQuestions: (approvalId: string, answers: Record<string, string>) =>
-    act(call('POST', `/api/approvals/${enc(approvalId)}`, { decision: 'allow', answers })),
+  answerQuestions: (approvalId: string, answers: Record<string, string>) => api.decide(approvalId, 'allow', undefined, undefined, answers),
   /**
    * File actions in an agent's folder, or in the whole work folder with id = WORKSPACE.
    * Nothing is ever overwritten (409); 'trash' moves to the box's CCC trash (recoverable), never a hard delete.
@@ -218,14 +238,26 @@ export const api = {
   },
   pushTest: () => act(call('POST', '/api/push/test', {})),
 
-  /** Answer an approval. Hidden at once; brought back if the server refuses. */
-  async decide(id: string, decision: 'allow' | 'always' | 'deny', message?: string, interrupt?: boolean) {
-    setState((s) => ({ answered: { ...s.answered, [id]: true } }));
+  /**
+   * Answer an approval (or Claude's question form, with `answers`). It shows as sending until the box confirms; it is
+   * never hidden early. A refusal leaves it open as failed (nothing ran). A dropped connection leaves it 'unsure'
+   * until the box's next approvals list says whether it arrived. 410 = already answered (elsewhere, or an earlier try
+   * that did arrive), so a retry can never run anything twice.
+   */
+  async decide(id: string, decision: 'allow' | 'always' | 'deny', message?: string, interrupt?: boolean, answers?: Record<string, string>) {
+    const kind: DecisionKind = answers ? 'answer' : decision;
+    if (getState().decisions[id]?.state === 'sending') return;
+    const snap = getState().approvals.find((a) => a.id === id);
+    setState((s) => ({ decisions: { ...s.decisions, [id]: { kind, state: 'sending', at: Date.now() } } }));
     navigator.vibrate?.(12);
     try {
-      await act(call('POST', `/api/approvals/${enc(id)}`, { decision, message, interrupt }));
-    } catch {
-      setState((s) => { const a = { ...s.answered }; delete a[id]; return { answered: a }; });
+      await call('POST', `/api/approvals/${enc(id)}`, { decision, message, interrupt, ...(answers ? { answers } : {}) });
+      settle(id, kind, false, snap);
+    } catch (e: any) {
+      const status = typeof e?.status === 'number' ? e.status : 0;
+      if (status === 410) settle(id, kind, true, snap);
+      else if (status === 401) setState((s) => { const d = { ...s.decisions }; delete d[id]; return { decisions: d }; });
+      else setState((s) => (s.decisions[id] ? { decisions: { ...s.decisions, [id]: { kind, state: status >= 400 ? 'failed' : 'unsure', error: String(e?.message ?? ''), at: Date.now() } } } : {}));
     }
   },
 };
@@ -873,8 +905,12 @@ function onControl(m: any) {
     case 'agents': setState({ agents: gateAgents(m.agents) as AgentView[] }); break;
     case 'approvals': if (Array.isArray(m.approvals)) setState((s) => {
       const ids = new Set((m.approvals as { id: string }[]).map((a) => a?.id));
-      const answered = Object.fromEntries(Object.keys(s.answered).filter((k) => ids.has(k)).map((k) => [k, true as const]));
-      return { approvals: m.approvals, answered };
+      // An answer whose approval the box no longer lists has arrived (or the request ended some other way).
+      const decisions: State['decisions'] = {};
+      const gone: [string, Decision][] = [];
+      for (const [k, d] of Object.entries(s.decisions)) { if (ids.has(k)) decisions[k] = d; else if (d.state !== 'failed') gone.push([k, d]); }
+      if (gone.length) pruneRecentSoon();
+      return { approvals: m.approvals, decisions, recent: gone.length ? [...s.recent, ...gone.map(([k, d]) => recentOf(s, k, d.kind)).filter((r): r is Recent => !!r)] : s.recent };
     }); break;
     case 'host': setState({ host: m.host }); break;
     case 'limits': setState({ limits: m.limits ?? null }); break;
@@ -938,6 +974,7 @@ async function localNotify(p: any) {
   const actions: { action: string; title: string }[] = [];
   if (p.approvalId && p.answers) p.answers.slice(0, 2).forEach((a: any, i: number) => actions.push({ action: 'answer:' + i, title: String(a.label).slice(0, 30) }));
   else if (p.approvalId) actions.push({ action: 'allow', title: 'Allow' }, { action: 'deny', title: 'Deny' });
+  else if (p.denyId) actions.push({ action: 'deny', title: 'Deny' }); // risky: allowed only in the app, by holding
   else if (p.choices) for (const c of p.choices.slice(0, 2)) actions.push({ action: 'choice:' + c.index, title: String(c.label).slice(0, 30) });
   const opts: any = { body: p.body ?? '', tag: p.tag, renotify: !!p.urgent, requireInteraction: !!p.urgent, icon: '/icon-192.png', data: p, actions };
   try {

@@ -11,6 +11,8 @@ export interface PushPayload {
   tag: string;
   url: string;
   approvalId?: string;
+  /** A risky approval: the notification may deny it, never allow it. */
+  denyId?: string;
   /** For a mirrored Claude menu: answer straight from the notification (first two options). */
   agentId?: string;
   dialogKey?: string;

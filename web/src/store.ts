@@ -23,8 +23,14 @@ export interface State {
   chatSeq: Record<string, { epoch: string; seq: number }>;
   /** The server has older items of this chat than the page holds (#27: fetched when the owner scrolls up). */
   chatMore: Record<string, boolean>;
-  /** Approval ids answered locally, hidden until the server confirms (optimistic UI). */
-  answered: Record<string, true>;
+  /**
+   * Answers sent from this page, by approval id, until the box confirms them (docs/VISUAL.md rule 5: nothing says
+   * allowed or sent before that). 'sending': on its way. 'failed': the box refused it, nothing ran. 'unsure': the
+   * connection dropped, so it may or may not have arrived; the next approvals list from the box settles it.
+   */
+  decisions: Record<string, Decision>;
+  /** Answers the box confirmed in the last few seconds: the Inbox shows them as Done before the row goes. */
+  recent: Recent[];
   toasts: Toast[];
   demo: boolean;
   limits: Limits | null;
@@ -38,7 +44,7 @@ export interface State {
 
 let state: State = {
   conn: 'connecting', agents: [], approvals: [], host: null, config: null, bypassSkips: [], limits: null,
-  vapidPublicKey: null, pushSubscriptions: 0, chats: {}, chatSeq: {}, chatMore: {}, link: null, answered: {}, toasts: [], demo: false, cached: false, updateReady: false,
+  vapidPublicKey: null, pushSubscriptions: 0, chats: {}, chatSeq: {}, chatMore: {}, link: null, decisions: {}, recent: [], toasts: [], demo: false, cached: false, updateReady: false,
 };
 
 // ---- the last view, kept on this device so a cold start or a resume never shows an empty screen ----
@@ -123,6 +129,8 @@ const cleanItems = (v: unknown): ChatItem[] | null => (arr(v) ? v.filter((i) => 
 function clean(p: Partial<State>, prev: State): Partial<State> {
   const out: Partial<State> = { ...p };
   if ('agents' in p) { if (p.agents === prev.agents) { /* unchanged */ } else if (arr(p.agents)) out.agents = p.agents.map((a) => (prev.agents.includes(a) ? a : cleanAgent(a))).filter((a): a is AgentView => !!a); else delete out.agents; }
+  if ('decisions' in p && !isObj(p.decisions)) delete out.decisions;
+  if ('recent' in p && !arr(p.recent)) delete out.recent;
   if ('approvals' in p) { if (arr(p.approvals)) out.approvals = p.approvals.filter((a) => isObj(a) && typeof a.id === 'string'); else delete out.approvals; }
   if ('chats' in p) {
     if (!isObj(p.chats)) delete out.chats;
@@ -134,7 +142,6 @@ function clean(p: Partial<State>, prev: State): Partial<State> {
   }
   if ('toasts' in p && !arr(p.toasts)) delete out.toasts;
   if ('bypassSkips' in p && !arr(p.bypassSkips)) out.bypassSkips = [];
-  if ('answered' in p && !isObj(p.answered)) delete out.answered;
   if ('chatSeq' in p && !isObj(p.chatSeq)) delete out.chatSeq;
   if ('chatMore' in p && !isObj(p.chatMore)) delete out.chatMore;
   if ('config' in p && p.config !== null && !isObj(p.config)) delete out.config;
@@ -200,7 +207,13 @@ export function mergeChat(id: string, added: ChatItem[], updated: ChatItem[], at
   });
 }
 
-/** Approvals still waiting, minus the ones answered here a moment ago. */
-export const pendingApprovals = (s: State) => s.approvals.filter((a) => !s.answered[a.id]);
+/** Approvals still waiting on you: everything the box lists, minus answers on their way from this page. */
+export const pendingApprovals = (s: State) => s.approvals.filter((a) => s.decisions[a.id]?.state !== 'sending');
+
+export type DecisionKind = 'allow' | 'always' | 'deny' | 'answer';
+export interface Decision { kind: DecisionKind; state: 'sending' | 'failed' | 'unsure'; error?: string; at: number }
+export interface Recent { id: string; agentId: string; agentName: string; text: string; at: number }
+/** How long a confirmed answer stays visible as Done. */
+export const RECENT_MS = 3500;
 
 hydrate();
