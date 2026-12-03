@@ -7,8 +7,10 @@
 // - Anything that fails to compile or to render falls back to Md: never a blank or broken bubble.
 // - CCC's own touches carry over: images and file links (through the daemon), artifact links, file chips,
 //   @mentions, code blocks, tables.
-// - Scoped on purpose (the owner accepted that MDX runs code; this keeps it to the agent's own words):
-//   no imports/exports, no <script>/<iframe>/<style>/<form>…, no on* handlers, no javascript: URLs.
+// - A reply is data, never code (scrub() in mdx-core.ts): no {expressions}, no imports/exports, no
+//   <script>/<iframe>/<style>/<form>…, no on* handlers, no javascript: URLs; attributes are plain strings, and
+//   `style={{…}}` only with literal values. An agent can be talked into echoing anything it read, so nothing
+//   in a reply may run in the owner's signed-in page.
 import { Children, Component, cloneElement, isValidElement, useEffect, useState, type ComponentType, type ReactNode } from 'react';
 import * as runtime from 'react/jsx-runtime';
 import { Md, Img, Link, inline } from './Md.tsx';

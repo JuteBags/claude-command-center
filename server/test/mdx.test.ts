@@ -64,3 +64,26 @@ test('GFM tables still work under MDX; a broken reply fails to compile (the page
   await assert.rejects(evaluate('<Ok>never closed', { ...(runtime as any), development: false }));
   await assert.rejects(evaluate('a <span>{unbalanced</span>', { ...(runtime as any), development: false }));
 });
+
+test('a reply is data, never code: {expressions} and code in attributes are taken out (tester, #26)', async () => {
+  const g = globalThis as any;
+  delete g.__mdxRan;
+  const h = await html([
+    '<Ok>expr</Ok> {(globalThis.__mdxRan = "yes", "")} text',
+    '',
+    '{globalThis.__mdxRan = "flow"}',
+    '',
+    '<span title={(globalThis.__mdxRan = "attr", "t")} style={{ color: (globalThis.__mdxRan = "style", "red") }}>a</span>',
+    '',
+    '<span style={{ background: "url(https://evil.example/t.png)" }}>b</span> <span style={{ color: "var(--live)", fontWeight: 600 }}>c</span>',
+  ].join('\n'));
+  assert.equal(g.__mdxRan, undefined);
+  assert.match(h, /<span class="mdx-tag mdx-ok">expr<\/span>/);
+  assert.match(h, /text/);
+  assert.doesNotMatch(h, /evil\.example|title=/);
+  assert.match(h, /<span style="color:var\(--live\);font-weight:600">c<\/span>/);
+});
+
+test('lowercase theme tags work too (<ok> is <Ok>)', async () => {
+  assert.match(await html('<ok>lower ok</ok>'), /<span class="mdx-tag mdx-ok">lower ok<\/span>/);
+});
