@@ -129,7 +129,7 @@ export function App() {
       <LimitsBar compact />
       <div className="topbar-actions">
         {desktop ? <button className="icon-btn" onClick={() => setSheet('palette')} aria-label="Go to (Ctrl K)" title="Go to  ⌘K"><Icon name="search" size={19} /></button> : null}
-        <a className={`btn small notes-btn ${tab === 'notes' ? 'on' : ''}`} href="#/notes" onClick={pickTab('notes')} aria-current={tab === 'notes' ? 'page' : undefined}><Icon name="note" size={16} />Notes</a>
+        <a className={`btn small notes-btn ${desktop ? '' : 'icon-only'} ${tab === 'notes' ? 'on' : ''}`} href="#/notes" aria-label="Notes" title="Notes" onClick={pickTab('notes')} aria-current={tab === 'notes' ? 'page' : undefined}><Icon name="note" size={desktop ? 16 : 20} />{desktop ? 'Notes' : null}</a>
         <button className="btn primary small" onClick={openNew} title="New agent  N"><Icon name="plus" size={16} />New</button>
       </div>
     </header>

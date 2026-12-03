@@ -79,7 +79,8 @@ function NoteView({ slug }: { slug: string }) {
   const [missing, setMissing] = useState<string | null>(null);
   const [text, setText] = useState('');
   const [editing, setEditing] = useState(() => sessionStorage.getItem(`ccc.note.edit.${slug}`) === '1');
-  const [saving, setSaving] = useState<'saved' | 'unsaved' | 'saving'>('saved');
+  // Only 'saving' is state; "not saved yet" is worked out from the text (no setState on every keystroke).
+  const [saving, setSaving] = useState(false);
   const [conflict, setConflict] = useState<{ text: string; hash: string } | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [rec, setRec] = useState<Rec | null>(null);
@@ -104,21 +105,21 @@ function NoteView({ slug }: { slug: string }) {
   const flush = useCallback(async (): Promise<boolean> => {
     const t = textRef.current;
     if (t === saved.current.text) return true;
-    setSaving('saving');
+    setSaving(true);
     try {
       const r = await notesApi.save(slug, t, saved.current.hash);
       saved.current = { text: t, hash: r.hash };
-      setSaving(textRef.current === t ? 'saved' : 'unsaved');
+      setSaving(false);
       return true;
     } catch (e: any) {
-      if (e?.status === 409 && e.data) { setConflict({ text: e.data.text, hash: e.data.hash }); setSaving('unsaved'); return false; }
-      toast(`Not saved: ${e?.message ?? 'error'}`, 'error'); setSaving('unsaved'); return false;
+      setSaving(false);
+      if (e?.status === 409 && e.data) { setConflict({ text: e.data.text, hash: e.data.hash }); return false; }
+      toast(`Not saved: ${e?.message ?? 'error'}`, 'error'); return false;
     }
   }, [slug]);
   // Saves itself: shortly after typing stops, when the page is hidden, and when leaving the note.
   useEffect(() => {
     if (text === saved.current.text || conflict) return;
-    setSaving('unsaved');
     const t = setTimeout(() => { void flush(); }, 700);
     return () => clearTimeout(t);
   }, [text, flush, conflict]);
@@ -231,7 +232,7 @@ function NoteView({ slug }: { slug: string }) {
     <div className="notes note-view">
       <header className="note-head">
         <a className="icon-btn" href="#/notes" aria-label="All notes"><Icon name="back" size={20} /></a>
-        <span className="note-state faint small" aria-live="polite">{saving === 'saving' ? 'Saving…' : saving === 'unsaved' ? 'Not saved yet' : 'Saved'}</span>
+        <span className="note-state faint small" aria-live="polite">{saving ? 'Saving…' : text !== saved.current.text ? 'Not saved yet' : 'Saved'}</span>
         <button className={`btn small ${editing ? 'primary' : ''}`} onClick={() => { if (editing) void flush(); setEditing(!editing); }}>{editing ? <><Icon name="check" size={16} />Done</> : <><Icon name="edit" size={16} />Edit</>}</button>
         <button className="icon-btn" onClick={removeNote} aria-label="Delete note" title="Delete note"><Icon name="trash" size={19} /></button>
       </header>

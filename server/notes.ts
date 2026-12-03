@@ -358,5 +358,5 @@ export function referenced(text: string): NoteSummary[] {
 }
 
 export function referenceNote(notes: NoteSummary[]): string {
-  return `(Notes referred to: ${notes.map((n) => `#${n.slug} "${n.title}" is the folder ${n.dir}: the text is note.md, attachments are in media/, recordings and their transcripts in voice/`).join('; ')}. Read what you need from there. To add to a note, run \`ccc note add <name> <text>\`.)`;
+  return `(Notes referred to: ${notes.map((n) => `#${n.slug} "${n.title}" is the folder ${n.dir}: note.md is the text, with the recordings' transcripts in it; attachments are in media/, recordings in voice/`).join('; ')}. Open them with your Read tool: that folder needs no permission. To add to a note, use the CCC note command from your instructions.)`;
 }

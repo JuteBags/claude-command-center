@@ -460,7 +460,7 @@ export class AgentManager extends EventEmitter {
     // Notes (#21): the owner's notes folder is readable without a prompt in every mode (--add-dir), and the
     // agent knows how to find and add to them. Only the notes folder: never the rest of CCC_HOME (secrets).
     const cli = `'${process.execPath}' '${path.resolve(import.meta.dirname, '..', 'bin', 'ccc.mjs')}'`;
-    const notesNote = `The owner keeps notes in CCC: one folder per note in ${NOTES_DIR} (note.md is the text, media/ the attachments, voice/ the recordings with their transcripts). "#name" in a message refers to the note in the folder of that name. When the owner asks you to save something to their notes, use this CCC's command line (CCC=${cli}): \`$CCC note new "<title>" "<text>"\` for a new note, \`$CCC note add <name> "<text>"\` to add to one (\`-\` as the text reads it from stdin), \`$CCC note list\` to see them.`;
+    const notesNote = `The owner keeps notes in CCC: one folder per note in ${NOTES_DIR} (note.md is the text, media/ the attachments, voice/ the recordings with their transcripts). "#name" in a message refers to the note in the folder of that name. When the owner asks you to save something to their notes, run this CCC's command line exactly as written (with node): \`${cli} note add <name> "<text>"\` adds to a note (\`-\` as the text reads it from stdin), \`${cli} note new "<title>" "<text>"\` makes a new one, \`${cli} note list\` lists them.`;
     try { fs.mkdirSync(NOTES_DIR, { recursive: true, mode: 0o700 }); args.push('--add-dir', NOTES_DIR); } catch { /* no notes folder: no access */ }
     args.push('--append-system-prompt', [this.cfg.appendSystemPrompt, teamNote, notesNote].filter(Boolean).join('\n\n'));
     if (row.model) args.push('--model', row.model);
