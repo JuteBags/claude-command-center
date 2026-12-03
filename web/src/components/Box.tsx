@@ -5,7 +5,7 @@ import { usePing } from './Ping.tsx';
 import { disablePush, enablePush, pushStatus, type PushStatus } from '../push.ts';
 import { toast, useStore } from '../store.ts';
 import type { AuditRow } from '../types.ts';
-import { ago, bytes, setVerbosity, setVoiceCap, setVoiceSilence, shortPath, useVerbosity, useVoiceCap, useVoiceSilence } from '../util.ts';
+import { ago, bytes, setSolidChrome, useSolidChrome, setVerbosity, setVoiceCap, setVoiceSilence, shortPath, useVerbosity, useVoiceCap, useVoiceSilence } from '../util.ts';
 import { CAP_CHOICES, SILENCE_CHOICES } from '../silence.ts';
 import { Icon } from './Icon.tsx';
 import { SecuritySection } from './Security.tsx';
@@ -213,6 +213,7 @@ export function Box() {
   const verbosity = useVerbosity();
   const silence = useVoiceSilence();
   const cap = useVoiceCap();
+  const solid = useSolidChrome();
 
   useEffect(() => {
     void pushStatus().then(setPush).catch(() => setPush('unsupported'));
@@ -240,6 +241,12 @@ export function Box() {
               : 'Full commands, diffs and replies everywhere.'}
             {' '}This device only.
           </p>
+          <p>Bars</p>
+          <div className="seg fit" role="radiogroup" aria-label="Top and bottom bars">
+            <button role="radio" aria-checked={!solid} onClick={() => setSolidChrome(false)}>Frosted glass</button>
+            <button role="radio" aria-checked={solid} onClick={() => setSolidChrome(true)}>Solid</button>
+          </div>
+          <p className="faint small">Solid bars are easier to read in bright light and lighter on older phones. This device only.</p>
         </div>
       </section>
 

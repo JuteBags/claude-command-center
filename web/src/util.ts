@@ -167,6 +167,21 @@ export function changes(items: ChatItem[]) {
 
 
 
+// ---------- solid chrome (per device): opaque bars instead of frosted glass (docs/VISUAL.md "Fallback") ----------
+const chromeSubs = new Set<() => void>();
+export function getSolidChrome(): boolean {
+  try { return localStorage.getItem('ccc.chrome') === 'solid'; } catch { return false; }
+}
+/** Applies the class at once; call with no argument at start-up. */
+export function setSolidChrome(on?: boolean) {
+  if (on !== undefined) { try { if (on) localStorage.setItem('ccc.chrome', 'solid'); else localStorage.removeItem('ccc.chrome'); } catch { /* private mode */ } }
+  document.documentElement.classList.toggle('solid-chrome', getSolidChrome());
+  chromeSubs.forEach((f) => f());
+}
+export function useSolidChrome(): boolean {
+  return useSyncExternalStore((f) => { chromeSubs.add(f); return () => { chromeSubs.delete(f); }; }, getSolidChrome);
+}
+
 // ---------- verbosity (per device): how much detail the lists and cards show ----------
 export type Verbosity = 'minimal' | 'normal' | 'detailed';
 const vSubs = new Set<() => void>();
@@ -221,7 +236,7 @@ export function pendingLabel(approvals: number, question: boolean) {
 /** What an agent waits on, in bare counts: "1 permission · 2 questions". Claude's question forms count as questions. */
 export function waitLabel(a: { id: string; dialog?: unknown }): string {
   const s = getStateForLabels();
-  const mine = s.approvals.filter((p) => p.agentId === a.id && !s.answered[p.id]);
+  const mine = s.approvals.filter((p) => p.agentId === a.id && s.decisions[p.id]?.state !== 'sending');
   const held = !mine.length && !!(a.dialog as { held?: unknown } | null | undefined)?.held;
   const q = mine.filter((p) => p.tool === 'AskUserQuestion').length + (a.dialog && !mine.length && !held ? 1 : 0);
   const perms = mine.length - mine.filter((p) => p.tool === 'AskUserQuestion').length;

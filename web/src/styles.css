@@ -3,18 +3,18 @@
    amber = needs you, blue = working, green = new result. Agents carry their own hue on their tile. */
 
 :root {
-  --ground: #050506;     /* main canvas (under the backdrop layer) */
-  --side: #0e0f11;       /* list column, segmented controls */
-  --surface: #17181b;    /* cards: matte graphite */
-  --raised: #232428;     /* nested panels, inputs */
-  --hover: #1d1e21;
-  --border: #2a2b2f;
-  --border-strong: #3b3c41;
+  --ground: #0e0f11;     /* main canvas (under the backdrop layer): graphite, not flat black */
+  --side: #131417;       /* list column, segmented controls */
+  --surface: #1c1d21;    /* cards: matte graphite, a step above the field */
+  --raised: #28292e;     /* nested panels, inputs */
+  --hover: #222327;
+  --border: #2f3035;
+  --border-strong: #404147;
   --term-bg: #0a0a0b;
 
   --text: #f3f2ee;
   --muted: #b4b5b9;
-  --faint: #a6a7ac;
+  --faint: #b0b1b6;
 
   --accent: #eeeae2;     /* pearl: the one primary action, focus, active tab */
   --accent-ink: #0a0a0b;
@@ -43,7 +43,7 @@
   --ease: cubic-bezier(.2, .8, .2, 1);
   --safe-b: env(safe-area-inset-bottom, 0px);
   --safe-t: env(safe-area-inset-top, 0px);
-  --glass: rgba(12, 12, 14, .9); --glass-bf: blur(30px) saturate(140%); --solid: #18191c;
+  --glass: rgba(18, 19, 22, .65); --glass-bf: blur(30px) saturate(140%); --solid: #18191c;
   --glass-edge: inset 0 1px 0 rgba(255, 255, 255, .10), 0 0 0 1px rgba(255, 255, 255, .06);
   color-scheme: dark;
 }
@@ -83,7 +83,7 @@ p { margin: 0; }
 .btn:hover:not(:disabled) { background: #444139; }
 .btn:active:not(:disabled) { transform: scale(.97); }
 .btn.primary { background: var(--accent); color: var(--accent-ink); }
-.btn.primary:hover:not(:disabled) { background: #e3876a; }
+.btn.primary:hover:not(:disabled) { background: #fff; }
 .btn.ghost { background: transparent; color: var(--muted); }
 .btn.ghost:hover:not(:disabled) { background: var(--hover); color: var(--text); }
 .btn.small { height: 32px; padding: 0 12px; font-size: 13px; }
@@ -796,6 +796,8 @@ textarea:focus, input:not([type="checkbox"]):focus { border-color: var(--border-
   /* while typing, a docked request shrinks to its title so the conversation stays visible */
   .dock:has(.composer textarea:focus) > .card > :not(.ap-head):not(.dlg-title):not(.card-who) { display: none; }
   .dock:has(.composer textarea:focus) > .card { padding-bottom: 12px; }
+  /* Typing: a docked decision keeps only its title line, so the chat stays visible above the keyboard. */
+  .dock:has(.composer textarea:focus) > .decision-dock section > :not(:first-child) { display: none; }
   .dock > .card { max-height: 52dvh; }
 }
 
@@ -865,6 +867,37 @@ textarea:focus, input:not([type="checkbox"]):focus { border-color: var(--border-
 .wz-summary { display: flex; align-items: center; gap: 14px; padding: 12px 16px; border-radius: 14px; background: var(--side); text-align: left; font-size: 14px; min-width: 0; }
 .wz-summary > span { min-width: 0; }
 .wz-edit { display: flex; flex-direction: column; gap: 12px; padding: 4px 2px; }
+
+/* ---- New agent (swap 5): a frosted bottom sheet, and the pearl pill that opens it ---- */
+/* The blur goes through a variable: Lightning CSS would otherwise keep only the -webkit- half of the pair. */
+.sheet-glass {
+  --sheet-bf: blur(32px) saturate(140%);
+  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='3' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 1 0 0 0 0 1 0 0 0 0 1 0 0 0 .22 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E"), rgba(22, 23, 26, .78); background-size: 140px, auto;
+  -webkit-backdrop-filter: var(--sheet-bf); backdrop-filter: var(--sheet-bf);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .10), 0 0 0 1px rgba(255, 255, 255, .06), 0 -16px 48px rgba(0, 0, 0, .5);
+}
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) { .sheet-glass { background: var(--solid); } }
+@media (prefers-reduced-transparency: reduce) { .sheet-glass { -webkit-backdrop-filter: none; backdrop-filter: none; background: var(--solid); } }
+html.solid-chrome .sheet-glass { -webkit-backdrop-filter: none; backdrop-filter: none; background: var(--solid); }
+.new-task:focus-visible { outline: none; border-color: rgba(255, 255, 255, .24); }
+.new-task { font-size: 16px; line-height: 1.5; min-height: 116px; padding: 12px 14px; border-radius: 18px; background: rgba(0, 0, 0, .28); border-color: rgba(255, 255, 255, .08); }
+.new-sheet .wz-summary { background: rgba(255, 255, 255, .05); }
+.new-sheet .wz-option { background: rgba(255, 255, 255, .06); }
+.new-sheet .wz-option.ghost { background: transparent; }
+.new-sheet .spin { margin-right: 4px; }
+/* Thumb zone (docs/VISUAL.md rule 1): bottom right, just above the tab bar; aligned to the bar where it is centred. */
+.new-pill {
+  position: fixed; z-index: 11; right: max(16px, calc(50% - 280px + 16px)); bottom: calc(78px + var(--safe-b));
+  display: inline-flex; align-items: center; gap: 8px; height: 52px; padding: 0 20px 0 16px; border-radius: 999px;
+  background: var(--accent); color: var(--accent-ink); font-size: 16px; font-weight: 680; letter-spacing: -.01em;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .7), 0 10px 28px rgba(0, 0, 0, .5), 0 0 0 1px rgba(0, 0, 0, .25);
+  transition: transform .14s var(--ease), background .14s var(--ease);
+}
+.new-pill:hover { background: #fff; }
+.new-pill:active { transform: scale(.97); }
+@media (prefers-reduced-motion: reduce) { .new-pill { transition: background .14s; } .new-pill:active { transform: none; } }
+/* The last rows scroll clear of the pill. */
+.app.phone .main.scroll.t-inbox, .app.phone .main.scroll.t-agents { padding-bottom: calc(150px + var(--safe-b)); }
 .wz-foot { padding: 12px 0 calc(16px + var(--safe-b)); display: flex; flex-direction: column; gap: 10px; }
 .wz-where b { color: var(--muted); font-weight: 600; }
 .wz-typepath { display: flex; flex-direction: column; gap: 12px; }
@@ -1033,7 +1066,7 @@ textarea:focus, input:not([type="checkbox"]):focus { border-color: var(--border-
 .limits:not(.compact) .lim-bar { flex: 1; width: auto; height: 6px; }
 .lim-bar span { display: block; height: 100%; border-radius: 3px; background: var(--muted); }
 .limit.warm .lim-bar span { background: var(--need); } .limit.hot .lim-bar span { background: var(--bad); }
-.limit.warm .lim-v { color: var(--need); } .limit.hot .lim-v { color: var(--bad); }
+.limit.warm .lim-v { color: var(--need); } .limit.hot .lim-v { color: #ff9f97; } /* red text stays AA on glass */
 .limits.compact .lim-bar { width: 34px; height: 4px; }
 .limits.compact .lim-v { font-size: 11.5px; }
 .limits.compact .lim-k { min-width: 0; font-size: 11px; }
@@ -1154,8 +1187,6 @@ button.peer-name:hover { text-decoration: underline; }
 @media (max-width: 359px) { .app.phone .topbar .brand-name { display: none; } }
 /* Room for the chip on a phone: the usage numbers never shrink (the bars do, then go), "New" is a round + . */
 .topbar .limits.compact .lim-k, .topbar .limits.compact .lim-v { flex: none; }
-.app.phone .topbar .new-btn { width: 34px; height: 34px; padding: 0; justify-content: center; border-radius: 50%; }
-.app.phone .topbar .new-btn .new-word { display: none; }
 .ping-chip { gap: 4px; padding: 0 7px 0 6px; }
 .ping-unit { font-size: 10px; font-weight: 500; color: var(--faint); }
 
@@ -1190,12 +1221,15 @@ body::after { content: ''; position: fixed; inset: 0; z-index: -2; pointer-event
   background: radial-gradient(85% 38% at 50% -4%, rgba(255,255,255,.13), transparent 70%),
     radial-gradient(60% 40% at 105% 55%, rgba(255,255,255,.05), transparent 70%),
     repeating-linear-gradient(90deg, rgba(255,255,255,.016) 0 1px, transparent 1px 3px),
-    linear-gradient(180deg, #0C0C0E, #050506 60%); }
+    linear-gradient(112deg, transparent 16%, rgba(255,255,255,.045) 26%, transparent 36%, transparent 56%, rgba(255,255,255,.032) 65%, transparent 75%),
+    linear-gradient(180deg, #1a1b1f, #131417 45%, #0f1013); }
 body::before { content: ''; position: fixed; inset: 0; z-index: -1; pointer-events: none; opacity: .07; background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='3' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 1 0 0 0 0 1 0 0 0 0 1 0 0 0 .9 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E"); background-size: 180px; }
 .agent { background: transparent; }
 .side { border-right-color: var(--border); }
-/* frosted chrome. The tint alone keeps text behind a bar unreadable (about 1.4:1) where the blur isn't drawn: some
-   renderers skip it (headless Chromium at 2x skips part of it, even on a plain page). */
+/* Frosted chrome: a 60% graphite tint under a 30px blur. Phones composite on the GPU, which draws the blur at every
+   pixel density (checked at 1x/2x/3x with GPU compositing; only Chromium's software path skips it at 2x+, which is
+   what headless tests use by default). Solid chrome (Settings, or the device asking for less transparency) and
+   browsers without backdrop-filter get opaque bars instead. */
 .app.phone .topbar, .app.phone .tabbar, .tabs, .composer {
   background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='3' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 1 0 0 0 0 1 0 0 0 0 1 0 0 0 .22 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E"), var(--glass); background-size: 140px, auto;
   -webkit-backdrop-filter: var(--glass-bf); backdrop-filter: var(--glass-bf); box-shadow: var(--glass-edge);
@@ -1210,6 +1244,9 @@ body::before { content: ''; position: fixed; inset: 0; z-index: -1; pointer-even
 }
 @media (prefers-reduced-transparency: reduce) {
   .app.phone .topbar, .app.phone .tabbar, .tabs, .composer { -webkit-backdrop-filter: none; backdrop-filter: none; background: var(--solid); }
+}
+html.solid-chrome .app.phone .topbar, html.solid-chrome .app.phone .tabbar, html.solid-chrome .tabs, html.solid-chrome .composer {
+  -webkit-backdrop-filter: none; backdrop-filter: none; background: var(--solid);
 }
 /* "Update ready": the box runs a newer CCC than this page */
 .update-chip { flex: none; height: 30px; padding: 0 12px; border-radius: var(--r-ctl); background: var(--accent); color: var(--accent-ink); font-size: 13px; font-weight: 600; }
