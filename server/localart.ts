@@ -71,6 +71,8 @@ export function localArtifacts(transcript: string | null, cwd: string, work: str
   const found = new Map<string, LocalArtifact['via']>();
   const dirs = new Set<string>();
   let since = Infinity;
+  const dirMemo = new Map<string, boolean>();
+  const isDir = (d: string) => { let v = dirMemo.get(d); if (v === undefined) { try { v = fs.statSync(d).isDirectory(); } catch { v = false; } dirMemo.set(d, v); } return v; };
   // Claude Code's shell keeps the folder a command cd'd into for the next one: relative paths are from there.
   let shell = cwd;
   const consider = (p: string, base: string, via: LocalArtifact['via']) => {
@@ -99,6 +101,16 @@ export function localArtifacts(transcript: string | null, cwd: string, work: str
           for (const m of cmd.matchAll(CD)) { shell = path.resolve(cds.at(-1) ?? start, home(unq(m[1]))); cds.push(shell); }
           dirs.add(start);
           for (const d of cds) dirs.add(d);
+          // Folders a command names without a file in them (`mv brief.html briefs/2026/December/`): looked through too.
+          let words = 0;
+          const moves = /\b(mv|cp|mkdir|rsync|install)\b/.test(cmd);
+          for (const w of cmd.split(/[\s;&|()<>=]+/)) {
+            if (!w || w.startsWith('-') || !/^[~\w./@+,-]+$/.test(unq(w)) || (!w.includes('/') && !moves) || ++words > 300) continue;
+            for (const b of [start, ...cds]) {
+              const d = path.resolve(b, home(unq(w)));
+              if (d !== b && !dirs.has(d) && inRoots(d) && isDir(d)) dirs.add(d);
+            }
+          }
           for (const m of cmd.matchAll(PATHS)) {
             if (m[0].startsWith('/') || m[0].startsWith('~')) consider(m[0], cwd, 'shell');
             else for (const b of [start, ...cds]) consider(m[0], b, 'shell');

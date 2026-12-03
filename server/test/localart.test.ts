@@ -83,3 +83,11 @@ test('an agent working in a home folder: nothing from dot-folders or secrets, un
   for (const f of [secrets, key, cfgNotes, sshPic, env, dotPage, envWritten, keyPage, idPng]) assert.ok(!got.includes(path.relative(h, f)), f);
   void ok; void scanned;
 });
+
+test('the owner\'s case: made at the top, then moved into a dated folder named only as a folder', () => {
+  const c = path.join(tmp, 'owner'); fs.mkdirSync(path.join(c, 'briefs', '2026', 'December'), { recursive: true });
+  fs.writeFileSync(path.join(c, 'briefs', '2026', 'December', 'brief.html'), '<h1>Brief</h1>');
+  const t = path.join(tmp, 'owner.jsonl');
+  fs.writeFileSync(t, [rec('user', 'brief'), tool('Bash', { command: `python3 -c "open('brief.html','w').write('<h1>Brief</h1>')" && mkdir -p briefs/2026/December && mv brief.html briefs/2026/December/` })].join('\n') + '\n');
+  assert.deepEqual(localArtifacts(t, c, path.join(tmp, 'nowork')).map((a) => path.relative(c, a.path)), ['briefs/2026/December/brief.html']);
+});
