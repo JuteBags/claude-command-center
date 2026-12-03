@@ -1168,3 +1168,7 @@ button.peer-name:hover { text-decoration: underline; }
 /* #49: the app is pinned to the visual viewport (viewport.ts sets --vvh/--vvt): with the keyboard open, the header
    stays at the top and the composer just above the keyboard; the document never scrolls under them. */
 .app { position: fixed; left: 0; right: 0; top: 0; height: var(--vvh, 100dvh); transform: translateY(var(--vvt, 0px)); }
+/* Sheets are portaled to <body>, outside .app: they follow the visual viewport the same way. */
+.scrim { top: var(--vvt, 0px); bottom: auto; height: var(--vvh, 100%); }
+.sheet { max-height: calc(var(--vvh, 100dvh) * .92); }
+@media (max-width: 899px) { .sheet.full { height: var(--vvh, 100dvh); max-height: var(--vvh, 100dvh); } }
