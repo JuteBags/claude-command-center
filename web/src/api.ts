@@ -201,6 +201,13 @@ export const api = {
   /** Start the update (git pull + box-install). The service restarts; the app reconnects by itself. */
   startUpdate: () => act(call<{ ok: boolean; note: string }>('POST', '/api/update', {})),
   updateLog: () => call<{ log: string }>('GET', '/api/update/log'),
+  /** The box's short name (#45); empty = the machine's own name. Shown at once everywhere. */
+  setBoxLabel: async (label: string) => {
+    const r = await act(call<{ ok: boolean; hostLabel: string }>('POST', '/api/box/label', { label }));
+    const s = getState();
+    setState({ config: s.config ? { ...s.config, hostLabel: r.hostLabel } : s.config, host: s.host ? { ...s.host, label: r.hostLabel } : s.host });
+    return r.hostLabel;
+  },
   pushTest: () => act(call('POST', '/api/push/test', {})),
 
   /** Answer an approval. Hidden at once; brought back if the server refuses. */
@@ -231,6 +238,8 @@ const PING_MS = 5000, DEAD_MS = 20000;
 const CONNECT_MS = 25000;
 /** Round trip of the slowest channel lately (ms), from ping → pong. */
 let rtt = 0;
+/** The round trip as shown (the ping chip): a smoothed recent value. `rtt` above holds its peaks, for timeouts. */
+let rttShown = 0;
 const deadAfter = () => Math.max(DEAD_MS, 4 * rtt);
 
 class Channel {
@@ -328,7 +337,7 @@ class Channel {
       if (this.ws !== w) return;
       this.lastMsg = Date.now();
       let m: any; try { m = JSON.parse(ev.data); } catch { return; }
-      if (m?.type === 'pong' && typeof m.t === 'number') { const r = Date.now() - m.t; if (r >= 0 && r < 60000) rtt = Math.max(r, rtt * 0.8); }
+      if (m?.type === 'pong' && typeof m.t === 'number') { const r = Date.now() - m.t; if (r >= 0 && r < 60000) { rtt = Math.max(r, rtt * 0.8); rttShown = rttShown ? rttShown * 0.6 + r * 0.4 : r; } }
       if (!m || typeof m !== 'object' || m.type === 'pong' || m.type === 'hello') return;
       try { this.onMsg(m); } catch (e) { console.error('[ccc] bad frame', m?.type, e); }
     };
@@ -403,7 +412,7 @@ const direct = new Channel(directUrl, (m) => {
   directFails = 0; directBackoff = 0; directOffUntil = 0;
   try { localStorage.removeItem(DIRECT_OFF_KEY); } catch { /* blocked */ }
   // A background try that worked: the channels move over from their Funnel sockets now, not before.
-  if (!directOn) { directOn = true; rtt = 0; control.setRelay(direct); chatCh.setRelay(direct); termCh.setRelay(direct); }
+  if (!directOn) { directOn = true; rtt = 0; rttShown = 0; control.setRelay(direct); chatCh.setRelay(direct); termCh.setRelay(direct); }
   if (getState().link !== 'direct') setState({ link: 'direct' });
   wakeDirectWaiters();
   control.relayOpen(); chatCh.relayOpen(); termCh.relayOpen();
@@ -430,10 +439,12 @@ function probeDirect() {
   direct.start();
 }
 /** Forget the wait and try direct now (the Connection card was tapped, the network changed, the app came back). */
-function retryDirect(why: 'tap' | 'net' | 'visible') {
+function retryDirect(why: 'tap' | 'online' | 'net' | 'visible') {
   if (directOn || getState().demo || !getState().config?.direct) return;
   if (why !== 'tap' && directOffWhy !== 'fail') return; // "off" lasts until the server says otherwise, or a tap
-  if (why === 'visible' && Date.now() - directTriedAt < 30_000) return;
+  // `connection` change also fires when the browser's speed estimate moves, not only on a new network: at most one
+  // try per 30 s from it (and from coming back), so a network that blocks direct isn't probed more than the backoff.
+  if ((why === 'visible' || why === 'net') && Date.now() - directTriedAt < 30_000) return;
   if (why === 'tap') { directBackoff = 0; if (direct.wanted) { direct.kick(); return; } }
   else if (direct.wanted) return; // a try is under way
   directOffUntil = 0; directOffWhy = 'fail';
@@ -445,7 +456,7 @@ function retryDirect(why: 'tap' | 'net' | 'visible') {
 export function tryDirectNow() { retryDirect('tap'); }
 /** Use the Funnel sockets for `ms` (the direct one can't be reached, or this box has none). */
 function useFunnel(ms: number, why: OffWhy = 'fail') {
-  if (directOn) rtt = 0; // the round trip measured on the other path says nothing about this one
+  if (directOn) { rtt = 0; rttShown = 0; } // the round trip measured on the other path says nothing about this one
   directOffUntil = Date.now() + ms; directOffWhy = why; directOn = false; directFails = 0;
   try { localStorage.setItem(DIRECT_OFF_KEY, JSON.stringify({ until: directOffUntil, why, proto: DIRECT_PROTO })); } catch { /* blocked */ }
   if (probeTimer) clearTimeout(probeTimer);
@@ -500,7 +511,7 @@ function directReady(ms: number): Promise<boolean> {
 }
 const wakeDirectWaiters = () => { const w = directWaiters; directWaiters = []; for (const f of w) f(); };
 /** Where the live connection goes now (Settings shows it). */
-export const linkInfo = () => ({ link: getState().link, rtt: Math.round(rtt), host: directHost });
+export const linkInfo = () => ({ link: getState().link, rtt: Math.round(rttShown), host: directHost });
 
 /** The Terminal tab's stream: opens the term channel while a handler is set, closes it when cleared. */
 export function onTerm(h: Handler | null) {
@@ -775,7 +786,7 @@ document.addEventListener('visibilitychange', () => {
 });
 
 // Back online (Wi-Fi ↔ mobile data) or the page restored from the back/forward cache: reconnect at once.
-window.addEventListener('online', () => { reconnectNow(); retryDirect('net'); });
+window.addEventListener('online', () => { reconnectNow(); retryDirect('online'); });
 // A new network (Wi-Fi to mobile data) may reach the direct address where the last one couldn't: try it now.
 (navigator as any).connection?.addEventListener?.('change', () => retryDirect('net'));
 window.addEventListener('pageshow', (e) => { if ((e as PageTransitionEvent).persisted) reconnectNow(); });

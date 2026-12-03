@@ -82,7 +82,7 @@ const CHAT_A4: ChatItem[] = [
 ];
 
 const HOST: HostInfo = {
-  label: 'gpu-box', platform: 'linux', cpuPct: 37, cpus: 32, memUsed: 71e9, memTotal: 128e9,
+  label: 'gpu-box', hostname: 'gpu-box-l40s-7f3a9c21e0b4', os: 'Linux 6.8', platform: 'linux 6.8.0-139-generic', cpuPct: 37, cpus: 32, memUsed: 71e9, memTotal: 128e9,
   disks: [{ path: '/', free: 88e9, total: 512e9 }, { path: '/mnt/scratch', free: 0.21e12, total: 2e12 }],
   gpus: [{ name: 'NVIDIA L40S', memUsed: 41.2e9, memTotal: 48e9, util: 93 }],
   health: [{ name: 'vllm :8000', ok: true, ms: 12 }, { name: 'grafana :3000', ok: false, ms: 0 }],
@@ -175,6 +175,7 @@ export async function demoApi(method: string, path: string, body: any): Promise<
   if (path === '/api/notify-prefs') { if (method === 'POST') Object.assign(NOTIFY, body); return { ...NOTIFY }; }
   if (path === '/api/update') return method === 'POST' ? { ok: true, note: 'demo' } : { canUpdate: true, current: 'e9f00d3', latest: '7b1c2aa', running: false,
     changes: [{ sha: '7b1c2aa', date: new Date(now - 2 * 3600e3).toISOString(), subject: 'Live voice: words appear as you talk' }, { sha: '5d0e911', date: new Date(now - 26 * 3600e3).toISOString(), subject: "Answer Claude's questions from the notification" }] };
+  if (method === 'POST' && path === '/api/box/label') { HOST.label = String(body?.label ?? '').trim().slice(0, 32) || HOST.hostname!; return { ok: true, hostLabel: HOST.label }; }
   if (path === '/api/update/log') return { log: ['git pull', 'npm ci', 'restarting ccc…'].join('\n') };
   if (files !== undefined) return files;
   const m = /^\/api\/agents\/([^/]+)\/([a-z]+)$/.exec(path);

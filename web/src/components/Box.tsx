@@ -1,6 +1,7 @@
 // The box: is the machine healthy, are notifications on, which rules guard the agents, what happened.
 import { useEffect, useState } from 'react';
-import { api, linkInfo, tryDirectNow } from '../api.ts';
+import { api } from '../api.ts';
+import { usePing } from './Ping.tsx';
 import { disablePush, enablePush, pushStatus, type PushStatus } from '../push.ts';
 import { toast, useStore } from '../store.ts';
 import type { AuditRow } from '../types.ts';
@@ -124,6 +125,43 @@ function UpdateSection() {
   );
 }
 
+/** The box's short name (tap to rename) and a quiet line under it: uptime and the OS in short. The machine's own
+ *  name and the full kernel are in the details that open with the rename. */
+function HostHeader() {
+  const host = useStore((s) => s.host);
+  const cfg = useStore((s) => s.config);
+  const name = host?.label ?? cfg?.hostLabel ?? 'This machine';
+  const [edit, setEdit] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const save = async (v: string) => {
+    setBusy(true);
+    try { await api.setBoxLabel(v); setEdit(null); } catch { /* toast shown */ } finally { setBusy(false); }
+  };
+  return (
+    <div className="host-h">
+      <h2 id="h-host" className="host-name">
+        <button className="host-name-btn" onClick={() => setEdit(edit === null ? name : null)} aria-label={`Box name: ${name}. Rename`} aria-expanded={edit !== null}>
+          <span className="trunc">{name}</span><Icon name="edit" size={13} />
+        </button>
+      </h2>
+      {host ? <p className="host-sub">up {fmtUptime(host.uptime)}{host.os ? ` · ${host.os}` : ''}</p> : null}
+      {edit !== null ? (
+        <form className="card host-edit" onSubmit={(e) => { e.preventDefault(); void save(edit); }}>
+          <label className="small faint" htmlFor="host-label">Box name (this app only)</label>
+          <div className="host-edit-row">
+            <input id="host-label" autoFocus value={edit} maxLength={32} onChange={(e) => setEdit(e.target.value)} placeholder={host?.hostname ?? ''} spellCheck={false} autoCapitalize="off" />
+            <button className="btn primary small" disabled={busy || !edit.trim() || edit.trim() === name}>Save</button>
+          </div>
+          <p className="faint small">
+            {host?.hostname ? <>Machine name <span className="mono">{host.hostname}</span>{host.hostname !== name ? <> · <button type="button" className="link-btn" disabled={busy} onClick={() => void save('')}>use it</button></> : null}<br /></> : null}
+            {host ? <>Kernel <span className="mono">{host.platform}</span></> : null}
+          </p>
+        </form>
+      ) : null}
+    </div>
+  );
+}
+
 /** The machine at a glance: CPU, memory, GPU memory, disks, health checks. Shown at the top of Monitor. */
 export function HostCard() {
   const host = useStore((s) => s.host);
@@ -131,7 +169,7 @@ export function HostCard() {
   return (
     <>
     <section aria-labelledby="h-host">
-      <h2 id="h-host" className="sec-h">{host?.label ?? cfg?.hostLabel ?? 'This machine'}{host ? <span className="faint small"> · up {fmtUptime(host.uptime)} · {host.platform}</span> : null}</h2>
+      <HostHeader />
       {host ? (
         <div className="card meters">
           <Meter label="CPU" value={host.cpuPct} max={100} text={`${host.cpuPct}%`} sub={`${host.cpus} cores`} />
@@ -298,24 +336,19 @@ export function Box() {
 /** How this page reaches the box (#29): straight to it, or through Tailscale Funnel; and the round trip lately. */
 function ConnectionSection() {
   const link = useStore((s) => s.link);
-  const [info, setInfo] = useState(linkInfo);
-  const [trying, setTrying] = useState(false);
-  useEffect(() => { const t = setInterval(() => setInfo(linkInfo()), 2000); return () => clearInterval(t); }, []);
-  useEffect(() => { if (!trying) return; const t = setTimeout(() => setTrying(false), 10_000); return () => clearTimeout(t); }, [trying]);
-  useEffect(() => { if (link === 'direct') setTrying(false); }, [link]);
+  const p = usePing();
   if (!link) return null;
-  const tap = () => { setTrying(true); tryDirectNow(); };
-  const tappable = link === 'funnel' ? { role: 'button', tabIndex: 0, 'aria-label': 'Try the direct connection now', onClick: tap,
-    onKeyDown: (e: React.KeyboardEvent) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); tap(); } } } : {};
+  const tappable = p.canTry ? { role: 'button', tabIndex: 0, 'aria-label': 'Try the direct connection now', onClick: p.tryNow,
+    onKeyDown: (e: React.KeyboardEvent) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); p.tryNow(); } } } : {};
   return (
     <section aria-labelledby="h-conn">
       <h2 id="h-conn" className="sec-h">Connection</h2>
       <div className="card conn-card" {...tappable}>
-        <span className={`st-dot ${link === 'direct' ? 'ok' : 'warn'}`} />
-        <span>{link === 'direct' ? <>Direct{info.host ? <span className="faint"> · {info.host}</span> : null}</> : trying ? 'Trying direct…' : 'Through Tailscale Funnel'}</span>
-        <span className="faint num push">{info.rtt ? `${info.rtt} ms` : '…'}</span>
+        <span className={`ping-dot big q-${p.q} r-${p.route}`} aria-hidden="true" />
+        <span>{p.route === 'direct' ? <>Direct{p.host ? <span className="faint"> · {p.host}</span> : null}</> : p.trying ? 'Trying direct…' : 'Through Tailscale Funnel'}</span>
+        <span className="faint num push">{p.live && p.rtt ? `${p.rtt} ms` : '…'}</span>
       </div>
-      {link === 'funnel' ? <p className="faint small">Slower: the box's direct address isn't set up or can't be reached from this network. It is tried again in the background and when the network changes. Tap to try now.</p> : null}
+      {p.route === 'funnel' ? <p className="faint small">Slower: the box's direct address isn't set up or can't be reached from this network. It is tried again in the background and when the network changes. Tap to try now.</p> : null}
     </section>
   );
 }

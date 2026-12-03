@@ -1,5 +1,6 @@
 // HTTP + WebSocket API. Binds to loopback by default; every API call needs the owner token (cookie or Bearer),
 // the Host header must be one we know (blocks DNS rebinding), and WebSocket/POST origins must match.
+import os from 'node:os';
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -9,7 +10,7 @@ import { WebSocketServer, type WebSocket } from 'ws';
 import { DataChannel } from './datachannel.ts';
 import { Tickets, Throttle, peerIp, replay, refuse, DIRECT_PROTO, type Grant, type RpcFrame } from './direct.ts';
 import type { Config, Secrets } from './config.ts';
-import { PERMISSION_MODES } from './config.ts';
+import { PERMISSION_MODES, cleanHostLabel, saveConfigKey } from './config.ts';
 import type { Store } from './db.ts';
 import type { Pusher } from './push.ts';
 import { AgentManager, HttpError, MAX_VOICE_SECONDS, type VoiceTake } from './agents.ts';
@@ -281,6 +282,17 @@ export function startServer(cfg: Config, secrets: Secrets, store: Store, mgr: Ag
         store.audit('owner', 'update', null);
         return json(res, 202, { ok: true, note: 'updating; the app reconnects when the service restarts' });
       }
+    }
+    if (m === 'POST' && p === '/api/box/label') {
+      const b = await readBody(req, 1024);
+      const label = cleanHostLabel(b.label);
+      // Empty: back to the machine's own name (the key leaves config.json, so the default applies again).
+      saveConfigKey('hostLabel', label || undefined);
+      const before = cfg.hostLabel;
+      cfg.hostLabel = label || os.hostname();
+      store.audit('owner', 'box:label', null, { from: before, to: cfg.hostLabel });
+      if (host) { host = { ...host, label: cfg.hostLabel }; broadcast('control', { type: 'host', host }); }
+      return json(res, 200, { ok: true, hostLabel: cfg.hostLabel });
     }
     if (m === 'GET' && p === '/api/update/log') return json(res, 200, { log: update.updateLog() });
     if (p === '/api/notify-prefs') {

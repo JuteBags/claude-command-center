@@ -6,6 +6,10 @@ import type { Config } from './config.ts';
 
 export interface HostInfo {
   label: string;
+  /** The machine's own name (the label is the short one the owner picked; this is shown in the details). */
+  hostname: string;
+  /** The OS in short, e.g. "Linux 6.8". */
+  os: string;
   platform: string;
   cpuPct: number;
   cpus: number;
@@ -55,6 +59,12 @@ async function health(cfg: Config): Promise<HostInfo['health']> {
 
 let gpuAvailable: boolean | null = null;
 
+export function shortOs(): string {
+  const name = ({ linux: 'Linux', darwin: 'macOS', win32: 'Windows' } as Record<string, string>)[os.platform()] ?? os.type();
+  const ver = os.platform() === 'darwin' ? os.release() : os.release().split(/[.-]/).slice(0, 2).join('.');
+  return os.platform() === 'darwin' ? name : `${name} ${ver}`;
+}
+
 export async function hostInfo(cfg: Config): Promise<HostInfo> {
   const disks = cfg.disks.flatMap((p) => {
     try { const s = fs.statfsSync(p); return [{ path: p, free: s.bavail * s.bsize, total: s.blocks * s.bsize }]; } catch { return []; }
@@ -66,6 +76,8 @@ export async function hostInfo(cfg: Config): Promise<HostInfo> {
   }
   return {
     label: cfg.hostLabel,
+    hostname: os.hostname(),
+    os: shortOs(),
     platform: `${os.platform()} ${os.release()}`,
     cpuPct: cpuPct(),
     cpus: os.cpus().length,

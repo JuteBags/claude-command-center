@@ -9,6 +9,7 @@ import { AgentView } from './components/AgentView.tsx';
 import { hotkeyTarget } from './components/Cards.tsx';
 import { Agents } from './components/Agents.tsx';
 import { Box } from './components/Box.tsx';
+import { PingChip } from './components/Ping.tsx';
 import { Icon } from './components/Icon.tsx';
 import { Inbox } from './components/Inbox.tsx';
 import { NewAgent } from './components/NewAgent.tsx';
@@ -122,12 +123,13 @@ export function App() {
       </a>
       {/* Reconnects are quiet: only a real outage (8 s+) says anything, and only as a word, never a banner. */}
       <span className={`conn c-${conn}${syncing && conn !== 'offline' && !demo ? ' syncing' : ''}`} title={conn === 'live' ? (syncing ? 'Updating' : `Connected to ${host}`) : conn === 'offline' ? 'Offline: reconnecting' : 'Connecting'}>
-        {conn === 'offline' ? <><span className="st-dot" /><span className="conn-word">offline</span></> : demo ? 'demo' : syncing ? <><span className="st-dot sync" /><span className="conn-word">updating…</span></> : desktop && conn === 'live' ? <span className="conn-word">{host}</span> : null}
+        {conn === 'offline' ? <><span className="st-dot" /><span className="conn-word">offline</span></> : demo ? (desktop ? 'demo' : null) : syncing ? <><span className="st-dot sync" /><span className="conn-word">updating…</span></> : desktop && conn === 'live' ? <span className="conn-word">{host}</span> : null}
       </span>
+      <PingChip />
       <LimitsBar compact />
       <div className="topbar-actions">
         {desktop ? <button className="icon-btn" onClick={() => setSheet('palette')} aria-label="Go to (Ctrl K)" title="Go to  ⌘K"><Icon name="search" size={19} /></button> : null}
-        <button className="btn primary small" onClick={openNew} title="New agent  N"><Icon name="plus" size={16} />New</button>
+        <button className="btn primary small new-btn" onClick={openNew} title="New agent  N" aria-label="New agent"><Icon name="plus" size={16} /><span className="new-word">New</span></button>
       </div>
     </header>
   );

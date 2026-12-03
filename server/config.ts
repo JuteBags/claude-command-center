@@ -153,6 +153,31 @@ export function resolveClaude(bin: string): string | null {
   return null;
 }
 
+/**
+ * Change one key of config.json and nothing else (the file as written, not the merged config: defaults and the
+ * CCC_* environment overrides stay out of it). `undefined` removes the key, so the default applies again.
+ * Refuses a file that doesn't parse rather than replacing it.
+ */
+export function saveConfigKey<K extends keyof Config>(key: K, value: Config[K] | undefined) {
+  const file = path.join(CCC_HOME, 'config.json');
+  let user: Record<string, unknown> = {};
+  if (fs.existsSync(file)) {
+    const v = JSON.parse(fs.readFileSync(file, 'utf8'));
+    if (!v || typeof v !== 'object' || Array.isArray(v)) throw new Error('config.json is not an object');
+    user = v;
+  }
+  if (value === undefined) delete user[key]; else user[key] = value;
+  const tmp = `${file}.${process.pid}.tmp`;
+  try { fs.rmSync(tmp, { force: true }); } catch { /* none */ }
+  fs.writeFileSync(tmp, JSON.stringify(user, null, 2) + '\n', { mode: 0o600, flag: 'wx' });
+  fs.renameSync(tmp, file);
+}
+
+/** A box name as shown in the app: trimmed, no control characters, at most 32 characters. Empty: the hostname. */
+export function cleanHostLabel(v: unknown): string {
+  return String(v ?? '').replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 32).trim();
+}
+
 export function loadConfig(): Config {
   const file = path.join(CCC_HOME, 'config.json');
   const base = defaultConfig();
