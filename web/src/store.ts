@@ -17,6 +17,8 @@ export interface State {
   vapidPublicKey: string | null;
   pushSubscriptions: number;
   chats: Record<string, ChatItem[] | undefined>;
+  /** Where each held chat is in the server's stream (#23): its epoch and the last delta seq applied. */
+  chatSeq: Record<string, { epoch: string; seq: number }>;
   /** Approval ids answered locally, hidden until the server confirms (optimistic UI). */
   answered: Record<string, true>;
   toasts: Toast[];
@@ -28,7 +30,7 @@ export interface State {
 
 let state: State = {
   conn: 'connecting', agents: [], approvals: [], host: null, config: null, bypassSkips: [], limits: null,
-  vapidPublicKey: null, pushSubscriptions: 0, chats: {}, answered: {}, toasts: [], demo: false, cached: false,
+  vapidPublicKey: null, pushSubscriptions: 0, chats: {}, chatSeq: {}, answered: {}, toasts: [], demo: false, cached: false,
 };
 
 // ---- the last view, kept on this device so a cold start or a resume never shows an empty screen ----
@@ -40,7 +42,7 @@ try {
   if (raw) {
     const c = JSON.parse(raw);
     if (c && Array.isArray(c.agents)) {
-      state = { ...state, ...clean({ agents: c.agents, host: c.host ?? null, config: c.config ?? null, limits: c.limits ?? null, chats: c.chats ?? {} }, state), cached: true };
+      state = { ...state, ...clean({ agents: c.agents, host: c.host ?? null, config: c.config ?? null, limits: c.limits ?? null, chats: c.chats ?? {}, chatSeq: c.chatSeq ?? {} }, state), cached: true };
     }
   }
 } catch { /* private window, quota, or bad JSON: start empty */ }
@@ -52,9 +54,9 @@ function saveSoon() {
     if (state.demo || state.conn === 'login') return;
     try {
       const recent = [...state.agents].sort((a, b) => b.lastActive - a.lastActive).slice(0, 6).map((a) => a.id);
-      const chats: Record<string, ChatItem[]> = {};
-      for (const id of recent) { const c = state.chats[id]; if (c?.length) chats[id] = c.slice(-60); }
-      localStorage.setItem(CACHE_KEY, JSON.stringify({ at: Date.now(), agents: state.agents, host: state.host, config: state.config, limits: state.limits, chats }));
+      const chats: Record<string, ChatItem[]> = {}, chatSeq: State['chatSeq'] = {};
+      for (const id of recent) { const c = state.chats[id]; if (c?.length) { chats[id] = c.slice(-60); if (state.chatSeq[id]) chatSeq[id] = state.chatSeq[id]; } }
+      localStorage.setItem(CACHE_KEY, JSON.stringify({ at: Date.now(), agents: state.agents, host: state.host, config: state.config, limits: state.limits, chats, chatSeq }));
     } catch { /* full or blocked: the cache is only a nicety */ }
   }, 1000);
 }
@@ -89,6 +91,7 @@ function clean(p: Partial<State>, prev: State): Partial<State> {
   if ('toasts' in p && !arr(p.toasts)) delete out.toasts;
   if ('bypassSkips' in p && !arr(p.bypassSkips)) out.bypassSkips = [];
   if ('answered' in p && !isObj(p.answered)) delete out.answered;
+  if ('chatSeq' in p && !isObj(p.chatSeq)) delete out.chatSeq;
   if ('config' in p && p.config !== null && !isObj(p.config)) delete out.config;
   return out;
 }
@@ -136,14 +139,15 @@ export function upsertAgent(a: AgentView) {
   });
 }
 
-export function mergeChat(id: string, added: ChatItem[], updated: ChatItem[]) {
+/** Apply chat changes by id: updated items replace theirs, new ones are appended once. `at`: the seq this brings us to. */
+export function mergeChat(id: string, added: ChatItem[], updated: ChatItem[], at?: { epoch: string; seq: number }) {
   setState((s) => {
     const cur = s.chats[id];
     if (!cur) return {};
-    const upd = new Map(updated.map((u) => [u.id, u]));
+    const add = Array.isArray(added) ? added : [], upd = new Map((Array.isArray(updated) ? updated : []).concat(add).map((u) => [u.id, u]));
     const seen = new Set(cur.map((c) => c.id));
-    const next = cur.map((c) => upd.get(c.id) ?? c).concat(added.filter((a) => !seen.has(a.id)));
-    return { chats: { ...s.chats, [id]: next } };
+    const next = cur.map((c) => upd.get(c.id) ?? c).concat(add.filter((a) => !seen.has(a.id) && (seen.add(a.id), true)));
+    return { chats: { ...s.chats, [id]: next }, ...(at ? { chatSeq: { ...s.chatSeq, [id]: at } } : {}) };
   });
 }
 

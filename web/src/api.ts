@@ -201,21 +201,113 @@ export const api = {
 };
 
 // ---------- live connection ----------
+// Three push channels (#23), each its own WebSocket that reconnects by itself and checks it is alive:
+// control (agents, status, approvals, toasts), chat (deltas with a per-agent seq), and term (only while a Terminal
+// tab is open). Voice notes open their own socket (voice.ts).
 
-let ws: WebSocket | null = null;
-let retry = 0;
-let termHandler: ((m: any) => void) | null = null;
+type Handler = (m: any) => void;
+/** How often a page asks "still there?", and how long silence may last before the socket counts as dead. */
+const PING_MS = 4000, DEAD_MS = 9000;
+
+class Channel {
+  ws: WebSocket | null = null;
+  private retry = 0;
+  private timer: ReturnType<typeof setTimeout> | null = null;
+  private pinger: ReturnType<typeof setInterval> | null = null;
+  private lastMsg = 0;
+  wanted = false;
+  private path: string;
+  private onMsg: Handler;
+  private onOpen: () => void;
+  private onDown: () => void;
+  constructor(path: string, onMsg: Handler, onOpen: () => void, onDown: () => void = () => {}) {
+    this.path = path; this.onMsg = onMsg; this.onOpen = onOpen; this.onDown = onDown;
+  }
+  get open() { return this.ws?.readyState === WebSocket.OPEN; }
+  send(msg: unknown) { if (this.open) this.ws!.send(JSON.stringify(msg)); }
+  start() { this.wanted = true; if (!this.ws) this.connect(); }
+  stop() {
+    this.wanted = false;
+    if (this.timer) clearTimeout(this.timer); this.timer = null;
+    const w = this.ws; this.ws = null; this.stopPing();
+    if (w) { w.onclose = null; try { w.close(); } catch { /* gone */ } }
+  }
+  /** Back in front, online again, or the socket looks dead: reconnect now instead of waiting out the backoff. */
+  kick() {
+    if (!this.wanted) return;
+    this.retry = 0;
+    if (this.timer) { clearTimeout(this.timer); this.timer = null; }
+    if (!this.ws) { this.connect(); return; }
+    // A socket that slept with the phone may be half-open: ask, and drop it if nothing comes back soon.
+    this.send({ type: 'ping', t: Date.now() });
+    const asked = Date.now();
+    setTimeout(() => { if (this.ws && this.lastMsg < asked) this.drop(); }, 3500);
+  }
+  private drop() { const w = this.ws; if (!w) return; this.ws = null; this.stopPing(); w.onclose = null; try { w.close(); } catch { /* gone */ } this.onDown(); this.later(); }
+  private stopPing() { if (this.pinger) clearInterval(this.pinger); this.pinger = null; }
+  private connect() {
+    const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+    const w = new WebSocket(`${proto}://${location.host}${this.path}`);
+    this.ws = w;
+    w.onopen = () => {
+      if (this.ws !== w) return;
+      this.retry = 0; this.lastMsg = Date.now();
+      // Dead-socket check: browsers can't see protocol pings, so ask; silence past DEAD_MS means a half-open socket.
+      this.stopPing();
+      this.pinger = setInterval(() => {
+        if (document.visibilityState !== 'visible') return; // the phone throttles hidden pages; kick() checks on return
+        if (Date.now() - this.lastMsg > DEAD_MS) { this.drop(); return; }
+        this.send({ type: 'ping', t: Date.now() });
+      }, PING_MS);
+      this.onOpen();
+    };
+    w.onmessage = (ev) => {
+      if (this.ws !== w) return;
+      this.lastMsg = Date.now();
+      let m: any; try { m = JSON.parse(ev.data); } catch { return; }
+      if (!m || typeof m !== 'object' || m.type === 'pong' || m.type === 'hello') return;
+      try { this.onMsg(m); } catch (e) { console.error('[ccc] bad frame', m?.type, e); }
+    };
+    w.onclose = () => { if (this.ws !== w) return; this.ws = null; this.stopPing(); this.onDown(); this.later(); };
+  }
+  private later() {
+    if (!this.wanted || this.timer) return;
+    this.timer = setTimeout(() => { this.timer = null; if (this.wanted && !this.ws) this.connect(); }, Math.min(15000, 500 * 2 ** this.retry++));
+  }
+}
+
+let termHandler: Handler | null = null;
 let focusId: string | null = null;
 
-export function onTerm(h: ((m: any) => void) | null) { termHandler = h; }
-export function wsSend(msg: unknown) { if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify(msg)); }
-export const wsOpen = () => ws?.readyState === WebSocket.OPEN;
-export function setFocus(agentId: string | null) { focusId = agentId; wsSend({ type: 'focus', agentId }); }
+const control = new Channel('/ws/control', onControl, () => {
+  markLive();
+  if (focusId) control.send({ type: 'focus', agentId: focusId });
+  // Anything that changed while away: a fresh state, then the agents' status held back until their chats catch up.
+  void loadState().catch(() => {});
+}, () => markOffline());
+const chatCh = new Channel('/ws/chat', onChat, () => {
+  // Catch up every chat we hold: only what we missed (since=seq), in order with the deltas that follow on this socket.
+  for (const id of Object.keys(getState().chats)) syncChat(id);
+});
+const termCh = new Channel('/ws/term', (m) => termHandler?.(m), () => termHandler?.({ type: 'reconnected' }));
+
+/** The Terminal tab's stream: opens the term channel while a handler is set, closes it when cleared. */
+export function onTerm(h: Handler | null) {
+  termHandler = h;
+  if (h && !getState().demo) termCh.start(); else termCh.stop();
+}
+export function wsSend(msg: { type: string; [k: string]: unknown }) {
+  if (msg.type.startsWith('term.')) termCh.send(msg); else control.send(msg);
+}
+export const wsOpen = () => control.open;
+export function setFocus(agentId: string | null) { focusId = agentId; control.send({ type: 'focus', agentId }); }
 
 export async function loadState() {
   const s = await realCall<any>('GET', '/api/state');
+  if (!s || typeof s !== 'object') throw new ApiError(0, 'bad state');
+  // setState keeps the previous value of any field that came back malformed (#22).
   setState({
-    agents: s.agents, approvals: s.approvals, host: s.host, config: s.config,
+    agents: gateAgents(s.agents) as AgentView[], approvals: s.approvals, host: s.host ?? getState().host, config: s.config ?? getState().config,
     bypassSkips: s.bypassSkips ?? [], vapidPublicKey: s.vapidPublicKey ?? null, pushSubscriptions: s.pushSubscriptions ?? 0, limits: s.limits ?? null,
     cached: false,
   });
@@ -224,11 +316,116 @@ export async function loadState() {
   void realCall<{ limits: any }>('POST', '/api/limits/refresh', {}).then((r) => { if (r?.limits) setState({ limits: r.limits }); }).catch(() => {});
 }
 
-export async function loadChat(id: string) {
-  try {
-    const items = await call<ChatItem[]>('GET', `/api/agents/${enc(id)}/chat`);
-    setState((s) => ({ chats: { ...s.chats, [id]: items } }));
-  } catch { /* shown as an empty chat with an error line */ setState((s) => ({ chats: { ...s.chats, [id]: s.chats[id] ?? [] } })); }
+// ---------- chat sync (#23) ----------
+// Each agent's chat has an epoch (changes when the server re-reads it from scratch) and a seq (one per delta).
+// A delta applies only on top of the seq it follows; a gap, a new epoch or a reconnect asks for since=<seq> and gets
+// just the missing part. Deltas that arrive while a catch-up is in flight wait for it, so a snapshot can never wipe
+// them (the "Idle but no reply" race), and nothing is dropped for a chat that is still loading.
+interface Sync { pending: boolean; buf: any[]; again: boolean }
+const syncs: Record<string, Sync> = {};
+const syncOf = (id: string) => (syncs[id] ??= { pending: false, buf: [], again: false });
+
+/** Load (or catch up) one agent's chat. Safe to call any time; concurrent calls fold into one. */
+export function loadChat(id: string) { syncChat(id); }
+
+function syncChat(id: string) {
+  if (getState().demo) return;
+  const sy = syncOf(id);
+  if (sy.pending) { sy.again = true; return; }
+  sy.pending = true; sy.again = false;
+  const at = getState().chatSeq[id];
+  const seq = at && getState().chats[id] ? at.seq : 0, epoch = at && getState().chats[id] ? at.epoch : null;
+  if (chatCh.open) { chatCh.send({ type: 'chat.since', id, seq, epoch }); return; }
+  // No chat socket (yet): the same catch-up over HTTP. Deltas that land meanwhile wait in the buffer.
+  realCall<any>('GET', `/api/agents/${enc(id)}/chat?since=${seq}${epoch ? `&epoch=${enc(epoch)}` : ''}`)
+    .then((r) => applySync(id, r))
+    .catch(() => { sy.pending = false; setState((s) => ({ chats: { ...s.chats, [id]: s.chats[id] ?? [] } })); });
+}
+
+function applySync(id: string, r: any) {
+  const sy = syncOf(id);
+  sy.pending = false;
+  if (!r || typeof r.epoch !== 'string' || typeof r.seq !== 'number') { setState((s) => ({ chats: { ...s.chats, [id]: s.chats[id] ?? [] } })); return; }
+  if (r.reset) setState((s) => ({ chats: { ...s.chats, [id]: Array.isArray(r.items) ? r.items : s.chats[id] ?? [] }, chatSeq: { ...s.chatSeq, [id]: { epoch: r.epoch, seq: r.seq } } }));
+  else mergeChat(id, r.added ?? [], r.updated ?? [], { epoch: r.epoch, seq: r.seq });
+  const buf = sy.buf; sy.buf = [];
+  for (const d of buf) onChatDelta(d);
+  if (sy.again) syncChat(id);
+  releaseAgent(id);
+}
+
+function onChatDelta(m: any) {
+  const id = String(m.id);
+  const s = getState();
+  const sy = syncOf(id);
+  if (sy.pending) { sy.buf.push(m); return; }
+  const at = s.chatSeq[id];
+  if (!s.chats[id]) return; // not held here: opening it loads it whole
+  if (!at || at.epoch !== m.epoch || m.prev > at.seq) { sy.buf.push(m); syncChat(id); return; } // new epoch or a gap
+  if (m.seq <= at.seq) return; // already have it
+  mergeChat(id, m.added ?? [], m.updated ?? [], { epoch: m.epoch, seq: m.seq });
+  releaseAgent(id);
+}
+
+function onChat(m: any) {
+  if (m.type === 'chat') onChatDelta(m);
+  else if (m.type === 'chat.sync') applySync(String(m.id), m);
+  else if (m.type === 'chat.sync.error') { const sy = syncOf(String(m.id)); sy.pending = false; sy.buf = []; }
+}
+
+// ---------- status after chat ----------
+// The status and the chat travel on different sockets. An agent update says which chat seq it goes with; while the
+// chat we hold is behind it, the update waits (the delta is usually a moment away), so "Idle" never shows before
+// the reply it follows. If the delta doesn't come, we ask for it; after 3 s the status shows anyway.
+const held: Record<string, { a: AgentView; timer: ReturnType<typeof setTimeout>; ask: ReturnType<typeof setTimeout> }> = {};
+function behind(a: AgentView): boolean {
+  const s = getState();
+  if (!s.chats[a.id] || !a.chatEpoch || typeof a.chatSeq !== 'number') return false;
+  const at = s.chatSeq[a.id];
+  return !at || at.epoch !== a.chatEpoch || at.seq < a.chatSeq;
+}
+function hold(a: AgentView) {
+  const h = held[a.id];
+  if (h) { h.a = a; return; }
+  held[a.id] = {
+    a,
+    ask: setTimeout(() => syncChat(a.id), 400),
+    timer: setTimeout(() => { const x = held[a.id]; if (x) { delete held[a.id]; clearTimeout(x.ask); upsertAgent(x.a); } }, 3000),
+  };
+}
+function releaseAgent(id: string) {
+  const h = held[id];
+  if (!h || behind(h.a)) return;
+  delete held[id]; clearTimeout(h.timer); clearTimeout(h.ask);
+  upsertAgent(h.a);
+}
+/** A full agent list (state load, 'agents' frame): agents whose chat is behind keep their current view for now. */
+function gateAgents(list: unknown): unknown {
+  if (!Array.isArray(list)) return list;
+  const cur = new Map(getState().agents.map((a) => [a.id, a]));
+  return list.map((a: AgentView) => {
+    if (!a || typeof a !== 'object' || !behind(a)) { if (a?.id && held[a.id]) { clearTimeout(held[a.id].timer); clearTimeout(held[a.id].ask); delete held[a.id]; } return a; }
+    hold(a);
+    return cur.get(a.id) ?? a;
+  });
+}
+
+function onControl(m: any) {
+  switch (m.type) {
+    case 'tick': break;
+    case 'agent': if (m.agent && typeof m.agent === 'object') { if (behind(m.agent)) hold(m.agent); else { if (held[m.agent.id]) { clearTimeout(held[m.agent.id].timer); clearTimeout(held[m.agent.id].ask); delete held[m.agent.id]; } upsertAgent(m.agent); } } break;
+    case 'agents': setState({ agents: gateAgents(m.agents) as AgentView[] }); break;
+    case 'approvals': if (Array.isArray(m.approvals)) setState((s) => {
+      const ids = new Set((m.approvals as { id: string }[]).map((a) => a?.id));
+      const answered = Object.fromEntries(Object.keys(s.answered).filter((k) => ids.has(k)).map((k) => [k, true as const]));
+      return { approvals: m.approvals, answered };
+    }); break;
+    case 'host': setState({ host: m.host }); break;
+    case 'limits': setState({ limits: m.limits ?? null }); break;
+    case 'artifacts': window.dispatchEvent(new CustomEvent('ccc:artifacts', { detail: m.agentId })); break;
+    case 'toast': toast(m.text, m.level === 'warn' ? 'warn' : m.level === 'error' ? 'error' : 'info'); break;
+    case 'notify': void localNotify(m.payload); break;
+  }
 }
 
 export function connect() {
@@ -236,75 +433,36 @@ export function connect() {
   void open();
 }
 
-let timer: ReturnType<typeof setTimeout> | null = null;
-let opening = false;
-// Phones drop the socket all the time (screen off, network switch). Reconnect quietly; only say "offline"
+// Phones drop sockets all the time (screen off, network switch). Reconnect quietly; only say "offline"
 // if we still can't get through after a few seconds.
 let offlineTimer: ReturnType<typeof setTimeout> | null = null;
-let lastMsg = Date.now();
+let retryState: ReturnType<typeof setTimeout> | null = null;
 function markOffline() {
   if (offlineTimer || getState().conn === 'login') return;
   offlineTimer = setTimeout(() => {
     offlineTimer = null;
-    if ((!ws || ws.readyState !== WebSocket.OPEN) && getState().conn !== 'login') setState({ conn: 'offline' });
+    if (!control.open && getState().conn !== 'login') setState({ conn: 'offline' });
   }, 8000);
 }
 function markLive() { if (offlineTimer) { clearTimeout(offlineTimer); offlineTimer = null; } setState({ conn: 'live' }); }
 function reconnectNow() {
   if (getState().demo || getState().conn === 'login') return;
-  retry = 0; if (timer) clearTimeout(timer); timer = null;
-  if (ws && Date.now() - lastMsg > 45_000) { try { ws.close(); } catch { /* already dead */ } ws = null; } // a half-open socket after sleep
-  if (!ws) void open();
+  if (!control.wanted) { void open(); return; }
+  control.kick(); chatCh.kick(); termCh.kick();
 }
-function later() { if (timer) clearTimeout(timer); timer = setTimeout(() => { timer = null; void open(); }, backoff()); }
 
-async function open() {
-  if (opening || ws) return;
-  opening = true;
+/** First start: the state over HTTP (also tells us whether we're signed in), then the live channels. */
+async function open(attempt = 0) {
+  if (control.wanted || retryState) return;
   try { await loadState(); } catch (e: any) {
     if (e?.status === 401) return; // login screen
     markOffline();
-    opening = false;
-    return later();
+    retryState = setTimeout(() => { retryState = null; void open(attempt + 1); }, Math.min(15000, 500 * 2 ** attempt));
+    return;
   }
-  const proto = location.protocol === 'https:' ? 'wss' : 'ws';
-  ws = new WebSocket(`${proto}://${location.host}/ws`);
-  opening = false;
-  ws.onopen = () => {
-    retry = 0;
-    lastMsg = Date.now();
-    markLive();
-    if (focusId) wsSend({ type: 'focus', agentId: focusId });
-    // Anything we missed while away: refresh the chats we hold.
-    for (const id of Object.keys(getState().chats)) void loadChat(id);
-    termHandler?.({ type: 'reconnected' });
-  };
-  ws.onmessage = (ev) => {
-    lastMsg = Date.now();
-    let m: any; try { m = JSON.parse(ev.data); } catch { return; }
-    switch (m.type) {
-      case 'tick': break; // server heartbeat
-      case 'agent': upsertAgent(m.agent); break;
-      case 'agents': setState({ agents: m.agents }); break;
-      case 'approvals': setState((s) => {
-        const ids = new Set((m.approvals as { id: string }[]).map((a) => a.id));
-        const answered = Object.fromEntries(Object.keys(s.answered).filter((k) => ids.has(k)).map((k) => [k, true as const]));
-        return { approvals: m.approvals, answered };
-      }); break;
-      case 'chat': mergeChat(m.id, m.added ?? [], m.updated ?? []); break;
-      case 'host': setState({ host: m.host }); break;
-      case 'limits': setState({ limits: m.limits ?? null }); break;
-      case 'artifacts': window.dispatchEvent(new CustomEvent('ccc:artifacts', { detail: m.agentId })); break;
-      case 'toast': toast(m.text, m.level === 'warn' ? 'warn' : m.level === 'error' ? 'error' : 'info'); break;
-      case 'term': case 'term.snap': termHandler?.(m); break;
-      case 'notify': void localNotify(m.payload); break;
-    }
-  };
-  ws.onclose = () => {
-    ws = null;
-    markOffline();
-    later();
-  };
+  control.start();
+  chatCh.start();
+  if (termHandler) termCh.start();
 }
 /** Show a server notification from the open page (fallback for browsers with no push service).
  *  Only when the app is not in front: in front, the UI itself shows it. The service worker handles clicks. */
@@ -323,13 +481,11 @@ async function localNotify(p: any) {
   } catch { /* notifications blocked */ }
 }
 
-const backoff = () => Math.min(15000, 500 * 2 ** retry++);
-
 document.addEventListener('visibilitychange', () => {
   if (getState().demo) return;
   // Phones freeze background tabs: when we come back, reconnect at once instead of waiting out the backoff.
   if (document.visibilityState === 'visible') reconnectNow();
-  wsSend({ type: 'focus', agentId: document.visibilityState === 'visible' ? focusId : null });
+  control.send({ type: 'focus', agentId: document.visibilityState === 'visible' ? focusId : null });
 });
 
 // Back online (Wi-Fi ↔ mobile data) or the page restored from the back/forward cache: reconnect at once.

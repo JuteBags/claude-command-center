@@ -97,6 +97,15 @@ export function peerMessages(t: string): { from: string; text: string }[] {
   return out;
 }
 
+/** One batch of chat changes. `seq` counts batches per reader; `epoch` changes whenever the reader starts over. */
+export interface ChatDelta { epoch: string; prev: number; seq: number; added: ChatItem[]; updated: ChatItem[] }
+/** What a client that last saw `since` is missing: the deltas after it, or (reset) the whole chat. */
+export type ChatSince = { epoch: string; seq: number; reset: true; items: ChatItem[] } | { epoch: string; seq: number; reset: false; added: ChatItem[]; updated: ChatItem[] };
+
+const newEpoch = () => Math.random().toString(36).slice(2, 10);
+/** Safety net only: inotify (fs.watch) and Claude's hooks drive reading; this catches an event either missed. */
+const SAFETY_NET_MS = 5000;
+
 export class TranscriptReader {
   items: ChatItem[] = [];
   usage: Usage = { contextTokens: 0, outputTokens: 0 };
@@ -110,24 +119,77 @@ export class TranscriptReader {
   private partial = '';
   private tools = new Map<string, Extract<ChatItem, { kind: 'tool' }>>();
   private timer: NodeJS.Timeout | null = null;
+  private watcher: fs.FSWatcher | null = null;
+  private soon = false;
   private max = 800;
+  /** Sequence numbers for gap-free delivery: one per emitted batch, with the recent batches kept for since=. */
+  epoch = newEpoch();
+  seq = 0;
+  private log: ChatDelta[] = [];
+  private logMax = 400;
   /** Peer messages already shown (one can be recorded twice: queued mid-turn, then as a meta prompt). */
   private peersSeen: string[] = [];
   /** The last compaction row, until its summary record arrives. */
   private compacted: Extract<ChatItem, { kind: 'system' }> | null = null;
 
   private sessionId: string;
-  private onItems: (items: ChatItem[], updated: ChatItem[]) => void;
-  constructor(sessionId: string, onItems: (items: ChatItem[], updated: ChatItem[]) => void) {
+  private onItems: (items: ChatItem[], updated: ChatItem[], delta: ChatDelta) => void;
+  private live = false;
+  constructor(sessionId: string, onItems: (items: ChatItem[], updated: ChatItem[], delta: ChatDelta) => void) {
     this.sessionId = sessionId;
     this.onItems = onItems;
   }
 
-  start(intervalMs = 600) {
-    this.poll();
-    this.timer = setInterval(() => this.poll(), intervalMs);
+  /**
+   * Follow the transcript live, event-driven: inotify on the file (fs.watch) plus kick() from Claude's hooks.
+   * A slow timer is only a safety net for a missed event (and for the file not existing yet).
+   */
+  start() {
+    this.live = true;
+    this.kick();
+    const net = () => { this.timer = setTimeout(() => { if (!this.live) return; this.kick(); net(); }, SAFETY_NET_MS); };
+    net();
   }
-  stop() { if (this.timer) clearInterval(this.timer); this.timer = null; }
+  stop() {
+    this.live = false;
+    if (this.timer) clearTimeout(this.timer);
+    this.timer = null;
+    this.watcher?.close();
+    this.watcher = null;
+  }
+  /** Read now (a hook fired, or the file changed), and make sure the file is watched. */
+  kick() {
+    this.poll();
+    if (this.live && !this.watcher && this.file) {
+      try {
+        const w = fs.watch(this.file, { persistent: false }, (ev) => {
+          // Coalesce a burst of writes into one read; a rename means the file was replaced: find it again.
+          if (ev === 'rename') { w.close(); if (this.watcher === w) this.watcher = null; this.file = null; }
+          if (this.soon) return;
+          this.soon = true;
+          setImmediate(() => { this.soon = false; if (this.live) this.kick(); });
+        });
+        w.on('error', () => { w.close(); if (this.watcher === w) this.watcher = null; });
+        this.watcher = w;
+      } catch { /* no inotify: the safety net still reads */ }
+    }
+  }
+
+  /** The changes after `since` (same epoch), or the whole chat when the client is from another epoch or too far behind. */
+  since(since: number, epoch: string | null): ChatSince {
+    this.poll();
+    const first = this.log[0];
+    const covered = epoch === this.epoch && since <= this.seq && (since >= this.seq || (first && since >= first.prev));
+    if (!covered) return { epoch: this.epoch, seq: this.seq, reset: true, items: this.items };
+    const added: ChatItem[] = [], updated = new Map<string, ChatItem>();
+    for (const d of this.log) {
+      if (d.seq <= since) continue;
+      added.push(...d.added);
+      for (const u of d.updated) updated.set(u.id, u);
+    }
+    for (const a of added) updated.delete(a.id); // an item added in the range goes out once, in its latest state
+    return { epoch: this.epoch, seq: this.seq, reset: false, added, updated: [...updated.values()] };
+  }
 
   /** Read everything now (used for closed agents' history). */
   poll() {
@@ -135,7 +197,7 @@ export class TranscriptReader {
     if (!this.file) return;
     let st: fs.Stats;
     try { st = fs.statSync(this.file); } catch { return; }
-    if (st.size < this.offset) { this.offset = 0; this.partial = ''; this.items = []; this.tools.clear(); this.compacted = null; }
+    if (st.size < this.offset) { this.offset = 0; this.partial = ''; this.items = []; this.tools.clear(); this.compacted = null; this.epoch = newEpoch(); this.seq = 0; this.log = []; }
     if (st.size === this.offset) return;
     const fd = fs.openSync(this.file, 'r');
     const buf = Buffer.alloc(st.size - this.offset);
@@ -154,7 +216,12 @@ export class TranscriptReader {
       this.ingest(rec, added, updated);
     }
     if (this.items.length > this.max) this.items = this.items.slice(-this.max);
-    if (added.length || updated.length) this.onItems(added, updated);
+    if (added.length || updated.length) {
+      const delta: ChatDelta = { epoch: this.epoch, prev: this.seq, seq: ++this.seq, added, updated };
+      this.log.push(delta);
+      if (this.log.length > this.logMax) this.log.shift();
+      this.onItems(added, updated, delta);
+    }
   }
 
   private push(item: ChatItem, added: ChatItem[]) { this.items.push(item); added.push(item); }

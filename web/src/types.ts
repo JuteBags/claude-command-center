@@ -20,6 +20,8 @@ export interface AgentView {
   input?: string;
   /** When the running turn started (ms), for the elapsed time in the chat. */
   turnStart?: number | null;
+  /** The chat seq/epoch this view goes with (#23): show the status once the chat has caught up to it. */
+  chatSeq?: number; chatEpoch?: string | null;
   /** Fixed at creation: icon index (0-23) and hue index (0-11). */
   look?: { icon: number; hue: number };
   /** From Claude's own status line; null until its first update. */

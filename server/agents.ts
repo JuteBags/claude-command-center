@@ -10,7 +10,7 @@ import { PERMISSION_MODES } from './config.ts';
 import type { AgentRow, Store } from './db.ts';
 import type { Backend, SessionHandle } from './backend/types.ts';
 import { Screen, expandPastes, type Dialog } from './screen.ts';
-import { TranscriptReader, summarizeTool, type ChatItem, type Usage } from './transcript.ts';
+import { TranscriptReader, summarizeTool, type ChatItem, type ChatDelta, type ChatSince, type Usage } from './transcript.ts';
 import type { Pusher, PushPayload } from './push.ts';
 import { plainText, DEFAULT_NOTIFY, type NotifyPrefs } from './push.ts';
 import { riskTags, isDangerous, type RiskTag } from './risk.ts';
@@ -164,6 +164,9 @@ export interface AgentView {
   turnStart: number | null;
   seenAt: number;
   look: { icon: number; hue: number };
+  /** The chat this view goes with (#23): a page shows the status once its chat has reached this seq. */
+  chatSeq: number;
+  chatEpoch: string | null;
 }
 
 interface Live {
@@ -211,6 +214,8 @@ interface Live {
   input: string;
   /** CCC itself is writing into the box until then (ms): don't mirror our own keystrokes back. */
   syncHold: number;
+  /** Stop fired but its final reply is not in the transcript yet: stay "working" until it is (chat before Idle, #23). */
+  replyWait: { text: string; timer: NodeJS.Timeout } | null;
 }
 
 /** Distinct agent icons the UI has (look.icon is 0..ICONS-1). */
@@ -287,6 +292,8 @@ export class AgentManager extends EventEmitter {
       draft: l?.draft ?? null,
       input: l?.input ?? '',
       turnStart: l && (l.hookBusy || l.screenBusy) ? l.turnStart : null,
+      // The chat this status goes with: a page shows the status once its chat has reached this seq (chat before Idle).
+      chatSeq: reader?.seq ?? 0, chatEpoch: reader?.epoch ?? null,
     };
   }
   views(): AgentView[] { return this.store.agents().map((r) => this.view(r)); }
@@ -302,11 +309,13 @@ export class AgentManager extends EventEmitter {
     if (this.hasApproval(id) || shownDialog(l)) return 'needs-you';
     if (l.closing) return 'closing';
     if (!l.everReady) return 'starting';
-    if (l.hookBusy || l.screenBusy) return 'working';
+    if (l.hookBusy || l.screenBusy || l.replyWait) return 'working';
     return 'idle';
   }
 
   private emitAgent(id: string) {
+    // Chat before status: anything new in the transcript goes out before the status that follows from it.
+    this.live.get(id)?.reader.poll();
     const row = this.store.agent(id);
     if (row) this.emit('agent', this.view(row));
   }
@@ -458,14 +467,14 @@ export class AgentManager extends EventEmitter {
 
   private attachLive(row: AgentRow, handle: SessionHandle, autoTrust: boolean) {
     const { cols, rows } = this.cfg.terminal;
-    const reader = new TranscriptReader(row.session_id, (added, updated) => this.onChat(row.id, added, updated));
+    const reader = new TranscriptReader(row.session_id, (added, updated, delta) => this.onChat(row.id, added, updated, delta));
     const old = this.history.get(row.id);
     if (old) { old.stop(); this.history.delete(row.id); }
     const l: Live = {
       handle, screen: new Screen(cols, rows), reader, everReady: false, ready: false, hookBusy: false, screenBusy: false,
       idleChecks: 0, dialog: null, footer: [], activity: null, queue: [], closing: false, killed: false, autoTrust,
       subagents: new Map(), analyzeTimer: null, closeTimer: null, needsSince: null, turnStart: null, dialogKey: null, dialogAt: 0, lastOutputAt: Date.now(), answering: null,
-      voiceBusy: false, submits: 0, lastPrompt: '', interruptAt: 0, draft: null, voiceCatch: null, pasted: [], input: '', syncHold: 0,
+      voiceBusy: false, submits: 0, lastPrompt: '', interruptAt: 0, draft: null, voiceCatch: null, pasted: [], input: '', syncHold: 0, replyWait: null,
     };
     this.live.set(row.id, l);
     reader.start();
@@ -1061,7 +1070,27 @@ export class AgentManager extends EventEmitter {
     return r.items;
   }
 
-  private onChat(id: string, added: ChatItem[], updated: ChatItem[]) {
+  /** What a page that last saw `since` (in `epoch`) is missing from this agent's chat. */
+  chatSince(idOrName: string, since: number, epoch: string | null): ChatSince {
+    const row = this.row(idOrName);
+    this.chat(row.id);
+    const r = this.live.get(row.id)?.reader ?? this.history.get(row.id)!;
+    return r.since(since, epoch);
+  }
+
+  /** Is this final reply text (Stop's last_assistant_message) in the chat yet? */
+  private replyIn(l: Live, text: string): boolean {
+    for (let i = l.reader.items.length - 1; i >= 0 && i >= l.reader.items.length - 30; i--) {
+      const it = l.reader.items[i];
+      if (it.kind === 'assistant') { const t = it.text.trim(); return t === text || text.endsWith(t) || t.endsWith(text); }
+      if (it.kind === 'user') return false;
+    }
+    return false;
+  }
+
+  private onChat(id: string, added: ChatItem[], updated: ChatItem[], delta: ChatDelta) {
+    const lw = this.live.get(id);
+    if (lw?.replyWait && this.replyIn(lw, lw.replyWait.text)) { clearTimeout(lw.replyWait.timer); lw.replyWait = null; }
     const last = [...added].reverse().find((i) => i.kind === 'assistant');
     if (last && last.kind === 'assistant') {
       // Use the record's own time: re-reading history on wake must not mark old replies unread.
@@ -1069,7 +1098,7 @@ export class AgentManager extends EventEmitter {
       const row = this.store.agent(id);
       if (row && at >= row.last_reply_at) this.store.updateAgent(id, { last_text: last.text.slice(0, 400), last_reply_at: at });
     }
-    this.emit('chat', id, added, updated);
+    this.emit('chat', id, delta);
     if (last) this.emitAgent(id);
     const row = this.store.agent(id);
     // Blocks show inline, as a toast, and as a push when nobody is looking. Skip history replays on wake.
@@ -1169,6 +1198,8 @@ export class AgentManager extends EventEmitter {
     if (!row) return undefined;
     const ev = p.hook_event_name as string;
     this.store.updateAgent(id, { last_active: Date.now() });
+    // Every hook is a sign the transcript just moved: read it now (and start watching it once it exists).
+    l?.reader.kick();
     switch (ev) {
       case 'UserPromptSubmit':
         if (l) { l.submits++; l.lastPrompt = String(p.prompt ?? ''); }
@@ -1195,6 +1226,13 @@ export class AgentManager extends EventEmitter {
         break;
       case 'Stop': case 'StopFailure': {
         if (l) { l.hookBusy = false; l.activity = null; }
+        // Claude can fire Stop a moment before it writes the reply to the transcript. Idle waits for the reply
+        // (inotify brings it within milliseconds), at most 2 s, so a page never shows Idle above an older chat.
+        const final = (p.last_assistant_message as string | undefined)?.trim();
+        if (l && final && !this.replyIn(l, final)) {
+          if (l.replyWait) clearTimeout(l.replyWait.timer);
+          l.replyWait = { text: final, timer: setTimeout(() => { if (l.replyWait?.text === final) { l.replyWait = null; this.emitAgent(id); } }, 2000) };
+        }
         const took = l?.turnStart ? Date.now() - l.turnStart : 0;
         if (l) l.turnStart = null;
         const text = (p.last_assistant_message as string | undefined)?.trim();
