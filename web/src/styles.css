@@ -792,6 +792,8 @@ textarea:focus, input:not([type="checkbox"]):focus { border-color: var(--border-
   /* while typing, a docked request shrinks to its title so the conversation stays visible */
   .dock:has(.composer textarea:focus) > .card > :not(.ap-head):not(.dlg-title):not(.card-who) { display: none; }
   .dock:has(.composer textarea:focus) > .card { padding-bottom: 12px; }
+  /* Typing: a docked decision keeps only its title line, so the chat stays visible above the keyboard. */
+  .dock:has(.composer textarea:focus) > .decision-dock section > :not(:first-child) { display: none; }
   .dock > .card { max-height: 52dvh; }
 }
 
