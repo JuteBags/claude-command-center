@@ -224,6 +224,8 @@ interface Live {
   answering: string | null;
   /** A voice note is being dictated: nothing else may type into this agent. */
   voiceBusy: boolean;
+  /** A message being typed into Claude's box (paste, then Enter ~1 s later): a voice note waits for it to finish. */
+  typing: Promise<void> | null;
   /** Started with editor.sh (CCC_GRAB): Ctrl-G hands over the input box's exact text. undefined: not checked. */
   grab?: boolean;
   /** Started with hold-to-talk dictation (see hookSettings). undefined: not checked. */
@@ -558,7 +560,7 @@ export class AgentManager extends EventEmitter {
       handle, screen: new Screen(cols, rows), reader, everReady: false, ready: false, hookBusy: false, screenBusy: false,
       idleChecks: 0, dialog: null, footer: [], activity: null, queue: [], closing: false, killed: false, autoTrust,
       subagents: new Map(), analyzeTimer: null, closeTimer: null, needsSince: null, turnStart: null, dialogKey: null, dialogAt: 0, lastOutputAt: Date.now(), answering: null,
-      voiceBusy: false, submits: 0, lastPrompt: '', interruptAt: 0, draft: null, pasted: [], input: '', syncHold: 0, replyWait: null,
+      voiceBusy: false, typing: null, submits: 0, lastPrompt: '', interruptAt: 0, draft: null, pasted: [], input: '', syncHold: 0, replyWait: null,
     };
     this.live.set(row.id, l);
     reader.start();
@@ -830,7 +832,11 @@ export class AgentManager extends EventEmitter {
     if (!l) return;
     // Our own keystrokes must not come back to the composer as "typed in the box".
     l.syncHold = Date.now() + 60_000;
-    try { await this.typeInto(l, id, text, replace); } finally {
+    const typing = this.typeInto(l, id, text, replace);
+    const mine = typing.catch(() => {});
+    l.typing = mine;
+    try { await typing; } finally {
+      if (l.typing === mine) l.typing = null;
       l.syncHold = Date.now() + 1500; l.input = '';
       setTimeout(() => this.scheduleAnalyze(id), 1600); // look again once the hold is over, output or not
     }
@@ -1002,6 +1008,9 @@ export class AgentManager extends EventEmitter {
         // Only waking from sleep (or an open menu) waits; a working agent takes dictation straight away.
         if (!(await until(() => inputOk() || cancelled, 90_000))) throw new HttpError(409, l.dialog ? 'answer the open question first' : 'Claude is not ready for input');
         if (cancelled) { state({ state: 'done', heard: '', submitted: false }); return { heard: '', submitted: false }; }
+        // A message still being typed into the box (pasted, its Enter not yet pressed: ~1 s): let it go first.
+        // Clearing the box under it lost the message, and its late Enter landed in the middle of the note (#26 V8).
+        if (l.typing) { await l.typing; await wait(300); }
         // While a turn runs, its own activity line stays; ours only shows on an idle agent.
         const mine = !l.hookBusy && !l.screenBusy;
         const setOwn = (a: string | null) => { if (mine) setActivity(a); };
