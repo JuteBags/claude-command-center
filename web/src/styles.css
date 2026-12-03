@@ -315,6 +315,8 @@ textarea:focus, input:not([type="checkbox"]):focus { border-color: var(--border-
 .md-table { overflow-x: auto; }
 .md table { border-collapse: collapse; font-size: 13px; }
 .md th, .md td { text-align: left; padding: 5px 12px 5px 0; border-bottom: 1px solid var(--border); }
+/* Words stay whole in a cell (.md's 'anywhere' let a short first column be squeezed to a letter a line). */
+.md th, .md td { overflow-wrap: break-word; }
 .md th { color: var(--muted); font-weight: 600; }
 
 .steps { border-radius: var(--r-in); background: #2b2a27; overflow: hidden; }
@@ -1096,7 +1098,10 @@ button.peer-name:hover { text-decoration: underline; }
 .voice-stopped .vs-resume { flex: 0 0 auto; padding: 6px 12px; border-radius: 12px; border: 1px solid var(--border-strong); background: transparent; color: var(--accent); font-weight: 600; }
 
 /* MDX replies: the theme tokens as small tinted labels. Colour plus a soft tint, readable at 390 px. */
-.mdx-tag { display: inline-block; padding: 0 .45em; border-radius: 6px; font-weight: 600; line-height: 1.45; white-space: nowrap; max-width: 100%; overflow: hidden; text-overflow: ellipsis; vertical-align: baseline; }
+/* Tags wrap like the words around them (a status table on a phone must not squeeze its other columns or clip a
+   long <Decide>); each line of a wrapped tag keeps the pill look. */
+.mdx-tag { display: inline; padding: 0 .45em; border-radius: 6px; font-weight: 600; line-height: 1.45; white-space: normal; overflow-wrap: break-word;
+  -webkit-box-decoration-break: clone; box-decoration-break: clone; vertical-align: baseline; }
 .mdx-ok { color: var(--ok); background: var(--ok-soft); }
 .mdx-warn { color: var(--warn); background: var(--warn-soft); }
 .mdx-bad { color: var(--bad); background: var(--bad-soft); }
