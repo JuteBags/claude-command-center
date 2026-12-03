@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { certPaths, ensureCert, readState, backoffMs, dueForRenewal } from '../certs.ts';
+import { certPaths, ensureCert, readState, backoffMs, dueForRenewal, writePrivate } from '../certs.ts';
 import { AcmeError } from '../acme.ts';
 
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ccc-certs-test-'));
@@ -72,4 +72,18 @@ test('a failure backs off (no CA call until then), keeps the CA\'s words, and a 
   assert.equal((await ensureCert(p, 'box.example', DIR, async (h) => selfSigned(h, 90), t0 + 10 * 3600_000)).status, 'issued');
   assert.equal(readState(p).failures, 0);
   assert.equal(readState(p).lastError, null);
+});
+
+test('a private file stays private even when a crash left its .tmp behind world-readable', () => {
+  const p = certPaths(fs.mkdtempSync(path.join(os.tmpdir(), 'ccc-certs-tmp-')));
+  fs.mkdirSync(p.dir, { mode: 0o755 });
+  fs.chmodSync(p.dir, 0o755);
+  fs.writeFileSync(`${p.key}.tmp`, 'stale', { mode: 0o644 });
+  fs.chmodSync(`${p.key}.tmp`, 0o644);
+  writePrivate(p.key, 'secret');
+  assert.equal(fs.statSync(p.key).mode & 0o777, 0o600);
+  assert.equal(fs.statSync(p.dir).mode & 0o777, 0o700);
+  assert.equal(fs.readFileSync(p.key, 'utf8'), 'secret');
+  assert.ok(!fs.existsSync(`${p.key}.tmp`));
+  fs.rmSync(path.dirname(p.dir), { recursive: true, force: true });
 });
