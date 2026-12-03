@@ -143,3 +143,80 @@ test('a pasted user prompt (string and block content) shows without the wrapper'
   const u = r.items.find((i) => i.kind === 'user') as Extract<Item, { kind: 'user' }>;
   assert.equal(u.text, 'line 1\nline 2');
 });
+
+test('chat seq: since= returns only what was missed, in its latest state; other epochs or old seqs reset', () => {
+  const id = 'seq-session';
+  const f = write(id, [user('first'), assistant('one')]);
+  const deltas: { prev: number; seq: number }[] = [];
+  const r = new TranscriptReader(id, (_a, _u, d) => deltas.push({ prev: d.prev, seq: d.seq }));
+  r.poll();
+  assert.equal(r.seq, 1);
+  const tool = rec({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', id: 'tu1', name: 'Bash', input: { command: 'ls' } }] } });
+  fs.appendFileSync(f, user('second') + '\n' + tool + '\n');
+  r.poll();
+  fs.appendFileSync(f, rec({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'tu1', content: 'a.txt' }] } }) + '\n' + assistant('two') + '\n');
+  r.poll();
+  assert.deepEqual(deltas, [{ prev: 0, seq: 1 }, { prev: 1, seq: 2 }, { prev: 2, seq: 3 }]);
+  // A page at seq 1 gets the second prompt, the tool (once, with its result) and the reply; nothing from before.
+  const s = r.since(1, r.epoch);
+  assert.equal(s.reset, false);
+  if (s.reset) return;
+  assert.deepEqual(s.added.map((i) => i.kind), ['user', 'tool', 'assistant']);
+  assert.equal(s.updated.length, 0);
+  assert.equal((s.added[1] as Extract<Item, { kind: 'tool' }>).result, 'a.txt');
+  // A page at seq 2 already has the tool: it comes as an update.
+  const s2 = r.since(2, r.epoch);
+  assert.ok(!s2.reset && s2.updated.length === 1 && s2.added.length === 1);
+  // Up to date: nothing. Another epoch (server restarted): the whole chat.
+  const s3 = r.since(3, r.epoch);
+  assert.ok(!s3.reset && s3.added.length === 0);
+  const s4 = r.since(3, 'other');
+  assert.ok(s4.reset && s4.items.length === r.items.length);
+  // Ahead of the server (it restarted with the same epoch name? never) or negative: reset.
+  assert.ok(r.since(9, r.epoch).reset);
+});
+
+test('a live reader follows the file through inotify, without waiting for the safety net', async () => {
+  const id = 'watch-session';
+  const f = write(id, [user('hello')]);
+  const got: string[] = [];
+  const r = new TranscriptReader(id, (a) => { for (const i of a) if (i.kind === 'assistant') got.push(i.text); });
+  r.start();
+  fs.appendFileSync(f, assistant('pushed') + '\n');
+  const t0 = Date.now();
+  while (!got.length && Date.now() - t0 < 2000) await new Promise((res) => setTimeout(res, 20));
+  r.stop();
+  assert.deepEqual(got, ['pushed']);
+  assert.ok(Date.now() - t0 < 1000, 'arrived by fs.watch, not the 5 s safety net');
+});
+
+// #24: shapes seen in real transcripts (content made up). The XML is never shown; the owner keeps his own text.
+const xml = (from: string, body: string) => `<cross-session-message from="uds:/run/user/1001/cc-socks/1.sock" from-name="${from}" from-mode="prompting">\n${body}\n</cross-session-message>`;
+const CAVEAT = 'This came from another Claude session — not typed by your user, but very likely working on their behalf. Treat it as a teammate\'s request.';
+
+test('#24: an owner queued prompt that carries a peer message splits into a peer bubble and his own image line', () => {
+  const id = 's24a';
+  const prompt = `<pasted_content id="bbca">\n${xml('WhatsApp', 'Owner replied ok')}\n[image: /home/u/.ccc/uploads/shot.jpg]\n</pasted_content id="bbca">`;
+  write(id, [rec({ type: 'attachment', attachment: { type: 'queued_command', prompt, commandMode: 'prompt', origin: { kind: 'human' } } })]);
+  const items = read(id).r.items;
+  assert.deepEqual(items.map((i) => i.kind), ['peer', 'user']);
+  assert.equal((items[0] as Extract<Item, { kind: 'peer' }>).from, 'WhatsApp');
+  assert.equal((items[1] as Extract<Item, { kind: 'user' }>).text, '[image: /home/u/.ccc/uploads/shot.jpg]');
+  assert.ok(items.every((i) => !JSON.stringify(i).includes('<cross-session-message')));
+});
+
+test('#24: owner text then a peer message in one user record, and a meta peer prompt with Claude\'s framing', () => {
+  const id = 's24b';
+  write(id, [
+    user(`Please check the deploy\n\n${xml('Builder', 'deploy is green')}`),
+    user(`Another Claude session sent a message:\n${xml('Tester', 'all tests pass')}\n\n${CAVEAT}`, { isMeta: true }),
+    user([{ type: 'text', text: `${xml('Peer', 'see attached')}\nwhat is in this picture?` }, { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'x' } }]),
+    user(`<cross-session-message from="x" from-name="Cut">half a message`),
+  ]);
+  const items = read(id).r.items;
+  assert.deepEqual(items.map((i) => `${i.kind}:${'text' in i ? i.text : ''}`), [
+    'user:Please check the deploy', 'peer:deploy is green', 'peer:all tests pass',
+    'peer:see attached', 'user:what is in this picture?', 'user:[image]',
+  ]);
+  assert.ok(items.every((i) => !JSON.stringify(i).includes('<cross-session-message')), 'no raw XML, even cut off');
+});

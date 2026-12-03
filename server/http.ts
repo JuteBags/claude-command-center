@@ -10,6 +10,7 @@ import { PERMISSION_MODES } from './config.ts';
 import type { Store } from './db.ts';
 import type { Pusher } from './push.ts';
 import { AgentManager, HttpError, type VoiceTake } from './agents.ts';
+import type { ChatDelta } from './transcript.ts';
 import { hostInfo, type HostInfo } from './host.ts';
 import * as files from './files.ts';
 import { agentCommands } from './commands.ts';
@@ -33,6 +34,9 @@ function rulesFrom(file: string): RuleSet | null {
   } catch { return null; }
 }
 
+/** Test-only switches for the web app (a forced render error for #22). Never on unless the server is started with it. */
+const TEST_HOOKS = process.env.CCC_TEST_HOOKS === '1';
+let clientErrs: number[] = [];
 const WEB_DIST = path.resolve(import.meta.dirname, '..', 'web', 'dist');
 const MIME: Record<string, string> = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml',
@@ -196,11 +200,25 @@ export function startServer(cfg: Config, secrets: Secrets, store: Store, mgr: Ag
     if (m === 'GET' && p === '/api/state') {
       return json(res, 200, {
         agents: mgr.views(), approvals: mgr.approvalViews(), host, limits: mgr.limits,
-        config: { voice: mgr.voice.available, voiceReason: mgr.voice.reason, hostLabel: cfg.hostLabel, workRoot: cfg.workRoot, defaultMode: cfg.defaultMode, modes: cfg.allowedModes, backend: cfg.backend, approvalTimeoutSec: cfg.approvalTimeoutSec },
+        config: { voice: mgr.voice.available, voiceReason: mgr.voice.reason, hostLabel: cfg.hostLabel, workRoot: cfg.workRoot, defaultMode: cfg.defaultMode, modes: cfg.allowedModes, backend: cfg.backend, approvalTimeoutSec: cfg.approvalTimeoutSec, testHooks: TEST_HOOKS },
         // Shown when Bypass is picked: these "ask first" rules are skipped in bypass (deny rules still apply).
         bypassSkips: rulesFrom(path.join(claudeConfigDir(), 'settings.json'))?.ask ?? [],
         vapidPublicKey: secrets.vapidPublicKey, pushSubscriptions: pusher.count(),
       });
+    }
+    if (m === 'POST' && p === '/api/client-error') {
+      // A crash in the web app (render error, window.onerror, unhandled rejection): log it here, with its stack,
+      // so the next one arrives as a trace instead of a screenshot. Capped in size and rate.
+      const b = await readBody(req, 64_000);
+      const now = Date.now();
+      clientErrs = clientErrs.filter((t) => now - t < 60_000);
+      if (clientErrs.length >= 20) return json(res, 429, { error: 'too many error reports' });
+      clientErrs.push(now);
+      const s = (v: unknown, n: number) => String(v ?? '').slice(0, n);
+      const rec = { at: new Date(now).toISOString(), kind: s(b.kind, 20), message: s(b.message, 500), route: s(b.route, 200), version: s(b.version, 80), ua: s(req.headers['user-agent'], 200), stack: s(b.stack, 4000), componentStack: s(b.componentStack, 4000) };
+      console.error(`[client] ${rec.kind}: ${rec.message} · route ${rec.route} · app ${rec.version}\n${rec.stack}${rec.componentStack ? `\n  component stack:${rec.componentStack}` : ''}`);
+      try { fs.appendFileSync(path.join(CCC_HOME, 'client-errors.log'), JSON.stringify(rec) + '\n'); } catch { /* disk full: the console line is enough */ }
+      return json(res, 200, { ok: true });
     }
     if (m === 'GET' && p === '/api/rules') {
       // User-level rules, plus the project's own when an agent is given (its folder's .claude/).
@@ -340,7 +358,13 @@ export function startServer(cfg: Config, secrets: Secrets, store: Store, mgr: Ag
       return json(res, 200, await mgr.dictate(decodeURIComponent(r[1]), pcm, 'owner', draft));
     }
     r = /^\/api\/agents\/([^/]+)\/chat$/.exec(p);
-    if (m === 'GET' && r) return json(res, 200, mgr.chat(decodeURIComponent(r[1])));
+    if (m === 'GET' && r) {
+      // ?since=<seq>&epoch=<e>: only what a page that last saw that seq is missing ({epoch, seq, reset, …}).
+      // Without since: the whole chat as a plain array (the CLI and older pages read that).
+      const since = url.searchParams.get('since');
+      if (since !== null) return json(res, 200, mgr.chatSince(decodeURIComponent(r[1]), Number(since) || 0, url.searchParams.get('epoch')));
+      return json(res, 200, mgr.chat(decodeURIComponent(r[1])));
+    }
     r = /^\/api\/agents\/([^/]+)\/screen$/.exec(p);
     if (m === 'GET' && r) return json(res, 200, mgr.screenText(decodeURIComponent(r[1])));
     r = /^\/api\/agents\/([^/]+)\/([a-z]+)$/.exec(p);
@@ -390,7 +414,7 @@ export function startServer(cfg: Config, secrets: Secrets, store: Store, mgr: Ag
     }
     if (m === 'POST' && p === '/api/push/test') {
       const test = { title: 'CCC', body: 'Notifications work.', tag: 'test', url: '/' };
-      broadcast({ type: 'notify', payload: test });
+      broadcast('control', { type: 'notify', payload: test });
       await pusher.send(test);
       return json(res, 200, { ok: true, count: pusher.count() });
     }
@@ -484,9 +508,15 @@ export function startServer(cfg: Config, secrets: Secrets, store: Store, mgr: Ag
   const server = http.createServer(handler(false));
 
   // ---------- WebSocket ----------
+  // Separate channels, each push-only (#23): /ws/control (agents, status, approvals, toasts, notify), /ws/chat (chat
+  // deltas, gap-free by seq), /ws/term (the terminal stream, open only while a Terminal tab is), and /ws/voice (one per
+  // note). A busy terminal never sits in front of a chat frame. /ws is the old all-in-one socket, kept so a page loaded
+  // before an update keeps working until it reloads.
+  type Chan = 'control' | 'chat' | 'term';
+  const CHANNELS: Record<string, Chan[]> = { '/ws': ['control', 'chat', 'term'], '/ws/control': ['control'], '/ws/chat': ['chat'], '/ws/term': ['term'] };
   const wss = new WebSocketServer({ noServer: true, maxPayload: 1_000_000 });
   // sized: the agent whose terminal this viewer resized (a phone fits it to its screen).
-  interface Client { ws: WebSocket; id: string; term: string | null; sized?: string | null; voice: { rid: string; take: VoiceTake } | null }
+  interface Client { ws: WebSocket; id: string; chans: Set<Chan>; legacy: boolean; term: string | null; sized?: string | null; voice: { rid: string; take: VoiceTake } | null; alive: boolean }
   const clients = new Set<Client>();
   /**
    * A viewer that resized a terminal is leaving it: put back the configured size, unless someone else still
@@ -500,10 +530,13 @@ export function startServer(cfg: Config, secrets: Secrets, store: Store, mgr: Ag
     mgr.resize(id, cfg.terminal.cols, cfg.terminal.rows);
   }
   const send = (c: Client, msg: unknown) => { if (c.ws.readyState === c.ws.OPEN) c.ws.send(JSON.stringify(msg)); };
-  const broadcast = (msg: unknown) => { const s = JSON.stringify(msg); for (const c of clients) if (c.ws.readyState === c.ws.OPEN) c.ws.send(s); };
+  const broadcast = (chan: Chan, msg: unknown) => {
+    const s = JSON.stringify(msg);
+    for (const c of clients) if (c.chans.has(chan) && c.ws.readyState === c.ws.OPEN) c.ws.send(s);
+  };
 
   // Voice has its own socket, one per note: audio up, progress down. A busy agent's flood of screen and
-  // chat events on /ws never sits in front of a voice packet, and a slow main socket never stalls dictation.
+  // chat events never sits in front of a voice packet, and a slow socket never stalls dictation.
   const vss = new WebSocketServer({ noServer: true, maxPayload: 256_000 });
   const voiceSocket = (ws: WebSocket, url: URL) => {
     const agentId = url.searchParams.get('agent') ?? '';
@@ -528,18 +561,30 @@ export function startServer(cfg: Config, secrets: Secrets, store: Store, mgr: Ag
   const upgrade = (pub: boolean) => (req: http.IncomingMessage, socket: Duplex, head: Buffer) => {
     const url = new URL(req.url ?? '/', 'http://local');
     const voice = url.pathname === '/ws/voice';
-    if ((url.pathname !== '/ws' && !voice) || !hostOk(req, pub) || !authed(req, pub) || !originOk(req, pub)) { socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n'); return socket.destroy(); }
+    const chans = CHANNELS[url.pathname];
+    if ((!chans && !voice) || !hostOk(req, pub) || !authed(req, pub) || !originOk(req, pub)) { socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n'); return socket.destroy(); }
     if (voice) { vss.handleUpgrade(req, socket, head, (ws) => voiceSocket(ws, url)); return; }
     wss.handleUpgrade(req, socket, head, (ws) => {
-      const c: Client = { ws, id: crypto.randomBytes(6).toString('hex'), term: null, voice: null };
+      const c: Client = { ws, id: crypto.randomBytes(6).toString('hex'), chans: new Set(chans), legacy: url.pathname === '/ws', term: null, voice: null, alive: true };
       clients.add(c);
-      send(c, { type: 'hello', clientId: c.id });
+      ws.on('pong', () => { c.alive = true; });
+      send(c, { type: 'hello', clientId: c.id, channels: chans });
+      const has = (ch: Chan) => c.chans.has(ch);
       ws.on('message', (raw, isBinary) => {
-        // Live voice: binary frames are 16 kHz mono s16le PCM for the take this client started.
+        c.alive = true;
+        // Live voice (old pages): binary frames are 16 kHz mono s16le PCM for the take this client started.
         if (isBinary) { c.voice?.take.push(Buffer.isBuffer(raw) ? raw : Buffer.from(raw as ArrayBuffer)); return; }
         let m: any;
         try { m = JSON.parse(String(raw)); } catch { return; }
-        switch (m.type) {
+        // The page's own heartbeat: it can't see protocol pings, so it asks, and treats a missing pong as a dead socket.
+        if (m.type === 'ping') { send(c, { type: 'pong', t: m.t ?? null }); return; }
+        if (has('chat') && m.type === 'chat.since') {
+          // A page catching up after a gap or a reconnect: only what it missed, in order with the deltas that follow.
+          try { send(c, { type: 'chat.sync', id: String(m.id), ...mgr.chatSince(String(m.id), Number(m.seq) || 0, typeof m.epoch === 'string' ? m.epoch : null) }); }
+          catch (e: any) { send(c, { type: 'chat.sync.error', id: String(m.id), error: e?.message ?? 'error' }); }
+          return;
+        }
+        if (has('control')) switch (m.type) {
           case 'voice.start': {
             const rid = String(m.rid ?? '').slice(0, 40), agentId = String(m.agentId ?? '');
             c.voice?.take.cancel();
@@ -550,11 +595,13 @@ export function startServer(cfg: Config, secrets: Secrets, store: Store, mgr: Ag
             } catch (e: any) {
               send(c, { type: 'voice.state', rid, agentId, state: 'error', error: e?.message ?? String(e) });
             }
-            break;
+            return;
           }
-          case 'voice.end': if (c.voice && c.voice.rid === m.rid) c.voice.take.end(); break;
-          case 'voice.cancel': if (c.voice && c.voice.rid === m.rid) c.voice.take.cancel(); break;
-          case 'focus': mgr.setFocus(c.id, typeof m.agentId === 'string' ? m.agentId : null); break;
+          case 'voice.end': if (c.voice && c.voice.rid === m.rid) c.voice.take.end(); return;
+          case 'voice.cancel': if (c.voice && c.voice.rid === m.rid) c.voice.take.cancel(); return;
+          case 'focus': mgr.setFocus(c.id, typeof m.agentId === 'string' ? m.agentId : null); return;
+        }
+        if (has('term')) switch (m.type) {
           case 'term.sub': {
             if (c.term !== m.id) releaseSize(c);
             c.term = m.id;
@@ -567,29 +614,37 @@ export function startServer(cfg: Config, secrets: Secrets, store: Store, mgr: Ag
           case 'term.resize': if (m.id === c.term) { mgr.resize(m.id, Number(m.cols), Number(m.rows)); c.sized = m.id; } break;
         }
       });
-      ws.on('close', () => { releaseSize(c); clients.delete(c); mgr.setFocus(c.id, null); c.voice?.take.cancel(); });
+      ws.on('close', () => { releaseSize(c); clients.delete(c); if (c.chans.has('control')) mgr.setFocus(c.id, null); c.voice?.take.cancel(); });
     });
   };
   server.on('upgrade', upgrade(false));
 
-  mgr.on('agent', (agent) => broadcast({ type: 'agent', agent }));
-  mgr.on('agents', () => broadcast({ type: 'agents', agents: mgr.views() }));
-  mgr.on('approvals', () => broadcast({ type: 'approvals', approvals: mgr.approvalViews() }));
-  mgr.on('chat', (id, added, updated) => broadcast({ type: 'chat', id, added, updated }));
-  mgr.on('toast', (t) => broadcast({ type: 'toast', ...t }));
-  mgr.on('limits', (limits) => broadcast({ type: 'limits', limits }));
-  mgr.on('artifacts', (agentId) => broadcast({ type: 'artifacts', agentId }));
-  mgr.on('notify', (p) => broadcast({ type: 'notify', payload: p }));
+  mgr.on('agent', (agent) => broadcast('control', { type: 'agent', agent }));
+  mgr.on('agents', () => broadcast('control', { type: 'agents', agents: mgr.views() }));
+  mgr.on('approvals', () => broadcast('control', { type: 'approvals', approvals: mgr.approvalViews() }));
+  mgr.on('chat', (id: string, d: ChatDelta) => broadcast('chat', { type: 'chat', id, epoch: d.epoch, prev: d.prev, seq: d.seq, added: d.added, updated: d.updated }));
+  mgr.on('toast', (t) => broadcast('control', { type: 'toast', ...t }));
+  mgr.on('limits', (limits) => broadcast('control', { type: 'limits', limits }));
+  mgr.on('artifacts', (agentId) => broadcast('control', { type: 'artifacts', agentId }));
+  mgr.on('notify', (p) => broadcast('control', { type: 'notify', payload: p }));
   mgr.on('term', (id: string, data: string) => {
     for (const c of clients) if (c.term === id) send(c, { type: 'term', id, data });
   });
 
   const refreshHost = async () => {
-    try { host = await hostInfo(cfg); broadcast({ type: 'host', host }); } catch (e) { console.warn('[host]', e); }
+    try { host = await hostInfo(cfg); broadcast('control', { type: 'host', host }); } catch (e) { console.warn('[host]', e); }
   };
-  // Heartbeat: keeps proxies (Tailscale Funnel) from idling the socket out, and lets a phone that wakes up
-  // tell a live socket from a dead one.
-  setInterval(() => broadcast({ type: 'tick' }), 20_000).unref();
+  // Heartbeat (not a poll: no chat or status is read here). Protocol pings drop sockets a phone left half-open, and
+  // keep proxies (Tailscale Funnel) from idling them out. Old all-in-one pages still get their 'tick'.
+  setInterval(() => {
+    for (const c of clients) {
+      if (!c.alive) { c.ws.terminate(); continue; }
+      c.alive = false;
+      try { c.ws.ping(); } catch { /* closing */ }
+      if (c.legacy) send(c, { type: 'tick' });
+    }
+  }, 20_000).unref();
+  // Machine stats (CPU, memory, disks) for the header: sampled, since nothing pushes them. Only while someone watches.
   void refreshHost();
   setInterval(() => { if (clients.size) void refreshHost(); }, 5000).unref();
 
