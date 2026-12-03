@@ -188,16 +188,40 @@ const WORKLET = `class Tap extends AudioWorkletProcessor { process(inputs) { con
  * `onState` gets the server's progress (preparing → listening → transcribing with interim text → done | error).
  * Throws if the voice socket can't open: fall back to startRecording() + api.voice() then.
  */
-/** Open this note's own voice socket; rejects if it can't connect quickly (then record and upload instead). */
-function openVoiceSocket(agentId: string, timeoutMs = 4000): Promise<WebSocket> {
+/** The box said no straight away (agent needs a restart, voice unavailable, a note already going): show it, don't fall back. */
+export class VoiceRefused extends Error {}
+
+type EarlySock = { sock: WebSocket; early: MessageEvent[]; closed: () => boolean };
+
+/**
+ * Open this note's own voice socket; rejects if it can't connect quickly (then record and upload instead).
+ * The server may refuse right on connect (and close): what arrives before startLiveVoice is ready is kept,
+ * not lost, so the refusal reaches the page.
+ */
+function openVoiceSocket(agentId: string, timeoutMs = 4000): Promise<EarlySock> {
   return new Promise((resolve, reject) => {
     const proto = location.protocol === 'https:' ? 'wss' : 'ws';
     const sock = new WebSocket(`${proto}://${location.host}/ws/voice?agent=${encodeURIComponent(agentId)}`);
     sock.binaryType = 'arraybuffer';
+    const early: MessageEvent[] = [];
+    let closed = false;
+    sock.onmessage = (e) => { early.push(e); };
+    sock.onclose = () => { closed = true; };
     const t = setTimeout(() => { sock.close(); reject(new Error('voice channel timed out')); }, timeoutMs);
-    sock.onopen = () => { clearTimeout(t); resolve(sock); };
+    sock.onopen = () => { clearTimeout(t); resolve({ sock, early, closed: () => closed }); };
     sock.onerror = () => { clearTimeout(t); reject(new Error('voice channel failed')); };
   });
+}
+
+/** A voice.state frame, or null. */
+function stateOf(e: MessageEvent): LiveVoiceState | null {
+  if (typeof e.data !== 'string') return null;
+  try {
+    const m = JSON.parse(e.data);
+    if (m?.type !== 'voice.state') return null;
+    const { type: _t, agentId: _a, ...st } = m;
+    return st as LiveVoiceState;
+  } catch { return null; }
 }
 
 export async function startLiveVoice(agentId: string, onState: (s: LiveVoiceState) => void, opts: VoiceOpts = {}): Promise<LiveVoice> {
@@ -208,15 +232,19 @@ export async function startLiveVoice(agentId: string, onState: (s: LiveVoiceStat
     navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true } }),
   ]);
   if (sockR.status === 'rejected' || streamR.status === 'rejected') {
-    if (sockR.status === 'fulfilled') sockR.value.close(); // closing before 'end' cancels the take
+    if (sockR.status === 'fulfilled') sockR.value.sock.close(); // closing before 'end' cancels the take
     if (streamR.status === 'fulfilled') streamR.value.getTracks().forEach((t) => t.stop());
     throw streamR.status === 'rejected' ? streamR.reason : (sockR as PromiseRejectedResult).reason;
   }
-  const sock = sockR.value, stream = streamR.value;
+  const { sock, early, closed } = sockR.value, stream = streamR.value;
   const ctx = new AudioContext();
   try {
     const url = URL.createObjectURL(new Blob([WORKLET], { type: 'text/javascript' }));
     try { await ctx.audioWorklet.addModule(url); } finally { URL.revokeObjectURL(url); }
+    // Refused while the mic was starting: say why (no fallback: an upload would be refused the same way).
+    const refused = early.map(stateOf).find((st) => st?.state === 'error') as { error?: string } | undefined;
+    if (refused) throw new VoiceRefused(refused.error || 'Voice is not available for this agent');
+    if (closed()) throw new Error('voice channel closed');
   } catch (e) {
     sock.close();
     stream.getTracks().forEach((t) => t.stop());
@@ -281,12 +309,9 @@ export async function startLiveVoice(agentId: string, onState: (s: LiveVoiceStat
   };
   const sayCtl = (type: 'end' | 'cancel', reason?: string) => { if (sock.readyState === WebSocket.OPEN) sock.send(JSON.stringify({ type, reason })); };
   sock.onmessage = (e) => {
-    if (typeof e.data !== 'string') return;
-    let m: any;
-    try { m = JSON.parse(e.data); } catch { return; }
-    if (m.type !== 'voice.state') return;
-    const { type: _t, agentId: _a, ...st } = m;
-    onState(st as LiveVoiceState);
+    const st = stateOf(e);
+    if (!st) return;
+    onState(st);
     if (st.state === 'done' || st.state === 'error') {
       settled = true;
       if (!done) { done = true; release(); }
@@ -299,6 +324,8 @@ export async function startLiveVoice(agentId: string, onState: (s: LiveVoiceStat
     settled = true;
     onState({ state: 'error', error: 'Lost the voice connection' });
   };
+  // What came while setting up (e.g. 'preparing'), in order, now that the handlers are in place.
+  for (const e of early.splice(0)) sock.onmessage(e);
   return {
     startedAt: Date.now(),
     level: () => lvl,

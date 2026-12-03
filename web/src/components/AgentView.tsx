@@ -16,7 +16,7 @@ import { Files } from './Files.tsx';
 import { AgentStats } from './Usage.tsx';
 import { Artifacts, collectArtifacts } from './Artifacts.tsx';
 import { CAP_WARN_MS, HINT_MS } from '../silence.ts';
-import { startLiveVoice, startRecording, voiceSupported, type LiveVoice, type LiveVoiceState, type Recorder } from '../voice.ts';
+import { VoiceRefused, startLiveVoice, startRecording, voiceSupported, type LiveVoice, type LiveVoiceState, type Recorder } from '../voice.ts';
 const TerminalLazy = lazy(() => import('./Terminal.tsx').then((m) => ({ default: m.Terminal })));
 const Terminal = (p: { id: string; running: boolean; onWake: () => void }) => <Suspense fallback={<div className="term-wrap" />}><TerminalLazy {...p} /></Suspense>;
 
@@ -712,7 +712,11 @@ function Composer({ agent, desktop, onQueued, dropPending }: { agent: A; desktop
     // A textarea keeps its selection after losing focus (tapping the mic blurs it first).
     voiceAt.current = el ? el.selectionStart : caret.current ?? text.length;
     try { setVs({ state: 'preparing' }); setLive(await startLiveVoice(agent.id, onLive, voiceOpts())); return; }
-    catch { setVs(null); /* no live connection: record, then upload */ }
+    catch (e) {
+      setVs(null);
+      if (e instanceof VoiceRefused) { voiceActive.current = false; voiceAt.current = null; toast(e.message, 'warn'); return; }
+      /* no live connection: record, then upload */
+    }
     try { setRec(await startRecording(voiceOpts())); }
     catch (e: any) { voiceActive.current = false; toast(e?.name === 'NotAllowedError' ? 'Microphone blocked. Allow it in the browser to send voice notes.' : 'Could not start the microphone', 'warn'); }
   };
