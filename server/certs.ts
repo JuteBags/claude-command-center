@@ -64,9 +64,9 @@ export interface EnsureResult { status: 'valid' | 'issued' | 'waiting' | 'failed
 export async function ensureCert(p: CertPaths, host: string, directoryUrl: string, issue: Issue, now = Date.now()): Promise<EnsureResult> {
   const st = readState(p);
   const cur = currentCert(p, host);
-  if (cur && !dueForRenewal(cur, now)) return { status: 'valid', notAfter: cur.notAfter };
-  // A change of name or of CA starts the backoff afresh; otherwise wait it out.
+  // A change of name or of CA (staging → production) needs a new certificate, and starts the backoff afresh.
   const same = st.host === host && st.directoryUrl === directoryUrl;
+  if (cur && same && !dueForRenewal(cur, now)) return { status: 'valid', notAfter: cur.notAfter };
   if (same && st.nextTry && now < st.nextTry) return { status: 'waiting', error: st.lastError ?? undefined, nextTry: st.nextTry, notAfter: cur?.notAfter };
   const save = (s: Partial<CertState>) => writePrivate(p.state, JSON.stringify({ ...st, ...s, host, directoryUrl }, null, 2) + '\n');
   try {

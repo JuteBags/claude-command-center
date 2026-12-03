@@ -45,6 +45,11 @@ test('issues once, keeps a valid certificate (no CA call), files are private', {
   // Inside the last third of its life: renewed.
   assert.equal((await ensureCert(p, '198-51-100-9.sslip.io', DIR, issue, Date.now() + 61 * DAY)).status, 'issued');
   assert.equal(calls, 3);
+  // Another CA (a staging certificate, then production): a new certificate even though the one on disk is valid.
+  assert.equal((await ensureCert(p, '198-51-100-9.sslip.io', 'https://acme-production.example/directory', issue)).status, 'issued');
+  assert.equal(calls, 4);
+  assert.equal((await ensureCert(p, '198-51-100-9.sslip.io', 'https://acme-production.example/directory', issue)).status, 'valid');
+  assert.equal(calls, 4);
 });
 
 test('a failure backs off (no CA call until then), keeps the CA\'s words, and a rate limit waits a day', { skip: !hasOpenssl && 'no openssl' }, async () => {
