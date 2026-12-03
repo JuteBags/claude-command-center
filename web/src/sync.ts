@@ -23,7 +23,10 @@ export function insertAt(text: string, at: number, words: string): { text: strin
 export function mirrorBox(text: string, last: string | null, box: string, cursor = text.length): { text: string; cursor: number } {
   if (box === last) return { text, cursor };
   if ((last !== null && text === last) || !text.trim()) return { text: box, cursor: box.length };
-  if (!box.trim() || text.includes(box.trim())) return { text, cursor };
+  if (!box.trim()) return { text, cursor };
+  // Already here: only on first sight (a reload, a second device). Later, a box that changed is new input,
+  // however short: a single key ("T") must not be taken for text the composer happens to contain.
+  if (last === null && text.includes(box.trim())) return { text, cursor };
   // Keys typed onto the end of what we mirrored last: just those characters, without extra spaces.
   if (last && box.startsWith(last)) {
     const add = box.slice(last.length);

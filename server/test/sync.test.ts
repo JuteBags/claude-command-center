@@ -30,3 +30,17 @@ test('a voice note goes in at the cursor, spaced', () => {
   assert.equal(insertAt('', 0, ' hello ').text, 'hello');
   assert.equal(insertAt('a ', 2, 'b').text, 'a b');
 });
+
+test('keys typed slowly in the Terminal are never mistaken for text already in the composer', () => {
+  // Composer edited, caret after "PHONE-START"; the Terminal gets H, E, L, L, O one at a time.
+  let text = 'PHONE-START PHONE-END', last: string | null = '', cur = 11;
+  for (const box of ['H', 'HE', 'HEL', 'HELL', 'HELLO']) {
+    const r = mirrorBox(text, last, box, cur);
+    text = r.text; cur = r.cursor; last = box;
+  }
+  assert.equal(text, 'PHONE-START HELLO PHONE-END');
+  // The same with a first key that appears in the composer ("T" in "START").
+  text = 'PHONE-START PHONE-END'; last = ''; cur = 11;
+  for (const box of ['T', 'TE', 'TER', 'TERM']) { const r = mirrorBox(text, last, box, cur); text = r.text; cur = r.cursor; last = box; }
+  assert.equal(text, 'PHONE-START TERM PHONE-END');
+});
