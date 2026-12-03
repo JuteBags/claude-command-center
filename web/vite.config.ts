@@ -15,34 +15,42 @@ const KEEP_MS = 7 * 24 * 3600 * 1000;
 
 /**
  * Keep the previous builds' hashed assets (a tab opened before `ccc update` lazy-loads chunks that a fresh, emptied
- * dist no longer has: "Failed to fetch dynamically imported module"). Prune only files this build doesn't use and
- * that are older than a week. Also write dist/build.json, which the server sends to pages in its hello.
+ * dist no longer has: "Failed to fetch dynamically imported module"). dist/build.json lists this build's files, so the
+ * next build knows which files it replaces: their week starts then (they are re-stamped), not when they were built.
+ * Files this build doesn't use are pruned a week after that. The server sends build.json's id to pages in its hello.
  */
 function keepOldAssets(): Plugin {
   const dist = path.join(root, 'dist');
   const assets = path.join(dist, 'assets');
+  const manifest = path.join(dist, 'build.json');
   return {
     name: 'ccc-keep-old-assets',
     apply: 'build',
     writeBundle(_opts, bundle) {
-      const fresh = new Set(Object.keys(bundle).map((f) => path.basename(f)));
-      const now = Date.now();
+      const fresh = new Set(Object.keys(bundle).filter((f) => f.startsWith('assets/')).map((f) => path.basename(f)));
+      const now = new Date();
+      let previous: string[] = [];
+      try { previous = JSON.parse(fs.readFileSync(manifest, 'utf8')).files ?? []; } catch { /* first build */ }
+      for (const f of previous) {
+        if (!fresh.has(f)) try { fs.utimesSync(path.join(assets, path.basename(f)), now, now); } catch { /* already gone */ }
+      }
       if (fs.existsSync(assets)) {
         for (const f of fs.readdirSync(assets)) {
           if (fresh.has(f)) continue;
           const p = path.join(assets, f);
-          try { if (now - fs.statSync(p).mtimeMs > KEEP_MS) fs.rmSync(p); } catch { /* already gone */ }
+          try { if (now.getTime() - fs.statSync(p).mtimeMs > KEEP_MS) fs.rmSync(p); } catch { /* already gone */ }
         }
       }
-      fs.writeFileSync(path.join(dist, 'build.json'), JSON.stringify({ build: BUILD }) + '\n');
+      fs.writeFileSync(manifest, JSON.stringify({ build: BUILD, files: [...fresh].sort() }) + '\n');
     },
   };
 }
 
-export default defineConfig({
+export default defineConfig(({ command }) => ({
   root,
   plugins: [react(), keepOldAssets()],
-  define: { __CCC_BUILD__: JSON.stringify(BUILD) },
+  // Under `vite dev` the page is always current: 'dev' never shows "Update ready".
+  define: { __CCC_BUILD__: JSON.stringify(command === 'build' ? BUILD : 'dev') },
   // Not emptied: old hashed assets stay for open pages (pruned after a week by keepOldAssets).
   build: { outDir: 'dist', emptyOutDir: false, target: 'es2022' },
   server: {
@@ -53,4 +61,4 @@ export default defineConfig({
       '/ws': { target: daemon.replace(/^http/, 'ws'), ws: true },
     },
   },
-});
+}));

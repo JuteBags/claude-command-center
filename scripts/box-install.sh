@@ -157,11 +157,23 @@ if [ "$DRY" = 0 ]; then
   else
     tar -C "$REPO" --exclude=node_modules --exclude=web/dist --exclude=.git -cf - . | tar -x -C "$APP.new"
   fi
-  # Carry the last week's built files over: a page opened before this update still lazy-loads its old chunks
-  # (the build keeps them and prunes ones older than a week; see web/vite.config.ts).
+  # Carry old built files over: a page opened before this update still lazy-loads its chunks. The live build's own
+  # files always go (they turn stale only now; build.json lists them), plus anything replaced within the last week.
+  # The build re-stamps the live build's files and prunes a week later (see web/vite.config.ts).
   if [ -d "$APP/web/dist/assets" ]; then
     mkdir -p "$APP.new/web/dist/assets"
-    find "$APP/web/dist/assets" -maxdepth 1 -type f -mtime -7 -exec cp -p {} "$APP.new/web/dist/assets/" \; 2>/dev/null || true
+    if [ -f "$APP/web/dist/build.json" ]; then
+      cp -p "$APP/web/dist/build.json" "$APP.new/web/dist/"
+      find "$APP/web/dist/assets" -maxdepth 1 -type f -mtime -7 -exec cp -p {} "$APP.new/web/dist/assets/" \; 2>/dev/null || true
+      "$NODE" -e 'for (const f of JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).files || []) console.log(f)' \
+        "$APP/web/dist/build.json" 2>/dev/null | while IFS= read -r f; do
+        case "$f" in ''|*/*) continue ;; esac
+        if [ -f "$APP/web/dist/assets/$f" ]; then cp -p "$APP/web/dist/assets/$f" "$APP.new/web/dist/assets/" || true; fi
+      done || true
+    else
+      # An install from before build.json emptied dist on every build, so everything there is the live build.
+      cp -p "$APP/web/dist/assets/"* "$APP.new/web/dist/assets/" 2>/dev/null || true
+    fi
   fi
   (cd "$APP.new" && npm ci --no-audit --no-fund --loglevel=error && npm run build --silent)
   rm -rf "$APP.old"; [ -d "$APP" ] && mv "$APP" "$APP.old"
