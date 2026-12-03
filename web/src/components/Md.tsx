@@ -10,7 +10,7 @@ import { openArtifact } from './Artifacts.tsx';
 
 const INLINE = /(!\[([^\]\n]*)\]\(<?([^)>\n]+?)>?\))|(`[^`\n]+`)|(\*\*[^*\n]+\*\*)|(\[([^\]\n]+)\]\(<?([^)>\s]+)>?\))|(https?:\/\/[^\s<>()]+[^\s<>().,;:!?'"])|((?:^|(?<=[\s(]))\*[^*\s][^*\n]*?\*(?=[\s).,;:!?]|$))|((?:^|(?<=[\s(]))@[A-Za-z0-9][\w.-]*)|\[image: ([^\]\n]+)\]|\[(PDF|archive|video|audio|file)(?: \(([^)\n]+)\))?: ([^\]\n]+)\](?: \([^)\n]*\))?/g;
 
-function inline(s: string, base?: string): ReactNode[] {
+export function inline(s: string, base?: string): ReactNode[] {
   const out: ReactNode[] = [];
   let last = 0, k = 0, m: RegExpExecArray | null;
   INLINE.lastIndex = 0;
@@ -35,7 +35,7 @@ function inline(s: string, base?: string): ReactNode[] {
   return out;
 }
 
-function Link({ text, href, base }: { text: string; href: string; base?: string }) {
+export function Link({ text, href, base }: { text: ReactNode; href: string; base?: string }) {
   if (/^https?:\/\/claude\.ai\/(code\/)?artifact\//i.test(href)) return <a href={href} title="Preview in CCC" onClick={(e) => { e.preventDefault(); openArtifact(href); }}>{text}</a>;
   if (base && /\.html?$/i.test(href) && !/^https?:/i.test(href)) return <ArtLink text={text} href={href.replace(/^file:\/\//, '')} base={base} />;
   if (/^https?:\/\//i.test(href)) return <a href={href} target="_blank" rel="noopener noreferrer nofollow" title={href}>{text}</a>;
@@ -52,7 +52,7 @@ function Link({ text, href, base }: { text: string; href: string; base?: string 
 }
 
 const base_ = (p: string) => p.split(/[\\/]/).pop() ?? p;
-function ArtLink({ text, href, base }: { text: string; href: string; base: string }) {
+function ArtLink({ text, href, base }: { text: ReactNode; href: string; base: string }) {
   return (
     <a href={href} title="Preview in Artifacts" onClick={(e) => {
       e.preventDefault();
@@ -150,7 +150,7 @@ export function plain(md: string): string {
 
 /** An image in a reply. Local paths load through the daemon (owner-only); remote URLs are never fetched
  *  automatically (a reply could use them to track you) and show as a link instead. Tap to view full size. */
-function Img({ alt, src, base }: { alt: string; src: string; base?: string }) {
+export function Img({ alt, src, base }: { alt: string; src: string; base?: string }) {
   const [big, setBig] = useState(false);
   const [bad, setBad] = useState(false);
   if (/^https?:\/\//i.test(src)) return <a href={src} target="_blank" rel="noopener noreferrer nofollow">{alt || src}</a>;
