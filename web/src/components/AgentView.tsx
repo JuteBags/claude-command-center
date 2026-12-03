@@ -89,14 +89,17 @@ export function AgentView({ id, pane, desktop }: { id: string; pane: Pane; deskt
     if (d) setPending((p) => p.filter((x) => x.voice || !d.includes(x.text.trim().replace(/\s+/g, ' ').slice(0, 200))));
   }, [agent?.draft]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // The dock shows one at a time, oldest first, including one whose answer is on its way (it reads "Allowing").
+  // A hook, so it stays above the early returns (tester: React #310 when the page opens before the agent syncs).
+  // useStore keeps the old array when the new one is shallow-equal, so the fresh filter doesn't re-render.
+  const docked = useStore((s) => s.approvals.filter((p) => p.agentId === agent?.id).sort((a, b) => a.createdAt - b.createdAt));
+
   if (!agent && syncing) return <div className="agent-missing"><span className="spin" /><p className="muted">Loading…</p></div>;
   if (!agent) {
     return <div className="agent-missing"><p className="muted">No agent “{id}”. It may have been archived.</p><button className="btn" onClick={() => go('agents')}>All agents</button></div>;
   }
 
   const mine = approvals.filter((p) => p.agentId === agent.id).sort((a, b) => a.createdAt - b.createdAt);
-  // The dock shows one at a time, oldest first, including one whose answer is on its way (it reads "Allowing").
-  const docked = useStore((s) => s.approvals.filter((p) => p.agentId === agent.id).sort((a, b) => a.createdAt - b.createdAt));
   const dockTotal = docked.length + (agent.dialog && !docked.length ? 1 : 0);
   const files = changes(chat ?? []);
   const setPaneTo = (p: Pane) => {
