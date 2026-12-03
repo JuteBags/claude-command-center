@@ -7,6 +7,7 @@ import { DANGER, type AgentView as AgentT } from './types.ts';
 import { Avatar, agentLook } from './components/Avatar.tsx';
 import { AgentView } from './components/AgentView.tsx';
 import { hotkeyTarget } from './components/Cards.tsx';
+import { ARRIVE_MS } from '@/ui/guard';
 import { Agents } from './components/Agents.tsx';
 import { Box } from './components/Box.tsx';
 import { PingChip } from './components/Ping.tsx';
@@ -74,7 +75,8 @@ export function App() {
       else if (['1', '2', '3'].includes(e.key) && desktop) {
         // Only the approval whose full card is on screen (see hotkeyTarget), never one you can't read.
         const top = approvals.find((a) => a.id === hotkeyTarget.id);
-        if (!top) return;
+        // A key press meant for the decision before this one must not answer it (ui/guard.ts).
+        if (!top || performance.now() - hotkeyTarget.at < ARRIVE_MS) return;
         // A stray keystroke must never allow something risky: 1/2 only work on approvals with no danger tag.
         const safe = !top.risk.some((r) => DANGER.includes(r));
         if (e.key === '1' && safe) void api.decide(top.id, 'allow');

@@ -10,6 +10,7 @@ import { Diff, InputView, hotkeyTarget, mcpServer } from '../components/Cards.ts
 import { Button } from '@/ui/button';
 import { Badge } from '@/ui/badge';
 import { HoldButton } from '@/ui/hold-button';
+import { ARRIVE_MS, DecisionGuard } from '@/ui/guard';
 import { cn } from '@/ui/utils';
 
 const CMD = new Set(['Bash', 'PowerShell', 'Monitor']);
@@ -117,7 +118,7 @@ export function ApprovalDecision({ a, agent, of, hotkeys, timeoutSec }: {
   const keys = !!hotkeys && !denying && !locked;
   useEffect(() => {
     if (!keys) return;
-    hotkeyTarget.id = a.id;
+    hotkeyTarget.id = a.id; hotkeyTarget.at = performance.now();
     return () => { if (hotkeyTarget.id === a.id) hotkeyTarget.id = null; };
   }, [keys, a.id]);
 
@@ -269,9 +270,37 @@ export function QuestionDecision({ a, of }: { a: ApprovalView; of?: string }) {
   );
 }
 
+/**
+ * Stray-tap guard around one decision slot (guard.ts layers 2 and 3). A decision that just arrived, or that just
+ * replaced the one answered here, ignores taps for ARRIVE_MS and shows its buttons dimmed meanwhile; after that a tap
+ * counts only if the press began on this same decision.
+ */
+function Guarded({ id, children }: { id: string; children: React.ReactNode }) {
+  const g = useRef<DecisionGuard | null>(null);
+  if (!g.current) g.current = new DecisionGuard(id, performance.now());
+  g.current.show(id, performance.now());
+  const [armed, setArmed] = useState<string | null>(null);
+  useEffect(() => {
+    const wait = ARRIVE_MS - (performance.now() - g.current!.arrivedAt);
+    const t = setTimeout(() => setArmed(id), Math.max(0, wait));
+    return () => clearTimeout(t);
+  }, [id]);
+  return (
+    <div className="contents data-arriving:[&_button]:opacity-60" data-arriving={armed !== id ? '' : undefined}
+      onPointerDownCapture={(e) => { if (!g.current!.pointerDown(performance.now())) e.stopPropagation(); }}
+      onClickCapture={(e) => { if (!g.current!.click(performance.now(), e.detail)) { e.stopPropagation(); e.preventDefault(); } }}>
+      {children}
+    </div>
+  );
+}
+
 /** An approval or a question, whichever this is. */
 export function Decision(props: { a: ApprovalView; agent?: AgentView; of?: string; hotkeys?: boolean; timeoutSec?: number }) {
-  return props.a.tool === 'AskUserQuestion' ? <QuestionDecision a={props.a} of={props.of} /> : <ApprovalDecision {...props} />;
+  return (
+    <Guarded id={props.a.id}>
+      {props.a.tool === 'AskUserQuestion' ? <QuestionDecision a={props.a} of={props.of} /> : <ApprovalDecision {...props} />}
+    </Guarded>
+  );
 }
 
 /** Docked above an agent's composer: one at a time, on a panel, scrolling inside itself when long. */

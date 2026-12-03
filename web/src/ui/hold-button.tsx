@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { cn } from '@/ui/utils';
+import { swallowAfterHold } from '@/ui/guard';
 
 /**
  * Press and hold to confirm (docs/VISUAL.md rule 3: Allow on a risky command). The fill shows how long is left.
@@ -32,7 +33,13 @@ export function HoldButton({ ms = 600, onConfirm, disabled, className, children,
       if (start.current === null) return;
       const f = Math.min(1, (t - start.current) / ms);
       setP(f);
-      if (f >= 1) { done.current = true; stop(); navigator.vibrate?.(20); onConfirm(); return; }
+      if (f >= 1) {
+        // A finger still down when this confirms must not tap whatever takes this button's place (guard.ts layer 1).
+        const viaPointer = origin.current !== null;
+        done.current = true; stop(); navigator.vibrate?.(20);
+        if (viaPointer) swallowAfterHold();
+        onConfirm(); return;
+      }
       raf.current = requestAnimationFrame(step);
     };
     raf.current = requestAnimationFrame(step);

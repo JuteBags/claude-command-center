@@ -8,7 +8,8 @@ import { Icon } from './Icon.tsx';
 import { Avatar } from './Avatar.tsx';
 
 /** The approval the number keys act on: only one whose full card is on screen right now. */
-export const hotkeyTarget: { id: string | null } = { id: null };
+/** The approval number keys answer, and when it took the spot (keys wait ARRIVE_MS after that, see ui/guard.ts). */
+export const hotkeyTarget: { id: string | null; at: number } = { id: null, at: 0 };
 
 export function Diff({ lines, max = 40 }: { lines: DiffLine[]; max?: number }) {
   const [all, setAll] = useState(false);
