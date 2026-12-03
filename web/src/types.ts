@@ -4,7 +4,7 @@ export type PermissionMode = 'manual' | 'acceptEdits' | 'plan' | 'auto' | 'bypas
 export type RiskTag = 'cant-undo' | 'leaves-box' | 'installs' | 'privileged' | 'secrets' | 'changes-files';
 
 export interface DialogOption { index: number; label: string; checkbox: boolean; checked: boolean; keys?: string }
-export interface Dialog { key: string; title: string; body: string[]; options: DialogOption[]; cursor: number; multi: boolean; footer: string; held?: { from: string; preview: string } }
+export interface Dialog { key: string; title: string; body: string[]; options: DialogOption[]; cursor: number; multi: boolean; footer: string; held?: { from: string; preview: string; shortened?: boolean } }
 export interface Usage { contextTokens: number; outputTokens: number; model?: string }
 export interface Subagent { id: string; type: string; startedAt: number }
 

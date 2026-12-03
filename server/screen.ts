@@ -20,7 +20,7 @@ export interface Dialog {
   body: string[];
   options: DialogOption[];
   /** Claude Code's "Held message from another session" (#20): who sent it and what would be delivered. */
-  held?: { from: string; preview: string };
+  held?: { from: string; preview: string; shortened?: boolean };
   cursor: number;
   multi: boolean;
   footer: string;
@@ -250,7 +250,11 @@ export function heldMessage(lines: string[]): Dialog | null {
   if (r1 < 0 || r2 < 0) return null;
   const header = lines.slice(top + 1, r1).map((l) => l.trim()).join(' ').replace(/\s+/g, ' ');
   const from = /peer claims\s+name:\s*([^)]+)\)/.exec(header)?.[1].trim() || /from-name="([^"]+)"/.exec(header)?.[1] || 'another session';
-  const preview = lines.slice(r1 + 1, r2).map((l) => l.replace(/\s+$/, '').replace(/^ /, '')).join('\n').trim();
+  // Long messages come quoted ("│ …") and cut, with a note that the full body is delivered on approve.
+  let shortened = false;
+  const preview = lines.slice(r1 + 1, r2).map((l) => l.replace(/\s+$/, '').replace(/^ /, '').replace(/^│ ?/, ''))
+    .filter((l) => { if (/^…\[.*full body will be delivered.*\]$/.test(l.trim())) { shortened = true; return false; } return true; })
+    .join('\n').trim() + (shortened ? '…' : '');
   const options: DialogOption[] = [];
   let cursor = 0, tail = '';
   for (let i = r2 + 1; i < lines.length; i++) {
@@ -270,7 +274,7 @@ export function heldMessage(lines: string[]): Dialog | null {
   return {
     key: `held|${from}|${preview.slice(0, 200)}|${options.map((o) => o.label).join('|')}`.slice(0, 400),
     title: `Held message from ${from}`, body: [preview, reason].filter(Boolean), options, cursor, multi: false,
-    footer: tail || 'Held message', held: { from, preview },
+    footer: tail || 'Held message', held: { from, preview, shortened },
   };
 }
 

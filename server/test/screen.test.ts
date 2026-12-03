@@ -169,3 +169,11 @@ test('#20: the "Always deliver held messages?" confirmation reads as a two-optio
   const y = new Screen(120, 40).dialog(fs.readFileSync(new URL('./fixtures/held-always-yes.txt', import.meta.url), 'utf8').split('\n'));
   assert.ok(y && y.key === d.key && y.cursor === 1);
 });
+
+test('#20: a long held message: the quote bars and the "full body will be delivered" note are not part of the preview', () => {
+  const d = new Screen(120, 40).dialog(fs.readFileSync(new URL('./fixtures/held-long.txt', import.meta.url), 'utf8').split('\n'));
+  assert.ok(d?.held);
+  assert.equal(d.held.preview, 'Build 412 is green on staging. Can you start the release notes draft whe…');
+  assert.equal(d.held.shortened, true);
+  assert.deepEqual(d.options.map((o) => o.label), ['Deny', 'Deliver', 'Always deliver']);
+});

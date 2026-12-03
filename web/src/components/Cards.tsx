@@ -189,6 +189,7 @@ export function DialogCard({ agent, dialog, inInbox }: { agent: AgentView; dialo
         <p className="dlg-title">Message from {dialog.held.from} is waiting</p>
         <p className="dlg-body faint small">It runs in another permission mode, so Claude holds it until you decide.</p>
         <blockquote className="held-preview">{dialog.held.preview || '(empty message)'}</blockquote>
+        {dialog.held.shortened ? <p className="faint small">Shortened on screen; Claude gets the whole message if you deliver it.</p> : null}
         <div className="actions held-actions">
           {order.map((o) => (
             <button key={o.index} className={`btn ${o.label === 'Deliver' ? 'primary' : o.label === 'Deny' ? '' : 'ghost'}`} disabled={busy !== null || stale}
