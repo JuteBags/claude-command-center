@@ -15,16 +15,37 @@ const kb = (k: number) => (k >= 1048576 ? `${(k / 1048576).toFixed(1)} GB` : k >
 const bytes = (b: number) => (b >= 1e9 ? `${(b / 1e9).toFixed(1)} GB` : b >= 1e6 ? `${(b / 1e6).toFixed(1)} MB` : b >= 1e3 ? `${Math.round(b / 1e3)} KB` : `${Math.round(b)} B`);
 const rate = (b: number) => `${bytes(b)}/s`;
 const pct = (n: number) => `${n < 10 ? n.toFixed(1) : Math.round(n)}%`;
+const clock = (t: number) => new Date(t).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
 const upFor = (s: number) => (s > 86400 ? `${Math.floor(s / 86400)}d ${Math.floor((s % 86400) / 3600)}h` : `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m`);
 
+// The last reading, kept on this device so a repeat visit paints at once ("as of 01:52") instead of a skeleton
+// while the machine is read again. Written at most every 30 s; long command lines trimmed so it stays small.
+const CACHE_KEY = 'ccc.monitor.v1';
+const CACHE_MAX_AGE = 24 * 3600_000;
+let lastSaved = 0;
+function readCache(): { at: number; m: M } | null {
+  try {
+    const c = JSON.parse(localStorage.getItem(CACHE_KEY) || 'null');
+    return c && c.m && Date.now() - c.at < CACHE_MAX_AGE ? c : null;
+  } catch { return null; }
+}
+function saveCache(m: M) {
+  if (Date.now() - lastSaved < 30_000 || !m.supported) return;
+  lastSaved = Date.now();
+  try { localStorage.setItem(CACHE_KEY, JSON.stringify({ at: lastSaved, m: { ...m, processes: m.processes.map((x) => (x.command.length > 160 ? { ...x, command: x.command.slice(0, 160) } : x)) } })); } catch { /* full: skip */ }
+}
+
 function useMonitor() {
-  const [m, setM] = useState<M | null>(null);
+  const [cached] = useState(() => (getState().demo ? null : readCache()));
+  const [m, setM] = useState<M | null>(cached?.m ?? null);
+  /** When `m` is still the cached reading: its time. Null once live data is in. */
+  const [asOf, setAsOf] = useState<number | null>(cached?.at ?? null);
   const [err, setErr] = useState('');
   useEffect(() => {
     let alive = true, timer: ReturnType<typeof setTimeout> | null = null;
     const tick = async () => {
       if (document.visibilityState === 'visible') {
-        try { const r = getState().demo ? demoMonitor() : await api.monitor(); if (alive) { setM(r); setErr(''); } }
+        try { const r = getState().demo ? demoMonitor() : await api.monitor(); if (alive) { setM(r); setAsOf(null); setErr(''); if (!getState().demo) saveCache(r); } }
         catch (e: any) { if (alive) setErr(e?.status === 404 ? 'This machine’s CCC is too old for Monitor. Update it in Settings.' : 'Couldn’t read the machine right now.'); }
       }
       if (alive) timer = setTimeout(tick, 3000);
@@ -32,11 +53,11 @@ function useMonitor() {
     void tick();
     return () => { alive = false; if (timer) clearTimeout(timer); };
   }, []);
-  return { m, err };
+  return { m, err, asOf };
 }
 
 export function Monitor() {
-  const { m, err } = useMonitor();
+  const { m, err, asOf } = useMonitor();
   const [q, setQ] = useState('');
   const [sort, setSort] = useState<'cpu' | 'mem'>('cpu');
   const [all, setAll] = useState(false);
@@ -63,7 +84,8 @@ export function Monitor() {
   const memUsed = s.memTotal - s.memFree;
 
   return (
-    <div className="mon">
+    <div className={`mon${asOf ? ' is-cached' : ''}`}>
+      {asOf ? <p className="mon-asof faint small" role="status">{err ? null : <span className="spin" aria-hidden="true" />}{err ? `Couldn’t update. Showing ${clock(asOf)}` : `Updating… showing ${clock(asOf)}`}</p> : null}
       <section aria-labelledby="h-host">
         <HostHeader />
         {/* A service that is down is news: its chip sits right under the box name, above the numbers. */}
