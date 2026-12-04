@@ -60,12 +60,11 @@ export function Inbox({ desktop, onNew, current }: { desktop: boolean; onNew: ()
       ) : null}
 
       {!needCount && !results.length ? (
-        <div className="quiet">
+        <div className="quiet calm">
           <p className="quiet-big">Nothing needs you.</p>
           <p className="muted">
             {[working.length && `${working.length} working`, idle && `${idle} idle`, asleep && `${asleep} asleep`].filter(Boolean).join(' · ') || 'No agents yet.'}
           </p>
-          <button className="btn primary" onClick={onNew}><Icon name="plus" size={16} />New agent</button>
           <PushHint />
         </div>
       ) : null}
@@ -73,13 +72,22 @@ export function Inbox({ desktop, onNew, current }: { desktop: boolean; onNew: ()
   );
 }
 
+/** The first readable line of a reply, without its markdown. */
+function firstLine(md?: string | null): string {
+  const line = (md ?? '').split('\n').map((l) => l.trim()).find((l) => l && !/^(```|---|\|)/.test(l)) ?? '';
+  return line.replace(/<\/?[A-Za-z][^>]*>/g, '').replace(/^#+\s*|^[-*>]\s+|[*_`~]/g, '').replace(/\[([^\]]+)\]\([^)]*\)/g, '$1').slice(0, 160);
+}
+
 /** Minimal mode: who, and a count. Tap to open the agent, where the detail lives. */
 function CountRow({ a, badge, tone }: { a: AgentView; badge: string; tone: 'need' | 'done' | 'work' }) {
+  // A result says what it was in one line (the green dot already says it's new); a working row says what it's doing.
+  const summary = tone === 'done' ? firstLine(a.lastText) : tone === 'work' && a.activity ? prettyActivity(a.activity, a.cwd) : '';
   return (
     <button className="row-main count-row" onClick={() => go(`agent/${a.id}`)}>
       <Avatar agent={a} size={40} waiting={tone === 'need'} />
-      <span className="row-name">{a.name}{a.notify === false ? <span className="muted-glyph" title="Muted" aria-label="Muted"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round"><path d="M6 16V11a6 6 0 019.5-4.9M18 11v5l1.5 2H8M10 20.5h4M4 4l16 16" /></svg></span> : null}</span>
-      <span className={`pill p-${tone}`}>{badge}</span>
+      <span className="row-text"><span className="row-name">{a.name}{a.notify === false ? <span className="muted-glyph" title="Muted" aria-label="Muted"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round"><path d="M6 16V11a6 6 0 019.5-4.9M18 11v5l1.5 2H8M10 20.5h4M4 4l16 16" /></svg></span> : null}</span>
+        {summary ? <span className="row-sub">{summary}</span> : null}</span>
+      {tone === 'done' && summary ? null : <span className={`pill p-${tone}`}>{badge}</span>}
       <Icon name="next" size={16} className="faint" />
     </button>
   );

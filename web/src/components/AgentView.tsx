@@ -90,14 +90,17 @@ export function AgentView({ id, pane, desktop }: { id: string; pane: Pane; deskt
     if (d) setPending((p) => p.filter((x) => x.voice || !d.includes(x.text.trim().replace(/\s+/g, ' ').slice(0, 200))));
   }, [agent?.draft]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // The dock shows one at a time, oldest first, including one whose answer is on its way (it reads "Allowing").
+  // A hook, so it stays above the early returns (tester: React #310 when the page opens before the agent syncs).
+  // useStore keeps the old array when the new one is shallow-equal, so the fresh filter doesn't re-render.
+  const docked = useStore((s) => s.approvals.filter((p) => p.agentId === agent?.id).sort((a, b) => a.createdAt - b.createdAt));
+
   if (!agent && syncing) return <div className="agent"><ChatSkeleton /></div>;
   if (!agent) {
     return <div className="agent-missing"><p className="muted">No agent “{id}”. It may have been archived.</p><button className="btn" onClick={() => go('agents')}>All agents</button></div>;
   }
 
   const mine = approvals.filter((p) => p.agentId === agent.id).sort((a, b) => a.createdAt - b.createdAt);
-  // The dock shows one at a time, oldest first, including one whose answer is on its way (it reads "Allowing").
-  const docked = useStore((s) => s.approvals.filter((p) => p.agentId === agent.id).sort((a, b) => a.createdAt - b.createdAt));
   const dockTotal = docked.length + (agent.dialog && !docked.length ? 1 : 0);
   const files = changes(chat ?? []);
   const setPaneTo = (p: Pane) => {
@@ -393,9 +396,10 @@ function Progress({ agent, steps, since, open, onToggle }: { agent: A; steps: nu
   const elapsed = since ? Date.now() - Date.parse(since) : 0;
   const waiting = agent.status === 'needs-you';
   return (
-    <button className={`progress ${waiting ? 'wait' : ''}`} onClick={onToggle} disabled={!onToggle} aria-expanded={open}>
+    <button className={`progress ${waiting ? 'paused' : ''}`} onClick={onToggle} disabled={!onToggle} aria-expanded={open}>
       {waiting ? <span className="st-dot" /> : <span className="spin" />}
-      <span className="progress-now">{waiting ? 'Waiting for you' : v !== 'minimal' && agent.activity ? prettyActivity(agent.activity, agent.cwd) : 'Working'}</span>
+      {/* While it waits, the dock below is the one announcement; this strip only sums up the steps. */}
+      <span className="progress-now">{waiting ? 'Paused' : v !== 'minimal' && agent.activity ? prettyActivity(agent.activity, agent.cwd) : 'Working'}</span>
       <span className="faint small num">{[steps ? `${steps} step${steps > 1 ? 's' : ''}` : '', elapsed > 1500 ? dur(elapsed) : ''].filter(Boolean).join(' · ')}</span>
       {onToggle && steps ? <Icon name={open ? 'up' : 'down'} size={14} /> : null}
       {!waiting ? <span className="progress-bar" /> : null}
