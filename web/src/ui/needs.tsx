@@ -33,7 +33,7 @@ function Row({ w, open, onToggle, hotkeys, timeoutSec }: { w: Waiting; open: boo
   const line = first ? askLine(first, a.cwd) : held ? `Message from ${a.dialog!.held!.from} is waiting` : a.dialog?.title ?? '';
   const total = items.length + (a.dialog && !items.length ? 1 : 0);
   return (
-    <li className={cn('list-none rounded-[18px] transition-colors duration-150', open && 'bg-white/[.045] ring-1 ring-need/25')}>
+    <li data-open={open ? '' : undefined} className={cn('list-none rounded-[18px] transition-colors duration-150', open && 'bg-white/[.045] ring-1 ring-need/25')}>
       <div className="flex items-stretch">
         <button type="button" onClick={onToggle} aria-expanded={open}
           className="flex min-h-16 min-w-0 flex-1 items-start gap-3 rounded-[18px] py-3 pr-1 pl-3 text-left">
@@ -43,7 +43,7 @@ function Row({ w, open, onToggle, hotkeys, timeoutSec }: { w: Waiting; open: boo
               <span className="truncate text-[17px] font-[680] text-foreground">{a.name}</span>
               <span className="shrink-0 text-[13px] text-muted-foreground tabular-nums">{ago(first?.createdAt ?? a.needsSince ?? a.lastActive)}</span>
             </span>
-            <span className={cn('text-[15px] leading-snug break-words text-muted-foreground', !open && 'line-clamp-3')}>{line}</span>
+            <span className={cn('text-[15px] leading-snug break-words text-muted-foreground', !open && 'line-clamp-3', open && 'sr-only')}>{line}</span>
           </span>
           <span className="flex shrink-0 items-center gap-1.5 pt-1">
             {sending ? <span className="flex items-center gap-1.5 text-[13px] text-muted-foreground"><LoaderCircle className="size-4 animate-spin" aria-hidden />Sending</span> : (<>

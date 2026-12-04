@@ -83,8 +83,8 @@ export function Avatar({ agent, size = 40, waiting }: { agent: Pick<AgentView, '
   return (
     <span className={`avatar st-${st}`} style={{ width: size, height: size, ['--h' as string]: hue }} aria-hidden="true">
       <svg viewBox="0 0 40 40" width={size} height={size} className="avatar-ring">
-        <circle className="ring-base" cx="20" cy="20" r="18.6" />
-        {busy ? <circle className="ring-arc" cx="20" cy="20" r="18.6" /> : null}
+        <rect className="ring-base" x="1.1" y="1.1" width="37.8" height="37.8" rx="12.5" pathLength="100" />
+        {busy ? <rect className="ring-arc" x="1.1" y="1.1" width="37.8" height="37.8" rx="12.5" pathLength="100" /> : null}
       </svg>
       <span className="avatar-tile">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.7} strokeLinecap="round" strokeLinejoin="round">
