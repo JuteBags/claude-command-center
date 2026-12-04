@@ -38,6 +38,39 @@ async function openIn(getId: () => Promise<string>) {
   }
 }
 
+/** Add a preview for a running port (or reuse the open one on that port) and open it, all inside the tap. */
+const openPort = (agent: string | null, port: number) => openIn(async () => (getState().demo ? 'demo' : (await api.addPreview({ agent, port })).id));
+
+/** "ludo-web" (from its agent), a name the owner gave it, or "Port 8080". The server's default name is "<agent>:<port>". */
+function titleOf(p: { name: string; port: number }, agent: string | null) {
+  const auto = p.name === `${agent}:${p.port}` || p.name === `port ${p.port}` || !p.name;
+  return auto ? agent ?? `Port ${p.port}` : p.name;
+}
+
+/** Agent menu: this agent's dev sites, open or just started, one tap to preview. Nothing when it has none. */
+export function AgentPreviews({ agentId, onDone }: { agentId: string; onDone: () => void }) {
+  const [v] = usePreviews();
+  if (!v?.available) return null;
+  const open = v.previews.filter((p) => p.agentId === agentId);
+  const ports = v.suggested.filter((s) => s.agentId === agentId && !open.some((p) => p.port === s.port));
+  if (!open.length && !ports.length) return null;
+  return (
+    <>
+      {open.map((p) => (
+        <button key={p.id} className="menu-item" onClick={() => { void openIn(async () => p.id); onDone(); }}>
+          <Icon name="globe" />Open preview<span className="faint small push num">:{p.port}</span>
+        </button>
+      ))}
+      {ports.map((s) => (
+        <button key={s.port} className="menu-item" onClick={() => { void openPort(agentId, s.port); onDone(); }}>
+          <Icon name="globe" />Preview its dev site<span className="faint small push num">:{s.port}</span>
+        </button>
+      ))}
+      <div className="menu-sep" />
+    </>
+  );
+}
+
 export function Previews() {
   const [v] = usePreviews();
   const agents = useStore((s) => s.agents);
@@ -48,10 +81,7 @@ export function Previews() {
   const nameOf = (id: string | null, fallback?: string | null) => fallback ?? agents.find((a) => a.id === id)?.name ?? null;
   const run = async (key: string, f: () => Promise<void>) => { setBusy(key); try { await f(); } finally { setBusy(null); } };
 
-  const openNew = (agent: string | null, p: number) => run(`s${p}`, () => openIn(async () => {
-    const pv = getState().demo ? { id: 'demo' } : await api.addPreview({ agent, port: p });
-    return pv.id;
-  }));
+  const openNew = (agent: string | null, p: number) => run(`s${p}`, () => openPort(agent, p));
   const add = () => {
     const p = Number(port);
     if (!Number.isInteger(p) || p < 1 || p > 65535) { toast('Type a port number, like 5173', 'warn'); return; }
@@ -66,13 +96,13 @@ export function Previews() {
         {v.previews.map((p) => (
           <div key={p.id} className="mon-line">
             <span className="grow min0">
-              <span className="trunc"><b>{p.name || `Port ${p.port}`}</b> <span className="faint small num">:{p.port}</span></span>
-              <span className="faint small trunc">{[nameOf(p.agentId, p.agentName), p.host].filter(Boolean).join(' · ')}</span>
+              <span className="trunc"><b>{titleOf(p, nameOf(p.agentId, p.agentName))}</b> <span className="faint small num">:{p.port}</span></span>
+              <span className="faint small trunc">{p.agentId ? 'Open, from its agent' : 'Open, added by hand'}</span>
             </span>
-            <button className="btn small" disabled={busy === p.id} onClick={() => void run(p.id, () => openIn(async () => p.id))} aria-label={`Open ${p.name || `port ${p.port}`}`}>
+            <button className="btn small pv-btn" disabled={busy === p.id} onClick={() => void run(p.id, () => openIn(async () => p.id))} aria-label={`Open ${p.name || `port ${p.port}`}`}>
               {busy === p.id ? <span className="spin" /> : 'Open'}
             </button>
-            <button className="icon-btn" disabled={busy === `x${p.id}`} aria-label={`Close preview of port ${p.port}`}
+            <button className="icon-btn pv-x" disabled={busy === `x${p.id}`} aria-label={`Close preview of port ${p.port}`}
               onClick={() => void run(`x${p.id}`, async () => { if (!getState().demo) await api.closePreview(p.id); })}>
               <Icon name="x" size={16} />
             </button>
@@ -81,10 +111,10 @@ export function Previews() {
         {v.suggested.map((s) => (
           <div key={`${s.agentId}:${s.port}`} className="mon-line">
             <span className="grow min0">
-              <span className="trunc"><b className="num">:{s.port}</b> <span className="faint small">running</span></span>
-              <span className="faint small trunc">{nameOf(s.agentId, s.agentName) ?? 'an agent'} started it</span>
+              <span className="trunc"><b>{nameOf(s.agentId, s.agentName) ?? 'An agent'}</b> <span className="faint small num">:{s.port}</span></span>
+              <span className="faint small trunc">Running, not open yet</span>
             </span>
-            <button className="btn small" disabled={busy === `s${s.port}`} onClick={() => void openNew(s.agentId, s.port)} aria-label={`Preview port ${s.port}`}>
+            <button className="btn small pv-btn" disabled={busy === `s${s.port}`} onClick={() => void openNew(s.agentId, s.port)} aria-label={`Preview port ${s.port}`}>
               {busy === `s${s.port}` ? <span className="spin" /> : 'Preview'}
             </button>
           </div>
@@ -93,14 +123,14 @@ export function Previews() {
         {adding ? (
           <form className="mon-line" onSubmit={(e) => { e.preventDefault(); add(); }}>
             <label className="search grow"><input inputMode="numeric" pattern="[0-9]*" autoFocus value={port} onChange={(e) => setPort(e.target.value.replace(/\D/g, '').slice(0, 5))} placeholder="Port, like 5173" aria-label="Port to preview" /></label>
-            <button className="btn small" type="submit">Open</button>
-            <button className="icon-btn" type="button" onClick={() => { setAdding(false); setPort(''); }} aria-label="Cancel"><Icon name="x" size={16} /></button>
+            <button className="btn small pv-btn" type="submit">Open</button>
+            <button className="icon-btn pv-x" type="button" onClick={() => { setAdding(false); setPort(''); }} aria-label="Cancel"><Icon name="x" size={16} /></button>
           </form>
         ) : (
-          <button className="link-btn" onClick={() => setAdding(true)}><Icon name="plus" size={15} /> Preview another port</button>
+          <button className="link-btn pv-add" onClick={() => setAdding(true)}><Icon name="plus" size={15} /> Preview another port</button>
         )}
       </div>
-      <p className="faint small pad">{v.previews.length}/{v.slots} in use. Each opens in its own tab, signed in with this device.</p>
+      <p className="faint small pad">{v.previews.length} of {v.slots} open. Each opens in its own tab, signed in on this device; it closes when its agent sleeps or the site stops.</p>
     </section>
   );
 }

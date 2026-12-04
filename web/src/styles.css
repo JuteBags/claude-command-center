@@ -1360,3 +1360,8 @@ html.solid-chrome .app.phone .topbar, html.solid-chrome .app.phone .tabbar, html
 .adopt-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; width: 100%; margin-top: 18px; padding: 14px 12px; border-radius: 14px; border: 1px dashed rgba(255,255,255,.14); color: var(--text); font-weight: 560; text-align: left; }
 .adopt-row:hover { background: rgba(255,255,255,.04); }
 .adopt-row .faint { flex-basis: 100%; padding-left: 26px; margin-top: -4px; }
+
+/* ---- Previews (#30): 44 px targets on a phone (docs/VISUAL.md rule 8) ---- */
+.pv-btn { min-height: 44px; min-width: 76px; }
+.pv-x { width: 44px; height: 44px; }
+.pv-add { min-height: 44px; padding: 0 2px; }
