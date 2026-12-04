@@ -130,9 +130,9 @@ p { margin: 0; }
 }
 .avatar-tile svg { width: 64%; height: 64%; }
 .st-needs-you .ring-base { stroke: var(--need); animation: breathe 2s ease-in-out infinite; }
-.st-working .ring-base, .st-starting .ring-base, .st-closing .ring-base { stroke: var(--work-soft); }
-.ring-arc { stroke: var(--work) !important; stroke-dasharray: 22 78; stroke-linecap: round; animation: ring-run 1.6s linear infinite; }
-@keyframes ring-run { to { stroke-dashoffset: -100; } }
+.st-working .ring-base, .st-starting .ring-base, .st-closing .ring-base { stroke: var(--work); animation: work-glow 2.8s ease-in-out infinite; }
+/* Working: the whole rounded-square border glows softly. A travelling arc read as a stray sliver on the square (#69). */
+@keyframes work-glow { 0%, 100% { opacity: .9; } 50% { opacity: .35; } }
 .st-closed .avatar-tile { filter: saturate(.25) brightness(.8); }
 .avatar-dot { position: absolute; right: 0; top: 0; width: 26%; height: 26%; border-radius: 50%; background: var(--done); box-shadow: 0 0 0 2.5px var(--side); }
 @keyframes breathe { 50% { opacity: .35; } }
@@ -530,7 +530,6 @@ html.solid-chrome .toast-glass { -webkit-backdrop-filter: none; backdrop-filter:
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .001ms !important; animation-iteration-count: 1 !important; transition-duration: .001ms !important; }
-  .ring-arc { stroke-dasharray: none; }
 }
 
 /* ---------- board (desktop, nothing open) ---------- */

@@ -68,15 +68,28 @@ export function App() {
       raf = requestAnimationFrame(() => {
         const pill = document.querySelector('.new-pill');
         const top = pill ? pill.getBoundingClientRect().top - 12 : window.innerHeight - 140;
-        const away = [...document.querySelectorAll('.inbox li[data-open]')].some((el) => { const r = el.getBoundingClientRect(); return r.bottom > top && r.top < window.innerHeight; });
+        const vh = window.visualViewport ? window.visualViewport.offsetTop + window.visualViewport.height : window.innerHeight;
+        const away = [...document.querySelectorAll('.inbox li[data-open]')].some((el) => { const r = el.getBoundingClientRect(); return r.bottom > top && r.top < vh; });
         setPillAway(away);
       });
     };
     const mo = new MutationObserver(check);
     const main = document.querySelector('.main');
     if (main) mo.observe(main, { subtree: true, childList: true, attributes: true, attributeFilter: ['data-open'] });
-    document.addEventListener('scroll', check, true); window.addEventListener('resize', check); check();
-    return () => { cancelAnimationFrame(raf); mo.disconnect(); document.removeEventListener('scroll', check, true); window.removeEventListener('resize', check); };
+    // The soft keyboard and pinch zoom only move the visual viewport, and the layout settles a beat after a
+    // resize, so check on those too and once more after the settle.
+    const vv = window.visualViewport;
+    let late = 0;
+    const resized = () => { check(); clearTimeout(late); late = window.setTimeout(check, 250); };
+    const ro = new ResizeObserver(check);
+    if (main) ro.observe(main);
+    document.addEventListener('scroll', check, true); window.addEventListener('resize', resized);
+    vv?.addEventListener('resize', resized); vv?.addEventListener('scroll', check); check();
+    return () => {
+      cancelAnimationFrame(raf); clearTimeout(late); mo.disconnect(); ro.disconnect();
+      document.removeEventListener('scroll', check, true); window.removeEventListener('resize', resized);
+      vv?.removeEventListener('resize', resized); vv?.removeEventListener('scroll', check);
+    };
   }, [desktop, route.tab]);
   const closeSheet = useCallback(() => setSheet(null), []);
 
