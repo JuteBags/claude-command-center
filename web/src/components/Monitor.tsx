@@ -6,7 +6,8 @@ import { getState, toast, useStore } from '../store.ts';
 import { go } from '../util.ts';
 import { Avatar } from './Avatar.tsx';
 import { Icon } from './Icon.tsx';
-import { HostCard } from './Box.tsx';
+import { HostCard, HostHeader, HostHealth } from './Box.tsx';
+import { HostTiles } from '@/ui/monitor-tiles';
 
 const kb = (k: number) => (k >= 1048576 ? `${(k / 1048576).toFixed(1)} GB` : k >= 1024 ? `${Math.round(k / 1024)} MB` : `${k} KB`);
 const bytes = (b: number) => (b >= 1e9 ? `${(b / 1e9).toFixed(1)} GB` : b >= 1e6 ? `${(b / 1e6).toFixed(1)} MB` : b >= 1e3 ? `${Math.round(b / 1e3)} KB` : `${Math.round(b)} B`);
@@ -39,6 +40,7 @@ export function Monitor() {
   const [all, setAll] = useState(false);
   const [open, setOpen] = useState<string | null>(null);
   const agents = useStore((s) => s.agents);
+  const host = useStore((s) => s.host);
 
   const procs = useMemo(() => {
     const list = (m?.processes ?? []).filter((p) => !q || `${p.name} ${p.command} ${p.pid} ${p.user}`.toLowerCase().includes(q.toLowerCase()));
@@ -60,13 +62,14 @@ export function Monitor() {
 
   return (
     <div className="mon">
-      <HostCard />
-      <div className="mon-stats">
-        <Stat label="Load" value={(s.load[0] ?? 0).toFixed(2)} sub={`of ${s.cpus} cores`} frac={(s.load[0] ?? 0) / s.cpus} />
-        <Stat label="Processes" value={String(m.processes.length)} sub={`${m.agents.reduce((n, a) => n + a.procs.length, 0)} from agents`} />
-        <Stat label="Network" value={`↓ ${rate(s.netRxBps)}`} sub={`↑ ${rate(s.netTxBps)}`} />
-        <Stat label="Disk" value={`R ${rate(s.diskReadBps)}`} sub={`W ${rate(s.diskWriteBps)}`} />
-      </div>
+      <section aria-labelledby="h-host">
+        <HostHeader />
+        {/* A service that is down is news: its chip sits right under the box name, above the numbers. */}
+        <HostHealth />
+        <HostTiles host={host} load={s.load[0] ?? 0} cpus={s.cpus} procs={m.processes.length} fromAgents={m.agents.reduce((n, a) => n + a.procs.length, 0)}
+          net={{ rx: rate(s.netRxBps), tx: rate(s.netTxBps) }} io={{ r: rate(s.diskReadBps), w: rate(s.diskWriteBps) }}
+          onProcs={() => document.getElementById('h-mon-proc')?.scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth', block: 'start' })} />
+      </section>
 
       <section aria-labelledby="h-mon-agents">
         <h2 id="h-mon-agents" className="sec-h">Agents <span className="count num">{m.agents.length}</span></h2>
@@ -137,18 +140,6 @@ export function Monitor() {
           {!procs.length ? <p className="faint small pad">Nothing matches.</p> : null}
         </div>
       </section>
-    </div>
-  );
-}
-
-function Stat({ label, value, sub, frac }: { label: string; value: string; sub: string; frac?: number }) {
-  const f = frac === undefined ? null : Math.max(0, Math.min(1, frac));
-  return (
-    <div className="mon-stat">
-      <span className="faint small">{label}</span>
-      <span className="mon-big num">{value}</span>
-      <span className="faint small num">{sub}</span>
-      {f !== null ? <span className={`bar ${f > 0.92 ? 'hot' : f > 0.75 ? 'warm' : ''}`}><span style={{ width: `${f * 100}%` }} /></span> : null}
     </div>
   );
 }
