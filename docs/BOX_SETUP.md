@@ -138,6 +138,8 @@ Each line maps something learned on the first box to where it now lives.
 | D23 | Funnel overwrites X-Forwarded-For/-Proto; X-Real-IP is client-controlled | `server/http.ts` clientIp() (XFF only); `scripts/public-test.mjs` |
 | D24 | Production safety: no apt upgrade, no other services touched, idempotent, `--dry-run` with no side effects (no mkdir, no prompts, no Node needed), state file | install/uninstall headers; CI runs the dry run and install twice |
 | D25 | Uninstall turns off only CCC's Funnel entry (`funnel --https=443 off`), never `funnel reset` | uninstall "Funnel" |
+| F26 | Optional direct data channel (`--data-channel`, off by default): one extra nginx site `zz-ccc-data` (only the box's `<ip>.sslip.io` name or `dataHost`, no default_server, loads last; ACME challenge on :80 and `/ws` on 443, else 404), a root cert hook (`ccc-data-tls.path/.service/.timer`) copying CCC's cert to /etc/ccc/data-tls; nginx -t + reload only, rolled back if the default site's certificate changes | `scripts/data-channel/setup.sh`; doctor "direct channel: …"; uninstall runs `setup.sh uninstall` (or run that alone) |
+| F27 | Optional scratch disk (`--scratch=/mnt/temp`): agents' TMPDIR and caches under `<disk>/$USER`, decided at each agent start, /tmp fallback | `server/scratch.ts`; doctor "scratch disk"; uninstall resets it |
 | E | Already done on a box (packages, Tailscale login) is detected, not redone | install checks dpkg / `tailscale status` first |
 
 ## Security model, in short
