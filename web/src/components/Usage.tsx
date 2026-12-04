@@ -69,11 +69,11 @@ export function LimitsBar({ compact }: { compact?: boolean }) {
         const title = reset ? `${name} limit: reset since ${asOf(l.at)}` : `${name} limit: ${Math.round(v!.pct)}% used${v!.resetsAt ? `, resets ${resetLabel(v!.resetsAt)}` : ''}${stale ? ` · as of ${asOf(l.at)}` : ''}`;
         return (
           compact ? (
-            // Top bar (polish #5): a small ring per window, the number only once it matters (70%+).
+            // Top bar (polish #5): a small ring per window, the number once it turns amber (50%+), red from 70%.
             <span key={k} className={`limit lim-ring ${reset ? 'is-reset' : tone(v!.pct)}`} title={title} aria-label={title}>
               <Ring pct={reset ? 0 : v!.pct} size={18} />
               <span className="lim-k">{k}</span>
-              {!reset && v!.pct >= 70 ? <span className="lim-v num">{Math.round(v!.pct)}%</span> : null}
+              {!reset && v!.pct >= 50 ? <span className="lim-v num">{Math.round(v!.pct)}%</span> : null}
             </span>
           ) :
           <span key={k} className={`limit ${reset ? 'is-reset' : tone(v!.pct)}`} title={title} aria-label={title}>
