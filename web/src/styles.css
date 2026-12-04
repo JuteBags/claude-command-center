@@ -901,7 +901,7 @@ html.solid-chrome .toast-glass { -webkit-backdrop-filter: none; backdrop-filter:
 .wz-pair + .wz-pair { padding-left: 14px; border-left: 1px solid var(--border); }
 .wz-k { font-size: 12px; color: var(--muted); }
 .wz-v { font-size: 15px; font-weight: 600; color: var(--text); }
-.wz-edit { font-size: 13px; font-weight: 600; color: var(--muted); }
+.wz-edit-label { font-size: 13px; font-weight: 600; color: var(--muted); }
 .wz-edit { display: flex; flex-direction: column; gap: 12px; padding: 4px 2px; }
 
 /* ---- New agent (swap 5): a frosted bottom sheet, and the pearl pill that opens it ---- */
@@ -1046,7 +1046,8 @@ html.solid-chrome .sheet-glass { -webkit-backdrop-filter: none; backdrop-filter:
 
 /* monitor */
 .mon { padding-bottom: 24px; }
-.mon-asof { display: flex; align-items: center; gap: 8px; margin: 0 0 8px; }
+.mon-asof { display: flex; align-items: center; gap: 8px; height: 18px; margin: 0 0 8px; transition: opacity .3s; }
+.mon-asof.is-done { opacity: 0; }
 .mon-asof .spin { width: 12px; height: 12px; }
 .mon.is-cached > section { opacity: .72; }
 .mon > section { transition: opacity .2s; }
