@@ -168,3 +168,9 @@ test('listeners(): finds this process\'s own listening socket and its pid (Linux
   assert.equal(found!.addr, '127.0.0.1');
   assert.equal(found!.pid, process.pid);
 });
+
+test('isClaude: only a process named claude counts (its helper ports are never suggested)', async () => {
+  const { isClaude } = await import('../previews.ts');
+  assert.equal(isClaude(process.pid), false);
+  assert.equal(isClaude(2 ** 30), false);
+});

@@ -41,10 +41,10 @@ async function openIn(getId: () => Promise<string>) {
 /** Add a preview for a running port (or reuse the open one on that port) and open it, all inside the tap. */
 const openPort = (agent: string | null, port: number) => openIn(async () => (getState().demo ? 'demo' : (await api.addPreview({ agent, port })).id));
 
-/** "ludo-web" (from its agent), a name the owner gave it, or "Port 8080". The server's default name is "<agent>:<port>". */
+/** "ludo-web" (from its agent), a name the owner gave it, or "Port" (shown as "Port :8080"). The server's default name is "<agent>:<port>". */
 function titleOf(p: { name: string; port: number }, agent: string | null) {
   const auto = p.name === `${agent}:${p.port}` || p.name === `port ${p.port}` || !p.name;
-  return auto ? agent ?? `Port ${p.port}` : p.name;
+  return auto ? agent ?? 'Port' : p.name; // the port number itself follows the title
 }
 
 /** Agent menu: this agent's dev sites, open or just started, one tap to preview. Nothing when it has none. */
