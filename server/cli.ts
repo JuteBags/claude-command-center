@@ -8,6 +8,9 @@ const HELP = `ccc: Claude Command Center
   ccc list                           agents and their status
   ccc new <name> [--cwd DIR] [--mode manual|acceptEdits|plan|auto|bypassPermissions]
                  [--model M] [--prompt TEXT] [--mkdir]
+  ccc adopt <name> --cwd DIR --session UUID [--mode M] [--model M]
+                                     add an existing Claude session (e.g. moved from a laptop) as an asleep agent;
+                                     its transcript must be in ~/.claude/projects/<cwd with / as ->/<UUID>.jsonl
   ccc open <name> [--mode M]         wake an agent (claude --resume <session>)
   ccc set <name> [--mode M] [--model M]
                                      change an asleep agent's mode or model without waking it (--model default: Claude's own)
@@ -177,6 +180,11 @@ export async function cli(argv: string[]) {
       if (!pos[0]) throw new Error('usage: ccc new <name> [--cwd DIR] [--mode M]');
       const a = await call('POST', '/api/agents', { name: pos[0], cwd: flags.cwd, mode: flags.mode, model: flags.model, prompt: flags.prompt, mkdir: !!flags.mkdir });
       return console.log(`created ${a.name} (${a.mode}) in ${a.cwd}, session ${a.sessionId}`);
+    }
+    case 'adopt': {
+      if (!pos[0] || !flags.cwd || !flags.session) throw new Error('usage: ccc adopt <name> --cwd DIR --session UUID [--mode M]');
+      const a = await call('POST', '/api/agents/adopt', { name: pos[0], cwd: (await import('node:path')).resolve(String(flags.cwd)), sessionId: flags.session, mode: flags.mode, model: flags.model });
+      return console.log(`adopted ${a.name} (${a.mode}) in ${a.cwd}, session ${a.sessionId}: asleep; ccc open ${a.name} resumes it`);
     }
     case 'set': {
       if (!pos[0] || (flags.mode === undefined && flags.model === undefined)) throw new Error('usage: ccc set <name> [--mode M] [--model M]');

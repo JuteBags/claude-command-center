@@ -114,6 +114,9 @@ function recentOf(s: State, id: string, kind: DecisionKind, elsewhere = false, s
 export const api = {
   create: (b: { name: string; cwd?: string; mode?: PermissionMode; model?: string | null; prompt?: string; mkdir?: boolean }) =>
     act(call<AgentView>('POST', '/api/agents', b)),
+  /** Add an existing Claude session as an asleep agent (opening it resumes the session in cwd). */
+  adopt: (b: { name: string; cwd: string; sessionId: string; mode?: PermissionMode; model?: string | null }) =>
+    act(call<AgentView>('POST', '/api/agents/adopt', b)),
   /** `replace`: from the composer, which mirrors Claude's input box: the server empties the box first. */
   /** `key`: this message's own id (one per Send tap), so a retry is delivered once. */
   send: (id: string, text: string, replace = false, key?: string) => act(call('POST', `/api/agents/${enc(id)}/send`, { text, ...(replace ? { replace } : {}), ...(key ? { idem: key } : {}) })),

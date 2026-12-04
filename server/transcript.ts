@@ -2,6 +2,7 @@
 // This is the stable output channel: never parse the screen for Claude's answers.
 import fs from 'node:fs';
 import path from 'node:path';
+import { StringDecoder } from 'node:string_decoder';
 import { claudeConfigDir } from './config.ts';
 
 export type ChatItem =
@@ -23,16 +24,42 @@ const BLOCK_RE = /(permission.{0,40}denied|denied by|blocked by|was blocked|not 
 
 export interface Usage { contextTokens: number; outputTokens: number; model?: string }
 
+/** Claude Code's project folder name for a cwd: every character outside [A-Za-z0-9] becomes "-". */
+export const projectSlug = (cwd: string) => cwd.replace(/[^A-Za-z0-9]/g, '-');
+
+/** Where `claude --resume <id>` run in `cwd` looks for the session. */
+export const expectedTranscript = (cwd: string, sessionId: string) => path.join(claudeConfigDir(), 'projects', projectSlug(cwd), sessionId + '.jsonl');
+
 /** Find a session's transcript by id (the folder slug differs per OS, so search). */
 export function findTranscript(sessionId: string): string | null {
   const root = path.join(claudeConfigDir(), 'projects');
   let dirs: string[] = [];
   try { dirs = fs.readdirSync(root); } catch { return null; }
   for (const d of dirs) {
-    const f = path.join(root, d, `${sessionId}.jsonl`);
+    const f = path.join(root, d, sessionId + '.jsonl');
     if (fs.existsSync(f)) return f;
   }
   return null;
+}
+
+/** A big transcript (an adopted 150 MB session) is read from its last TAIL_BYTES only; older turns stay on disk. */
+export const TAIL_BYTES = 12 * 1024 * 1024;
+/** Read in chunks so a large catch-up never holds the whole file in memory. */
+const CHUNK = 4 * 1024 * 1024;
+
+/** The offset to start a first read of a file this size: 0, or just after a line break inside the last TAIL_BYTES. */
+export function tailStart(fd: number, size: number, tail = TAIL_BYTES): number {
+  if (size <= tail) return 0;
+  let pos = size - tail;
+  const buf = Buffer.alloc(64 * 1024);
+  while (pos < size) {
+    const n = fs.readSync(fd, buf, 0, Math.min(buf.length, size - pos), pos);
+    if (n <= 0) break;
+    const nl = buf.subarray(0, n).indexOf(10);
+    if (nl >= 0) return pos + nl + 1;
+    pos += n;
+  }
+  return size;
 }
 
 const clip = (s: string, n: number) => (s.length > n ? s.slice(0, n) + '…' : s);
@@ -153,6 +180,8 @@ export class TranscriptReader {
   private file: string | null = null;
   private offset = 0;
   private partial = '';
+  /** Keeps a UTF-8 character split across two reads whole. */
+  private decoder = new StringDecoder('utf8');
   private tools = new Map<string, Extract<ChatItem, { kind: 'tool' }>>();
   private timer: NodeJS.Timeout | null = null;
   private watcher: fs.FSWatcher | null = null;
@@ -244,24 +273,29 @@ export class TranscriptReader {
     if (!this.file) return;
     let st: fs.Stats;
     try { st = fs.statSync(this.file); } catch { return; }
-    if (st.size < this.offset) { this.offset = 0; this.partial = ''; this.items = []; this.tools.clear(); this.compacted = null; this.epoch = newEpoch(); this.seq = 0; this.log = []; }
+    if (st.size < this.offset) { this.offset = 0; this.partial = ''; this.decoder = new StringDecoder('utf8'); this.items = []; this.tools.clear(); this.compacted = null; this.epoch = newEpoch(); this.seq = 0; this.log = []; }
     if (st.size === this.offset) return;
     const fd = fs.openSync(this.file, 'r');
-    const buf = Buffer.alloc(st.size - this.offset);
-    fs.readSync(fd, buf, 0, buf.length, this.offset);
-    fs.closeSync(fd);
-    this.offset = st.size;
-    const text = this.partial + buf.toString('utf8');
-    const lines = text.split('\n');
-    this.partial = lines.pop() ?? '';
     const added: ChatItem[] = [];
     const updated: ChatItem[] = [];
-    for (const line of lines) {
-      if (!line.trim()) continue;
-      let rec: Record<string, any>;
-      try { rec = JSON.parse(line); } catch { continue; }
-      this.ingest(rec, added, updated);
-    }
+    try {
+      if (this.offset === 0) this.offset = tailStart(fd, st.size);
+      const buf = Buffer.alloc(Math.min(CHUNK, Math.max(0, st.size - this.offset)));
+      while (this.offset < st.size) {
+        const n = fs.readSync(fd, buf, 0, Math.min(buf.length, st.size - this.offset), this.offset);
+        if (n <= 0) break;
+        this.offset += n;
+        const lines = (this.partial + this.decoder.write(buf.subarray(0, n))).split('\n');
+        this.partial = lines.pop() ?? '';
+        for (const line of lines) {
+          if (!line.trim()) continue;
+          let rec: Record<string, any>;
+          try { rec = JSON.parse(line); } catch { continue; }
+          this.ingest(rec, added, updated);
+        }
+        if (this.items.length > this.max * 2) this.items = this.items.slice(-this.max);
+      }
+    } finally { fs.closeSync(fd); }
     if (this.items.length > this.max) this.items = this.items.slice(-this.max);
     if (added.length || updated.length) {
       const delta: ChatDelta = { epoch: this.epoch, prev: this.seq, seq: ++this.seq, added, updated };

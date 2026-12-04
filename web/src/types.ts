@@ -9,7 +9,9 @@ export interface Usage { contextTokens: number; outputTokens: number; model?: st
 export interface Subagent { id: string; type: string; startedAt: number }
 
 export interface AgentView {
-  id: string; name: string; cwd: string; sessionId: string; mode: PermissionMode; model: string | null;
+  id: string; name: string; cwd: string; sessionId: string;
+  /** cwd for display and grouping, home as ~ (older servers: absent, use cwd). */
+  folder?: string; mode: PermissionMode; model: string | null;
   createdAt: number; lastActive: number; lastText: string | null; status: Status; running: boolean;
   activity: string | null; dialog: Dialog | null; footer: string[]; usage: Usage; subagents: Subagent[];
   needsSince: number | null; queued: number; background: string | null; pinned: boolean; notify: boolean;

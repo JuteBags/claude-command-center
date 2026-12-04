@@ -244,3 +244,23 @@ test('#27 latest first: a reset with a limit sends the last page, cut where a tu
   assert.deepEqual(got.map((i) => i.id), r.items.map((i) => i.id));
   assert.deepEqual(r.older('no-such-item', 10), { items: [], more: false });
 });
+
+test('a big transcript (an adopted session) is read from its tail, in chunks, with split UTF-8 kept whole', async () => {
+  const { TAIL_BYTES, projectSlug } = await import('../transcript.ts');
+  const pad = 'x'.repeat(2000);
+  const lines: string[] = [];
+  let size = 0, i = 0;
+  while (size < TAIL_BYTES + 6 * 1024 * 1024) { const l = assistant(`old ${i++} ${pad}`); lines.push(l); size += l.length + 1; }
+  lines.push(user('the latest question — with ünïcödé ✓'), assistant('the latest answer'));
+  write('big', lines);
+  const t0 = Date.now();
+  const { r } = read('big');
+  assert.ok(Date.now() - t0 < 10_000);
+  const texts = r.items.map((x) => (x as { text?: string }).text ?? '');
+  assert.equal(texts.at(-1), 'the latest answer');
+  assert.equal(texts.at(-2), 'the latest question — with ünïcödé ✓');
+  assert.ok(!texts.includes(`old 0 ${pad}`), 'the head of the file is not read');
+  assert.ok(r.items.length <= 800);
+  assert.equal(projectSlug('/home/ubuntu/work/Intelehealth'), '-home-ubuntu-work-Intelehealth');
+  assert.equal(projectSlug(String.raw`S:\work\Intelehealth`), 'S--work-Intelehealth');
+});

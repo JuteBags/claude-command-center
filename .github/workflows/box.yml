@@ -50,6 +50,10 @@ jobs:
         working-directory: /home/runner/.local/share/ccc/app
         run: PATH="$HOME/.local/share/ccc/node/bin:$PATH" node scripts/monitor-test.mjs
 
+      - name: "Adopt an existing session (20 MB transcript, never started)"
+        working-directory: /home/runner/.local/share/ccc/app
+        run: PATH="$HOME/.local/share/ccc/node/bin:$PATH" node scripts/adopt-test.mjs
+
       - name: Doctor (with the daemon running)
         run: |
           export PATH="$HOME/.local/bin:$HOME/.local/share/ccc/node/bin:$PATH"
