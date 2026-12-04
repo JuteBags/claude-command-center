@@ -80,7 +80,7 @@ export function NewAgent({ onClose }: { onClose: () => void }) {
         <div className="flex min-h-0 flex-1 flex-col gap-3.5 overflow-y-auto overscroll-contain px-5 pt-2 pb-3">
           {panel === 'main' ? (
             <>
-              <DrawerDescription>What should it do? You can also leave this empty and talk to it once it starts.</DrawerDescription>
+              <DrawerDescription>What should it do? You can also leave this empty and talk to it once it starts. <button type="button" className="link-btn" onClick={() => { setOpen(false); setTimeout(() => window.dispatchEvent(new Event('ccc:adopt')), 380); }}>Or add an existing session</button></DrawerDescription>
               <textarea ref={taRef} className="new-task" rows={4} value={task} onChange={(e) => setTask(e.target.value)}
                 placeholder="e.g. Fix the flaky invoice tests and tell me why they failed" aria-label="What should it do?"
                 onKeyDown={(e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); void create(); } }} />
@@ -164,7 +164,7 @@ export function NewAgent({ onClose }: { onClose: () => void }) {
   );
 }
 
-function TypePath({ initial, onPick, onCancel }: { initial: string; onPick: (p: string) => void; onCancel: () => void }) {
+export function TypePath({ initial, onPick, onCancel }: { initial: string; onPick: (p: string) => void; onCancel: () => void }) {
   const [v, setV] = useState(initial);
   return (
     <div className="wz-typepath">
@@ -175,7 +175,7 @@ function TypePath({ initial, onPick, onCancel }: { initial: string; onPick: (p: 
   );
 }
 
-function FolderPicker({ start, onPick, onCancel }: { start: string; onPick: (p: string) => void; onCancel: () => void }) {
+export function FolderPicker({ start, onPick, onCancel }: { start: string; onPick: (p: string) => void; onCancel: () => void }) {
   const [at, setAt] = useState<{ path: string; parent: string | null; dirs: string[] } | null>(null);
   const [err, setErr] = useState('');
   const load = async (p?: string) => { try { setErr(''); setAt(await api.fs(p)); } catch (e: any) { setErr(e?.message ?? 'Cannot read that folder'); } };

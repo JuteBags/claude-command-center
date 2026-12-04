@@ -20,6 +20,7 @@ export function Palette({ onClose, onNew, current }: { onClose: () => void; onNe
     const done = (f: () => void) => () => { onClose(); f(); };
     const acts: Item[] = [
       { id: 'new', label: 'New agent', hint: 'N', icon: <Icon name="plus" />, run: done(onNew) },
+      { id: 'adopt', label: 'Add an existing session', icon: <Icon name="folder" />, run: done(() => window.dispatchEvent(new Event('ccc:adopt'))) },
       { id: 'inbox', label: 'Inbox', icon: <Icon name="inbox" />, run: done(() => go('inbox')) },
       { id: 'agents', label: 'All agents', icon: <Icon name="agents" />, run: done(() => go('agents')) },
       { id: 'monitor', label: 'Monitor', icon: <Icon name="pulse" />, run: done(() => go('monitor')) },

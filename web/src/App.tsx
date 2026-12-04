@@ -14,6 +14,7 @@ import { PingChip } from './components/Ping.tsx';
 import { Icon } from './components/Icon.tsx';
 import { Inbox } from './components/Inbox.tsx';
 import { NewAgent } from '@/ui/new-agent';
+import { AdoptSession } from '@/ui/adopt-session';
 import { Palette } from './components/Palette.tsx';
 import { plain } from './components/Md.tsx';
 import { PasskeyNudge, SignInGate } from './components/SignIn.tsx';
@@ -48,7 +49,16 @@ export function App() {
   }, [syncing, anyAgents]);
   const working = useStore((s) => s.agents.some((a) => a.status === 'working'));
   const workRoot = useStore((s) => s.config?.workRoot ?? '');
-  const [sheet, setSheet] = useState<null | 'new' | 'palette'>(null);
+  const [sheet, setSheet] = useState<null | 'new' | 'palette' | 'adopt'>(null);
+  // "Add an existing session" can be asked for from the Agents list, the palette or #/adopt.
+  useEffect(() => {
+    const f = () => setSheet('adopt');
+    const h = () => { if (location.hash === '#/adopt') { setSheet('adopt'); history.replaceState(null, '', '#/agents'); window.dispatchEvent(new HashChangeEvent('hashchange')); } };
+    window.addEventListener('ccc:adopt', f);
+    window.addEventListener('hashchange', h);
+    h();
+    return () => { window.removeEventListener('ccc:adopt', f); window.removeEventListener('hashchange', h); };
+  }, []);
   // Desktop: the list column switches on its own, so the open agent stays open beside it.
   const [deskTab, setDeskTab] = useState(route.tab);
   useEffect(() => { if (!route.agent) setDeskTab(route.tab); }, [route.tab, route.agent]);
@@ -212,6 +222,7 @@ export function App() {
       )}
       {sheet === 'new' ? <NewAgent onClose={closeSheet} /> : null}
       {sheet === 'palette' ? <Palette onClose={closeSheet} onNew={openNew} current={route.agent} /> : null}
+      {sheet === 'adopt' ? <AdoptSession onClose={closeSheet} /> : null}
       <PasskeyNudge />
       <ArtifactViewer />
       <Toaster desktop={desktop} />

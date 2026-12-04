@@ -1346,3 +1346,17 @@ html.solid-chrome .app.phone .topbar, html.solid-chrome .app.phone .tabbar, html
   background: radial-gradient(50% 50% at 50% 50%, rgba(238, 234, 226, .10), rgba(110, 231, 183, .04) 45%, transparent 72%); }
 .quiet.calm .quiet-big { font-size: 24px; }
 .quiet.calm .muted { font-variant-numeric: tabular-nums; }
+
+/* folder-first roster */
+.folder-group + .folder-group { margin-top: 6px; }
+.folder-head { display: flex; align-items: center; gap: 10px; width: 100%; padding: 12px 8px 8px; text-align: left; border-radius: 14px; min-width: 0; }
+.folder-head:hover { background: rgba(255,255,255,.04); }
+.folder-head > svg:first-child { color: var(--muted); flex: none; }
+.folder-name { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.folder-base { font-weight: 680; font-size: 15px; }
+.folder-path { font-size: 12.5px; }
+.pill.p-sleep { display: inline-flex; align-items: center; gap: 4px; background: rgba(255,255,255,.06); color: var(--muted); font-weight: 560; }
+.agent-row.asleep .row-name { color: var(--muted); }
+.adopt-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; width: 100%; margin-top: 18px; padding: 14px 12px; border-radius: 14px; border: 1px dashed rgba(255,255,255,.14); color: var(--text); font-weight: 560; text-align: left; }
+.adopt-row:hover { background: rgba(255,255,255,.04); }
+.adopt-row .faint { flex-basis: 100%; padding-left: 26px; margin-top: -4px; }
