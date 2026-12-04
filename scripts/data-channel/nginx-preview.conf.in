@@ -1,0 +1,43 @@
+
+# Preview links (#30), only with setup.sh --previews: p<n>.<the channel's name> → CCC's data listener, which shows a
+# signed-in browser an agent's dev site. Only these names; CCC checks every request and WebSocket itself (a preview
+# cookie bound to an app session) and answers 401 otherwise. Same certificate as the channel (it lists the p<n> names).
+map $http_upgrade $ccc_preview_connection {
+    default upgrade;
+    ''      close;
+}
+
+server {
+    listen @HTTPS_PORT@ ssl;
+    listen [::]:@HTTPS_PORT@ ssl;
+    server_name @PREVIEW_NAME@;
+
+    ssl_certificate     /etc/ccc/data-tls/data.crt;
+    ssl_certificate_key /etc/ccc/data-tls/data.key;
+
+    # Forms and file uploads to the dev site (this block only).
+    client_max_body_size 100m;
+
+    location / {
+        proxy_pass http://127.0.0.1:@DATA_PORT@;
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $ccc_preview_connection;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_buffering off;
+        proxy_request_buffering off;
+        # Dev servers keep sockets open for hot reload.
+        proxy_read_timeout 1h;
+        proxy_send_timeout 1h;
+    }
+    # The one-time sign-in link carries a ticket: keep it out of the logs.
+    location = /__ccc/enter {
+        proxy_pass http://127.0.0.1:@DATA_PORT@;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        access_log off;
+    }
+}

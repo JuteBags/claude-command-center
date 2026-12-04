@@ -42,6 +42,23 @@ $SETUP install --user=ubuntu --data-port=7702 >/dev/null; r=$?
 ok "re-install exits 0, cert kept" "[ $r = 0 ] && fp 1-2-3-4.sslip.io | grep -q 'CN *= *ccc'"
 ok "re-install keeps IPv6 lines" "grep -q 'listen \[::\]:443 ssl;' /etc/nginx/sites-available/zz-ccc-data"
 
+echo "== 3b. preview links (--previews=2): p<n> names get their own block; nothing else changes"
+$SETUP install --user=ubuntu --data-port=7702 --previews=2 >/tmp/o 2>&1; r=$?
+ok "install --previews exits 0" "[ $r = 0 ]"
+ok "p1 name :443 / proxied (502: nothing on 7702 here)" "[ \$(code -k --resolve p1.1-2-3-4.sslip.io:443:127.0.0.1 https://p1.1-2-3-4.sslip.io/some/app.js) = 502 ]"
+ok "p1 name :443 enter path proxied" "[ \$(code -k --resolve p1.1-2-3-4.sslip.io:443:127.0.0.1 'https://p1.1-2-3-4.sslip.io/__ccc/enter?t=x') = 502 ]"
+ok "p1 name :80 challenge proxied, other path 404" "[ \$(code --resolve p1.1-2-3-4.sslip.io:80:127.0.0.1 http://p1.1-2-3-4.sslip.io/.well-known/acme-challenge/t) = 502 ] && [ \$(code --resolve p1.1-2-3-4.sslip.io:80:127.0.0.1 http://p1.1-2-3-4.sslip.io/x) = 404 ]"
+ok "channel name unchanged: /ws 502, / 404" "[ \$(code -k --resolve 1-2-3-4.sslip.io:443:127.0.0.1 https://1-2-3-4.sslip.io/ws) = 502 ] && [ \$(code -k --resolve 1-2-3-4.sslip.io:443:127.0.0.1 https://1-2-3-4.sslip.io/) = 404 ]"
+ok "bare IP and unknown names still the work site" "fp | grep -q work-site && [ \"\$(curl -sk --resolve x.example:443:127.0.0.1 https://x.example/)\" = work ]"
+ok "look-alike preview name goes to the work site" "[ \"\$(curl -sk --resolve p1.1-2-3-4.sslip.io.evil.example:443:127.0.0.1 https://p1.1-2-3-4.sslip.io.evil.example/)\" = work ]"
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 30 -subj /CN=cccp -addext subjectAltName=DNS:1-2-3-4.sslip.io,DNS:p1.1-2-3-4.sslip.io,DNS:p2.1-2-3-4.sslip.io -keyout /home/ubuntu/.config/ccc/tls/data.key -out /home/ubuntu/.config/ccc/tls/data.crt >/dev/null 2>&1
+chown -R ubuntu:ubuntu /home/ubuntu/.config
+systemctl start ccc-data-tls.service; sleep 1; sed "s/^/    hook: /" /var/log/hook.log
+ok "hook installs a certificate with the p<n> names; served for both" "fp 1-2-3-4.sslip.io | grep -q 'CN *= *cccp' && fp p2.1-2-3-4.sslip.io | grep -q 'CN *= *cccp'"
+grep -q 'previews 2' /etc/ccc/data-channel.installed; ok "manifest records previews" "[ \$? = 0 ]"
+$SETUP install --user=ubuntu --data-port=7702 >/dev/null 2>&1
+ok "re-install without --previews: p1 name back to the work site" "[ \"\$(curl -sk --resolve p1.1-2-3-4.sslip.io:443:127.0.0.1 https://p1.1-2-3-4.sslip.io/)\" = work ]"
+
 echo "== 4. status, then uninstall"
 $SETUP status | head -3
 $SETUP uninstall; r=$?

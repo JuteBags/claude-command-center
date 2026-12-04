@@ -12,7 +12,7 @@
 server {
     listen 80;
     listen [::]:80;
-    server_name @SERVER_NAME@;
+    server_name @SERVER_NAME@@PREVIEW_NAME_80@;
 
     location ^~ /.well-known/acme-challenge/ {
         proxy_pass http://127.0.0.1:@DATA_PORT@;

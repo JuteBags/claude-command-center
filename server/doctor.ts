@@ -124,6 +124,20 @@ export async function doctor(opts: { ci?: boolean } = {}): Promise<Check[]> {
         staging && /not trusted/.test(served.why) ? 'yes (a staging certificate: phones won\'t trust it)' : served.why,
         'sudo systemctl start ccc-data-tls.service, then journalctl -t ccc-data-tls -n 20');
     }
+    // ---- preview links (#30): p<n>.<host> on the same certificate and nginx site ----
+    if (cfg.previewSlots > 0 && host) {
+      const names = Array.from({ length: Math.min(20, cfg.previewSlots) }, (_, i) => `p${i + 1}.${host}`);
+      const covered = !!currentCert(disk.paths, host, names);
+      add(`preview links: certificate lists p1..p${names.length}`, covered, covered ? 'yes' : 'not yet (CCC asks for it on its next round; see the certificate row)',
+        'needs nginx to route the p<n> names first: scripts/box-install.sh --data-channel --previews');
+      if (covered) {
+        let pem: string | null = null;
+        try { pem = fs.readFileSync(disk.paths.cert, 'utf8'); } catch { /* none */ }
+        const served = await checkServed(cfg.dataPublicPort, names[0], pem);
+        add(`preview links: nginx serves ${names[0]}`, served.ok || /not trusted/.test(served.why) ? true : false, served.why || 'yes',
+          'scripts/box-install.sh --data-channel --previews (adds the preview block to CCC\'s nginx site)');
+      }
+    }
   }
 
   // ---- scratch disk ----

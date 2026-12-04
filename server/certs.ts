@@ -8,6 +8,8 @@ import { Acme, AcmeError, newAccountKeyPem, type Solver } from './acme.ts';
 
 export interface CertState {
   host: string | null;
+  /** Names besides host on the same certificate (preview slots); absent = none. */
+  extra?: string[];
   directoryUrl: string | null;
   notBefore: number | null;
   notAfter: number | null;
@@ -55,14 +57,14 @@ export function readState(p: CertPaths): CertState {
   try { return { ...EMPTY, ...JSON.parse(fs.readFileSync(p.state, 'utf8')) }; } catch { return { ...EMPTY }; }
 }
 
-/** The certificate on disk, if it is for `host`, parses, and its key matches. */
-export function currentCert(p: CertPaths, host: string): { notBefore: number; notAfter: number } | null {
+/** The certificate on disk, if it is for `host` (and each of `extra`), parses, and its key matches. */
+export function currentCert(p: CertPaths, host: string, extra: string[] = []): { notBefore: number; notAfter: number } | null {
   try {
     const x = new crypto.X509Certificate(fs.readFileSync(p.cert));
     const key = crypto.createPrivateKey(fs.readFileSync(p.key));
     if (!x.checkPrivateKey(key)) return null;
     const names = (x.subjectAltName ?? '').split(',').map((s) => s.trim().replace(/^(DNS|IP Address):/, '').toLowerCase());
-    if (!names.includes(host.toLowerCase())) return null;
+    if (![host, ...extra].every((n) => names.includes(n.toLowerCase()))) return null;
     return { notBefore: Date.parse(x.validFrom), notAfter: Date.parse(x.validTo) };
   } catch { return null; }
 }
@@ -78,46 +80,60 @@ export function backoffMs(failures: number, rateLimited: boolean): number {
   return Math.min(24 * 3600_000, 3600_000 * 3 ** Math.max(0, failures - 1));
 }
 
-export type Issue = (host: string) => Promise<{ certPem: string; keyPem: string }>;
+export type Issue = (host: string, extra?: string[]) => Promise<{ certPem: string; keyPem: string }>;
 export interface EnsureResult { status: 'valid' | 'issued' | 'waiting' | 'failed'; notAfter?: number; error?: string; nextTry?: number }
 
 /**
  * Make sure $CCC_HOME/tls holds a valid certificate for `host`: keep the one there, renew it when due, or issue one.
  * Never asks the CA while backing off after a failure. `issue` is the ACME call (injected for tests).
  */
-export async function ensureCert(p: CertPaths, host: string, directoryUrl: string, issue: Issue, now = Date.now()): Promise<EnsureResult> {
+export async function ensureCert(p: CertPaths, host: string, directoryUrl: string, issue: Issue, now = Date.now(), extra: string[] = []): Promise<EnsureResult> {
   const st = readState(p);
-  const cur = currentCert(p, host);
-  // A change of name or of CA (staging → production) needs a new certificate, and starts the backoff afresh.
-  const same = st.host === host && st.directoryUrl === directoryUrl;
+  const cur = currentCert(p, host, extra);
+  // Valid for host alone: what keeps the /ws channel working while a certificate with more names can't be had.
+  const hostOnly = extra.length ? currentCert(p, host) : cur;
+  // A change of name, of the extra names, or of CA (staging → production) needs a new certificate, and starts the
+  // backoff afresh.
+  const same = st.host === host && st.directoryUrl === directoryUrl && (st.extra ?? []).join() === extra.join();
   if (cur && same && !dueForRenewal(cur, now)) {
     // A valid certificate that isn't due: an error kept from an earlier try (a renewal that failed before this one
     // was issued, or one put on disk some other way) is history. Clear it, so nothing shows a failure beside it.
-    if (st.lastError || st.failures || st.nextTry) writePrivate(p.state, JSON.stringify({ ...st, lastError: null, failures: 0, nextTry: null, host, directoryUrl }, null, 2) + '\n');
+    if (st.lastError || st.failures || st.nextTry) writePrivate(p.state, JSON.stringify({ ...st, lastError: null, failures: 0, nextTry: null, host, extra, directoryUrl }, null, 2) + '\n');
     return { status: 'valid', notAfter: cur.notAfter };
   }
-  if (same && st.nextTry && now < st.nextTry) return { status: 'waiting', error: st.lastError ?? undefined, nextTry: st.nextTry, notAfter: cur?.notAfter };
-  const save = (s: Partial<CertState>) => writePrivate(p.state, JSON.stringify({ ...st, ...s, host, directoryUrl }, null, 2) + '\n');
+  if (same && st.nextTry && now < st.nextTry) return { status: 'waiting', error: st.lastError ?? undefined, nextTry: st.nextTry, notAfter: hostOnly?.notAfter };
+  const save = (s: Partial<CertState>) => writePrivate(p.state, JSON.stringify({ ...st, ...s, host, extra, directoryUrl }, null, 2) + '\n');
   try {
-    const { certPem, keyPem } = await issue(host);
+    const { certPem, keyPem } = await issue(host, extra);
     writePair(p, keyPem, certPem);
-    const c = currentCert(p, host)!;
+    const c = currentCert(p, host, extra)!;
     save({ notBefore: c.notBefore, notAfter: c.notAfter, lastTry: now, lastError: null, failures: 0, nextTry: null });
     return { status: 'issued', notAfter: c.notAfter };
   } catch (e: any) {
     const failures = (same ? st.failures : 0) + 1;
     const error = e instanceof AcmeError ? `${e.type ? `${e.type}: ` : ''}${e.message}` : String(e?.message ?? e);
-    const nextTry = now + backoffMs(failures, /rateLimited/i.test(error));
-    save({ lastTry: now, lastError: error, failures, nextTry });
-    return { status: 'failed', error, nextTry, notAfter: cur?.notAfter };
+    const rateLimited = /rateLimited/i.test(error);
+    const nextTry = now + backoffMs(failures, rateLimited);
+    // The extra names failed (say nginx doesn't route them yet) and the channel's own certificate is missing or due:
+    // get one for host alone, so /ws never runs out because of the extras. The extras keep their backoff.
+    let kept = hostOnly;
+    if (extra.length && !rateLimited && (!hostOnly || dueForRenewal(hostOnly, now))) {
+      try {
+        const { certPem, keyPem } = await issue(host, []);
+        writePair(p, keyPem, certPem);
+        kept = currentCert(p, host);
+      } catch { /* both failed: the error saved is the one with the extras */ }
+    }
+    save({ lastTry: now, lastError: error, failures, nextTry, ...(kept ? { notBefore: kept.notBefore, notAfter: kept.notAfter } : {}) });
+    return { status: 'failed', error, nextTry, notAfter: kept?.notAfter };
   }
 }
 
 /** The ACME call for ensureCert: the account key is created once and kept in $CCC_HOME/tls/account.key. */
 export function acmeIssuer(p: CertPaths, directoryUrl: string, solver: Solver, opts: { ca?: string; log?: (m: string) => void } = {}): Issue {
-  return (host) => {
+  return (host, extra = []) => {
     let accountKeyPem: string;
     try { accountKeyPem = fs.readFileSync(p.account, 'utf8'); } catch { accountKeyPem = newAccountKeyPem(); writePrivate(p.account, accountKeyPem); }
-    return new Acme({ directoryUrl, accountKeyPem, ca: opts.ca, log: opts.log }).issue(host, solver);
+    return new Acme({ directoryUrl, accountKeyPem, ca: opts.ca, log: opts.log }).issue([host, ...extra], solver);
   };
 }

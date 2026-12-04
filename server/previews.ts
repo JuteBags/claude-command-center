@@ -1,0 +1,395 @@
+// Preview links (#30): open a dev site an agent runs on the box (localhost:<port>) on the phone.
+//
+// Each preview gets its own origin, a fixed slot name on the direct data channel: p<n>.<box>.sslip.io, covered by the
+// channel's certificate and routed by its nginx site to the data listener, which proxies it here. Its own origin means
+// the app works unmodified (absolute paths, cookies, service workers) and never shares an origin with CCC.
+//
+// Sign-in: the app (signed in) asks for a single-use 60 s ticket and opens https://<slot>/__ccc/enter?t=…, which
+// sets a host-only cookie bound to that preview and to the app's session, then redirects to /. Every request and
+// WebSocket is checked against it: the preview still open, the session still valid. Without it: a bare 401.
+//
+// Which ports: a listener inside an agent's process tree, or one the owner adds by hand. Never CCC's own ports, ports
+// under 1024, or the box's services (config previewDenyPorts). The listener is looked up again at each connection:
+// the address it is bound to now (127.0.0.1 or ::1), and still in that agent's tree when it was found there.
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import http from 'node:http';
+import net from 'node:net';
+import { EventEmitter } from 'node:events';
+import type { Duplex } from 'node:stream';
+import type { Config } from './config.ts';
+import type { Store } from './db.ts';
+import { HttpError } from './agents.ts';
+
+export interface Preview {
+  id: string;
+  slot: number;
+  port: number;
+  name: string;
+  agentId: string | null;
+  /** Found in that agent's process tree (checked again at each connection); false: added by the owner. */
+  tree: boolean;
+  by: string;
+  createdAt: number;
+  lastUsed: number;
+}
+export interface Listener { port: number; addr: string; pid: number | null }
+export interface Suggestion { agentId: string; port: number; pid: number | null }
+
+const COOKIE = '__Host-ccc_pv';
+const GEN_COOKIE = '__Host-ccc_pvid';
+const ENTER = '/__ccc/enter';
+const TICKET_MS = 60_000;
+const HOP = new Set(['connection', 'keep-alive', 'proxy-authenticate', 'proxy-authorization', 'proxy-connection', 'te', 'trailer', 'transfer-encoding', 'upgrade']);
+
+// ---------- listening sockets (Linux /proc) ----------
+
+function hexIp(h: string): string {
+  if (h.length === 8) return [3, 2, 1, 0].map((i) => parseInt(h.slice(i * 2, i * 2 + 2), 16)).join('.');
+  // IPv6: four 32-bit words, each little-endian.
+  const bytes: number[] = [];
+  for (let w = 0; w < 4; w++) for (let i = 3; i >= 0; i--) bytes.push(parseInt(h.slice(w * 8 + i * 2, w * 8 + i * 2 + 2), 16));
+  const groups = [];
+  for (let i = 0; i < 16; i += 2) groups.push(((bytes[i] << 8) | bytes[i + 1]).toString(16));
+  const v6 = groups.join(':');
+  if (v6 === '0:0:0:0:0:0:0:0') return '::';
+  if (v6 === '0:0:0:0:0:0:0:1') return '::1';
+  if (v6.startsWith('0:0:0:0:0:ffff:')) return [12, 13, 14, 15].map((i) => bytes[i]).join('.');
+  return v6;
+}
+
+/** TCP sockets in LISTEN state, with the owning pid when it is readable (our own processes). */
+export function listeners(): Listener[] {
+  if (process.platform !== 'linux') return [];
+  const byInode = new Map<string, { port: number; addr: string }>();
+  for (const f of ['/proc/net/tcp', '/proc/net/tcp6']) {
+    let txt = '';
+    try { txt = fs.readFileSync(f, 'utf8'); } catch { continue; }
+    for (const line of txt.split('\n').slice(1)) {
+      const c = line.trim().split(/\s+/);
+      if (c.length < 10 || c[3] !== '0A') continue;
+      const [ipHex, portHex] = c[1].split(':');
+      byInode.set(c[9], { port: parseInt(portHex, 16), addr: hexIp(ipHex) });
+    }
+  }
+  const pidOf = new Map<string, number>();
+  let pids: string[] = [];
+  try { pids = fs.readdirSync('/proc').filter((d) => /^\d+$/.test(d)); } catch { /* none */ }
+  for (const pid of pids) {
+    let fds: string[];
+    try { fds = fs.readdirSync(`/proc/${pid}/fd`); } catch { continue; }
+    for (const fd of fds) {
+      let l = '';
+      try { l = fs.readlinkSync(`/proc/${pid}/fd/${fd}`); } catch { continue; }
+      const m = /^socket:\[(\d+)\]$/.exec(l);
+      if (m && byInode.has(m[1]) && !pidOf.has(m[1])) pidOf.set(m[1], +pid);
+    }
+  }
+  return [...byInode].map(([inode, s]) => ({ ...s, pid: pidOf.get(inode) ?? null }));
+}
+
+/** Where to connect for a listener: loopback in the family it is bound to. */
+export function connectAddr(addr: string): string {
+  if (addr === '0.0.0.0' || addr === '127.0.0.1') return '127.0.0.1';
+  if (addr === '::' || addr === '::1') return '::1';
+  return addr;
+}
+
+// ---------- registry ----------
+
+export interface PreviewDeps {
+  /** Running agents: id, name. */
+  agents: () => { id: string; name: string; running: boolean }[];
+  /** agentId → every pid in its process tree. */
+  trees: () => Promise<Map<string, Set<number>>>;
+  audit: (actor: string, action: string, target: string | null, detail: unknown) => void;
+  /** Is this session still signed in (public sessions only)? */
+  sessionAlive: (hash: string) => boolean;
+  /** Scanning hooks (tests replace them). */
+  listeners?: () => Listener[];
+}
+
+export class Previews extends EventEmitter {
+  private cfg: Config;
+  private store: Store;
+  private deps: PreviewDeps;
+  private list: Preview[] = [];
+  private tickets = new Map<string, { previewId: string; sessionHash: string | null; exp: number }>();
+  private cookies = new Map<string, { previewId: string; sessionHash: string | null; exp: number }>();
+  private missing = new Map<string, number>();
+  private suggested: Suggestion[] = [];
+  private timer: NodeJS.Timeout | null = null;
+  /** The data channel's host (null: no channel, so no previews) and whether its certificate covers the slots. */
+  private host: () => { host: string | null; ready: boolean; why: string };
+
+  constructor(cfg: Config, store: Store, deps: PreviewDeps, host: () => { host: string | null; ready: boolean; why: string }) {
+    super();
+    this.cfg = cfg; this.store = store; this.deps = deps; this.host = host;
+    const saved = store.setting<{ list: Preview[] }>('previews', { list: [] }).list;
+    this.list = Array.isArray(saved) ? saved : [];
+  }
+
+  start() { const t = setInterval(() => void this.sweep(), 15_000); t.unref(); this.timer = t; void this.sweep(); }
+  stop() { if (this.timer) clearInterval(this.timer); }
+
+  slots(): number { return Math.max(0, Math.min(20, this.cfg.previewSlots | 0)); }
+  slotHost(slot: number): string | null { const h = this.host().host; return h ? `p${slot}.${h}` : null; }
+  /** Every slot name (for the certificate). */
+  slotNames(host: string): string[] { return Array.from({ length: this.slots() }, (_, i) => `p${i + 1}.${host}`); }
+  /** The slot a Host header names, or 0. */
+  slotOf(hostHeader: string | undefined): number {
+    const h = (hostHeader ?? '').toLowerCase().replace(/:\d+$/, ''), base = this.host().host;
+    if (!base || !this.slots()) return 0;
+    const m = /^p(\d+)\.(.+)$/.exec(h);
+    if (!m || m[2] !== base.toLowerCase()) return 0;
+    const n = +m[1];
+    return n >= 1 && n <= this.slots() ? n : 0;
+  }
+
+  denied(port: number): string | null {
+    const own = [this.cfg.port, this.cfg.publicPort, this.cfg.dataPort, this.cfg.dataPublicPort].filter((x): x is number => typeof x === 'number');
+    if (!Number.isInteger(port) || port < 1 || port > 65535) return 'not a port';
+    if (port < 1024) return 'ports under 1024 are never previewed';
+    if (own.includes(port)) return "that is one of CCC's own ports";
+    if ((this.cfg.previewDenyPorts ?? []).includes(port)) return "that port is one of the box's own services (previewDenyPorts)";
+    return null;
+  }
+
+  view() {
+    const h = this.host();
+    const agents = new Map(this.deps.agents().map((a) => [a.id, a.name]));
+    return {
+      available: !!h.host && h.ready && this.slots() > 0,
+      why: !this.slots() ? 'previews are off on this box (box-install --previews)' : h.ready ? null : h.why,
+      slots: this.slots(),
+      previews: this.list.map((p) => ({ ...p, agentName: p.agentId ? agents.get(p.agentId) ?? null : null, host: this.slotHost(p.slot) })),
+      suggested: this.suggested.map((s) => ({ ...s, agentName: agents.get(s.agentId) ?? null })),
+    };
+  }
+
+  private save() { this.store.setSetting('previews', { list: this.list }); this.emit('changed'); }
+
+  async create(o: { agent?: string | null; port: number; name?: string }, by = 'owner'): Promise<Preview> {
+    if (!this.slots()) throw new HttpError(409, 'previews are off on this box (box-install --previews)');
+    const port = Number(o.port);
+    const why = this.denied(port);
+    if (why) throw new HttpError(403, `port ${o.port}: ${why}`);
+    const agent = o.agent ? this.deps.agents().find((a) => a.id === o.agent || a.name === o.agent) : null;
+    if (o.agent && !agent) throw new HttpError(404, `no agent "${o.agent}"`);
+    const l = (this.deps.listeners ?? listeners)().filter((x) => x.port === port);
+    if (!l.length) throw new HttpError(400, `nothing is listening on port ${port}`);
+    const tree = agent ? ((await this.deps.trees()).get(agent.id) ?? new Set()) : new Set<number>();
+    const inTree = l.some((x) => x.pid !== null && tree.has(x.pid));
+    const same = this.list.find((p) => p.port === port);
+    if (same) return same;
+    const used = new Set(this.list.map((p) => p.slot));
+    const slot = Array.from({ length: this.slots() }, (_, i) => i + 1).find((s) => !used.has(s));
+    if (!slot) throw new HttpError(409, `all ${this.slots()} preview slots are in use: close one first`);
+    const now = Date.now();
+    const p: Preview = {
+      id: crypto.randomBytes(5).toString('hex'), slot, port, name: (o.name?.trim() || (agent ? `${agent.name}:${port}` : `port ${port}`)).slice(0, 60),
+      agentId: agent?.id ?? null, tree: inTree, by, createdAt: now, lastUsed: now,
+    };
+    this.list.push(p);
+    this.suggested = this.suggested.filter((s) => s.port !== port);
+    this.deps.audit(by, 'preview-open', p.agentId, { id: p.id, port, slot, tree: inTree });
+    this.save();
+    return p;
+  }
+
+  close(idOrName: string, why: string, actor = 'owner'): boolean {
+    const p = this.list.find((x) => x.id === idOrName || x.name === idOrName || String(x.port) === idOrName);
+    if (!p) return false;
+    this.list = this.list.filter((x) => x !== p);
+    for (const [k, v] of this.cookies) if (v.previewId === p.id) this.cookies.delete(k);
+    this.missing.delete(p.id);
+    this.deps.audit(actor, 'preview-close', p.agentId, { id: p.id, port: p.port, why });
+    this.save();
+    return true;
+  }
+
+  /** A single-use link that signs this browser into one preview. */
+  enterUrl(id: string, sessionHash: string | null): string {
+    const p = this.list.find((x) => x.id === id || x.name === id || String(x.port) === id);
+    if (!p) throw new HttpError(404, 'no such preview');
+    const host = this.slotHost(p.slot);
+    if (!host || !this.view().available) throw new HttpError(409, this.view().why ?? 'previews are not available');
+    const now = Date.now();
+    for (const [k, v] of this.tickets) if (v.exp < now) this.tickets.delete(k);
+    const t = crypto.randomBytes(24).toString('base64url');
+    this.tickets.set(sha(t), { previewId: p.id, sessionHash, exp: now + TICKET_MS });
+    const port = this.cfg.dataPublicPort === 443 ? '' : `:${this.cfg.dataPublicPort}`;
+    return `https://${host}${port}${ENTER}?t=${t}`;
+  }
+
+  /** Close previews whose agent stopped, whose listener is gone (twice in a row), or idle too long; suggest new ports. */
+  async sweep() {
+    if (!this.slots()) return;
+    const ls = (this.deps.listeners ?? listeners)();
+    const agents = this.deps.agents();
+    const running = new Set(agents.filter((a) => a.running).map((a) => a.id));
+    const idleMs = Math.max(1, this.cfg.previewIdleHours) * 3600_000, now = Date.now();
+    for (const p of [...this.list]) {
+      if (p.agentId && !running.has(p.agentId)) { this.close(p.id, 'its agent closed', 'system'); continue; }
+      if (now - p.lastUsed > idleMs) { this.close(p.id, 'idle', 'system'); continue; }
+      if (!ls.some((l) => l.port === p.port)) {
+        const n = (this.missing.get(p.id) ?? 0) + 1;
+        this.missing.set(p.id, n);
+        if (n >= 2) this.close(p.id, 'nothing listens on its port any more', 'system');
+      } else this.missing.delete(p.id);
+    }
+    let trees: Map<string, Set<number>>;
+    try { trees = await this.deps.trees(); } catch { trees = new Map(); }
+    const sug: Suggestion[] = [];
+    const taken = new Set(this.list.map((p) => p.port));
+    for (const l of ls) {
+      if (l.pid === null || taken.has(l.port) || this.denied(l.port) || sug.some((s) => s.port === l.port)) continue;
+      for (const [agentId, pids] of trees) if (running.has(agentId) && pids.has(l.pid)) sug.push({ agentId, port: l.port, pid: l.pid });
+    }
+    if (JSON.stringify(sug) !== JSON.stringify(this.suggested)) { this.suggested = sug; this.emit('changed'); }
+  }
+
+  /** Where to connect for this preview right now, or why not. */
+  private async target(p: Preview): Promise<{ addr: string } | { error: string }> {
+    const why = this.denied(p.port);
+    if (why) return { error: why };
+    const ls = (this.deps.listeners ?? listeners)().filter((l) => l.port === p.port);
+    if (!ls.length) return { error: `nothing is listening on port ${p.port} right now` };
+    let pick = ls;
+    if (p.tree && p.agentId) {
+      const pids = (await this.deps.trees()).get(p.agentId) ?? new Set<number>();
+      pick = ls.filter((l) => l.pid !== null && pids.has(l.pid));
+      if (!pick.length) return { error: `port ${p.port} is no longer served by this agent's processes` };
+    }
+    const v4 = pick.find((l) => l.addr === '127.0.0.1' || l.addr === '0.0.0.0');
+    return { addr: connectAddr((v4 ?? pick[0]).addr) };
+  }
+
+  // ---------- serving a slot ----------
+
+  private grantFor(req: http.IncomingMessage, slot: number): Preview | null {
+    const c = cookieOf(req, COOKIE);
+    if (!c) return null;
+    const g = this.cookies.get(sha(c));
+    if (!g || g.exp < Date.now()) return null;
+    const p = this.list.find((x) => x.id === g.previewId);
+    if (!p || p.slot !== slot) return null;
+    if (g.sessionHash && !this.deps.sessionAlive(g.sessionHash)) { this.cookies.delete(sha(c)); return null; }
+    return p;
+  }
+
+  /** An HTTP request for a slot host. */
+  async http(req: http.IncomingMessage, res: http.ServerResponse, slot: number) {
+    const url = new URL(req.url ?? '/', 'http://x');
+    if (url.pathname === ENTER) return this.enter(req, res, url, slot);
+    const p = this.grantFor(req, slot);
+    if (!p) { res.writeHead(401, { 'content-type': 'text/plain', 'cache-control': 'no-store' }); return res.end('Open this preview from CCC.'); }
+    p.lastUsed = Date.now();
+    const t = await this.target(p);
+    if ('error' in t) { res.writeHead(502, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' }); return res.end(`Preview "${p.name}": ${t.error}.`); }
+    const headers = forwardHeaders(req, p.port, false);
+    const up = http.request({ host: t.addr, port: p.port, method: req.method, path: req.url, headers }, (r) => {
+      const out: Record<string, string | string[]> = {};
+      for (const [k, v] of Object.entries(r.headers)) {
+        if (v === undefined || HOP.has(k)) continue;
+        if (k === 'set-cookie') {
+          const kept = (v as string[]).filter((c) => !c.trimStart().startsWith(COOKIE));
+          if (kept.length) out[k] = kept;
+        } else if (k === 'location') out[k] = localRedirect(String(v), p.port);
+        else out[k] = v as string | string[];
+      }
+      res.writeHead(r.statusCode ?? 502, r.statusMessage, out);
+      r.pipe(res);
+    });
+    up.on('error', (e) => {
+      if (!res.headersSent) { res.writeHead(502, { 'content-type': 'text/plain; charset=utf-8' }); res.end(`Preview "${p.name}": port ${p.port} did not answer (${(e as any).code ?? e.message}).`); }
+      else res.destroy();
+    });
+    req.pipe(up);
+  }
+
+  /** A WebSocket (or other upgrade) for a slot host: piped raw after the same checks. */
+  async upgrade(req: http.IncomingMessage, socket: Duplex, head: Buffer, slot: number) {
+    const p = this.grantFor(req, slot);
+    if (!p) { socket.end('HTTP/1.1 401 Unauthorized\r\nconnection: close\r\ncontent-length: 0\r\n\r\n'); return; }
+    p.lastUsed = Date.now();
+    const t = await this.target(p);
+    if ('error' in t) { socket.end('HTTP/1.1 502 Bad Gateway\r\nconnection: close\r\ncontent-length: 0\r\n\r\n'); return; }
+    const up = net.connect({ host: t.addr, port: p.port });
+    up.on('connect', () => {
+      const h = forwardHeaders(req, p.port, true);
+      let head1 = `${req.method} ${req.url} HTTP/1.1\r\n`;
+      for (const [k, v] of Object.entries(h)) for (const x of Array.isArray(v) ? v : [v]) head1 += `${k}: ${x}\r\n`;
+      up.write(head1 + '\r\n');
+      if (head.length) up.write(head);
+      up.pipe(socket); socket.pipe(up);
+    });
+    const end = () => { up.destroy(); socket.destroy(); };
+    up.on('error', end); socket.on('error', end); up.on('close', end); socket.on('close', end);
+  }
+
+  /** /__ccc/enter?t=…: trade a ticket for this slot's cookie, then go to the app. */
+  private enter(req: http.IncomingMessage, res: http.ServerResponse, url: URL, slot: number) {
+    const t = url.searchParams.get('t') ?? '';
+    const k = sha(t), g = this.tickets.get(k);
+    this.tickets.delete(k);
+    const p = g && g.exp >= Date.now() ? this.list.find((x) => x.id === g.previewId) : undefined;
+    if (!g || !p || p.slot !== slot) { res.writeHead(401, { 'content-type': 'text/plain', 'cache-control': 'no-store' }); return res.end('This link was used or has expired. Open the preview again from CCC.'); }
+    const c = crypto.randomBytes(24).toString('base64url');
+    const maxAge = Math.round(this.cfg.previewIdleHours * 3600);
+    this.cookies.set(sha(c), { previewId: p.id, sessionHash: g.sessionHash, exp: Date.now() + maxAge * 1000 });
+    p.lastUsed = Date.now();
+    this.deps.audit(g.sessionHash ? 'public' : 'owner', 'preview-enter', p.agentId, { id: p.id, port: p.port, slot });
+    const headers: Record<string, string | string[]> = {
+      location: '/', 'cache-control': 'no-store', 'referrer-policy': 'no-referrer',
+      'set-cookie': [
+        `${COOKIE}=${c}; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=${maxAge}`,
+        `${GEN_COOKIE}=${p.id}; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=31536000`,
+      ],
+    };
+    // The slot showed another app before (or we can't tell): start this one with clean storage and no service worker.
+    if (cookieOf(req, GEN_COOKIE) !== p.id) headers['clear-site-data'] = '"cache", "storage"';
+    res.writeHead(302, headers);
+    res.end();
+  }
+}
+
+const sha = (s: string) => crypto.createHash('sha256').update(s).digest('hex');
+
+function cookieOf(req: http.IncomingMessage, name: string): string | undefined {
+  for (const part of String(req.headers.cookie ?? '').split(';')) {
+    const i = part.indexOf('=');
+    if (i > 0 && part.slice(0, i).trim() === name) return part.slice(i + 1).trim();
+  }
+  return undefined;
+}
+
+/** Request headers for the dev server: it sees itself asked as localhost:<port>; CCC's cookies are never passed on. */
+export function forwardHeaders(req: http.IncomingMessage, port: number, upgrade: boolean): Record<string, string | string[]> {
+  const out: Record<string, string | string[]> = {};
+  for (const [k, v] of Object.entries(req.headers)) {
+    if (v === undefined) continue;
+    if (!upgrade && HOP.has(k)) continue;
+    if (k === 'host' || k === 'origin' || k === 'referer' || k.startsWith('x-forwarded-') || k === 'x-real-ip') continue;
+    if (k === 'cookie') {
+      const kept = String(v).split(';').map((s) => s.trim()).filter((s) => s && !s.startsWith(`${COOKIE}=`) && !s.startsWith(`${GEN_COOKIE}=`));
+      if (kept.length) out.cookie = kept.join('; ');
+      continue;
+    }
+    out[k] = v;
+  }
+  out.host = `localhost:${port}`;
+  if (req.headers.origin) out.origin = `http://localhost:${port}`;
+  if (req.headers.referer) {
+    try { const r = new URL(String(req.headers.referer)); out.referer = `http://localhost:${port}${r.pathname}${r.search}`; } catch { /* drop it */ }
+  }
+  out['x-forwarded-proto'] = 'https';
+  return out;
+}
+
+/** A redirect to the dev server's own address becomes a path on the preview origin. */
+export function localRedirect(loc: string, port: number): string {
+  const m = /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?(\/.*)?$/i.exec(loc);
+  if (m && (!m[2] || m[2] === `:${port}`)) return m[3] || '/';
+  return loc;
+}

@@ -11,6 +11,9 @@ const HELP = `ccc: Claude Command Center
   ccc adopt <name> --cwd DIR --session UUID [--mode M] [--model M]
                                      add an existing Claude session (e.g. moved from a laptop) as an asleep agent;
                                      its transcript must be in ~/.claude/projects/<cwd with / as ->/<UUID>.jsonl
+  ccc preview [list]                 dev sites agents run, opened on the phone (box with --data-channel --previews)
+  ccc preview <agent> <port> [name]  add one (a port the agent's processes listen on)
+  ccc preview close <id|port>        close one;  ccc preview link <id|port>: a one-time sign-in link (60 s)
   ccc open <name> [--mode M]         wake an agent (claude --resume <session>)
   ccc set <name> [--mode M] [--model M]
                                      change an asleep agent's mode or model without waking it (--model default: Claude's own)
@@ -185,6 +188,22 @@ export async function cli(argv: string[]) {
       if (!pos[0] || !flags.cwd || !flags.session) throw new Error('usage: ccc adopt <name> --cwd DIR --session UUID [--mode M]');
       const a = await call('POST', '/api/agents/adopt', { name: pos[0], cwd: (await import('node:path')).resolve(String(flags.cwd)), sessionId: flags.session, mode: flags.mode, model: flags.model });
       return console.log(`adopted ${a.name} (${a.mode}) in ${a.cwd}, session ${a.sessionId}: asleep; ccc open ${a.name} resumes it`);
+    }
+    case 'preview': case 'previews': {
+      const sub = pos[0];
+      if (!sub || sub === 'list') {
+        const v = await call('GET', '/api/previews');
+        if (!v.available) console.log(`previews not available: ${v.why}`);
+        for (const p of v.previews) console.log(`${p.id}  ${String(p.port).padEnd(6)} ${p.name.padEnd(24)} https://${p.host}  ${p.agentName ?? '(owner)'}`);
+        for (const s of v.suggested) console.log(`suggested: ${s.agentName} listens on ${s.port}  (ccc preview ${s.agentName} ${s.port})`);
+        if (!v.previews.length && !v.suggested.length) console.log('no previews');
+        return;
+      }
+      if (sub === 'close') { await call('POST', `/api/previews/${encodeURIComponent(pos[1] ?? '')}/close`, {}); return console.log('closed'); }
+      if (sub === 'link') return console.log((await call('POST', `/api/previews/${encodeURIComponent(pos[1] ?? '')}/enter`, {})).url);
+      if (!pos[1]) throw new Error('usage: ccc preview <agent> <port> [name]');
+      const p = await call('POST', '/api/previews', { agent: sub, port: Number(pos[1]), name: pos.slice(2).join(' ') || undefined });
+      return console.log(`preview ${p.id}: port ${p.port} in slot p${p.slot}${p.tree ? '' : " (not in the agent's processes: added as yours)"}; open it from the app, or: ccc preview link ${p.id}`);
     }
     case 'set': {
       if (!pos[0] || (flags.mode === undefined && flags.model === undefined)) throw new Error('usage: ccc set <name> [--mode M] [--model M]');

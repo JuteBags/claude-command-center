@@ -28,6 +28,10 @@
 #                    won't trust it). Off again: scripts/box-uninstall.sh removes it.
 #   --data-port=N    CCC's local data listener for it (default 7702)
 #   --data-host=NAME serve the channel under this exact name instead of the sslip.io one (an IPv6-only box, say)
+#   --previews[=N]   with --data-channel: preview links (#30), dev sites agents run opened on the phone, each on its
+#                    own name p1..pN.<channel name> (default 4; one certificate covers them all). Adds one server block
+#                    for those names to CCC's nginx site (same checks). --previews=no turns it off. A later run
+#                    without the flag keeps what was chosen.
 #
 # Production-box safety: installs only the packages listed below with --no-install-recommends, never runs
 # apt upgrade, never touches other services (nginx, docker, vLLM…; with --data-channel only: one added nginx site
@@ -35,7 +39,7 @@
 # (tailscale up --accept-dns=false --accept-routes=false).
 set -euo pipefail
 
-DRY=0 CI=0 PUBLIC=1 LINGER=ask TS_HOST=ccc-box GH=1 DATA=0 DATA_PORT=7702 DATA_HOST="" SCRATCH=""
+DRY=0 CI=0 PUBLIC=1 LINGER=ask TS_HOST=ccc-box GH=1 DATA=0 DATA_PORT=7702 DATA_HOST="" SCRATCH="" PREVIEWS=""
 for a in "$@"; do
   case "$a" in
     --dry-run) DRY=1 ;;
@@ -50,6 +54,9 @@ for a in "$@"; do
     --linger=no) LINGER=no ;;
     --hostname=*) TS_HOST="${a#--hostname=}" ;;
     --scratch=*) SCRATCH="${a#--scratch=}" ;;
+    --previews) PREVIEWS=4 ;;
+    --previews=no) PREVIEWS=0 ;;
+    --previews=*) PREVIEWS="${a#--previews=}" ;;
     -h|--help) sed -n '2,30p' "$0"; exit 0 ;;
     *) echo "unknown flag $a" >&2; exit 2 ;;
   esac
@@ -372,17 +379,24 @@ if [ "$GH" = 1 ] && [ "$CI" = 0 ] && [ "$DRY" = 0 ] && { ! git config --global u
 fi
 
 # ---------------------------------------------------------------- direct data channel (optional, #29)
+if [ -n "$PREVIEWS" ] && [ "$DATA" = 0 ]; then warn "--previews needs --data-channel (run both together): previews unchanged"; fi
 if [ "$DATA" != 0 ]; then
   say "Direct data channel ($DATA certificates)"
   cfg_set dataPort "$DATA_PORT"
   cfg_set acmeDirectory "\"$DATA\""
   if [ -n "$DATA_HOST" ]; then cfg_set dataHost "\"$DATA_HOST\""; fi
   [ "$CI" = 1 ] || RESTART_PENDING=1
-  SETUP=("$REPO/scripts/data-channel/setup.sh" install "--user=$USER" "--home=$CCC_HOME" "--data-port=$DATA_PORT" ${DATA_HOST:+"--host=$DATA_HOST"})
+  # Preview slots: as asked, else as chosen before. They go in config.json only once nginx routes their names
+  # (CCC then asks for a certificate listing them, and the hook only installs one whose names the site serves).
+  [ -n "$PREVIEWS" ] || PREVIEWS="$(cfg_get previewSlots)"; PREVIEWS="${PREVIEWS:-0}"
+  [[ "$PREVIEWS" =~ ^[0-9]{1,2}$ ]] && [ "$PREVIEWS" -le 20 ] || { warn "bad --previews=$PREVIEWS (0-20): previews off"; PREVIEWS=0; }
+  [ "$PREVIEWS" = 0 ] && cfg_set previewSlots 0
+  SETUP=("$REPO/scripts/data-channel/setup.sh" install "--user=$USER" "--home=$CCC_HOME" "--data-port=$DATA_PORT" ${DATA_HOST:+"--host=$DATA_HOST"} "--previews=$PREVIEWS")
   if [ "$DRY" = 1 ]; then
     tmp="$(mktemp -d)"; "$REPO/scripts/data-channel/setup.sh" render "$tmp" "${SETUP[@]:2}" >/dev/null
     note "[dry-run] would install (sudo) these files, rendered in $tmp:"; ls "$tmp" | sed 's/^/      /'
   elif sudo_ "${SETUP[@]}"; then record "datachannel:installed"; note "pages switch to it once the certificate is served (ccc doctor shows each step)"
+    if [ "$PREVIEWS" != 0 ]; then cfg_set previewSlots "$PREVIEWS"; note "preview links: $PREVIEWS slots (p1..p$PREVIEWS); the certificate is renewed once to list them"; fi
   else
     warn "the root part did not run (no sudo without a terminal, or a check refused: see above). Pages keep using Funnel."
     warn "run it yourself: sudo ${SETUP[*]}"
