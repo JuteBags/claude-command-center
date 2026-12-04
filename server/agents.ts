@@ -5,12 +5,13 @@ import { EventEmitter } from 'node:events';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import os from 'node:os';
 import type { Config, PermissionMode, Secrets } from './config.ts';
 import { PERMISSION_MODES, awayMessage } from './config.ts';
 import type { AgentRow, Store } from './db.ts';
 import type { Backend, SessionHandle } from './backend/types.ts';
 import { Screen, expandPastes, type Dialog } from './screen.ts';
-import { TranscriptReader, summarizeTool, type ChatItem, type ChatDelta, type ChatSince, type Usage } from './transcript.ts';
+import { TranscriptReader, expectedTranscript, findTranscript, summarizeTool, type ChatItem, type ChatDelta, type ChatSince, type Usage } from './transcript.ts';
 import type { Pusher, PushPayload } from './push.ts';
 import { plainText, DEFAULT_NOTIFY, type NotifyPrefs } from './push.ts';
 import { riskTags, isDangerous, type RiskTag } from './risk.ts';
@@ -160,6 +161,8 @@ export interface AgentView {
   id: string;
   name: string;
   cwd: string;
+  /** cwd for display and grouping (home shown as ~): agents are grouped by folder in the app. */
+  folder: string;
   sessionId: string;
   mode: PermissionMode;
   model: string | null;
@@ -253,6 +256,7 @@ interface Live {
 
 /** Distinct agent icons the UI has (look.icon is 0..ICONS-1). */
 const ICONS = 14;
+const homeTilde = (p: string) => { const h = os.homedir(); return p === h ? '~' : p.startsWith(h + path.sep) ? '~' + p.slice(h.length).split(path.sep).join('/') : p; };
 const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$/;
 const KEYS: Record<string, string> = {
   esc: '\x1b', enter: '\r', tab: '\t', 'shift-tab': '\x1b[Z', up: '\x1b[A', down: '\x1b[B', left: '\x1b[D', right: '\x1b[C',
@@ -316,7 +320,7 @@ export class AgentManager extends EventEmitter {
     const l = this.live.get(row.id);
     const reader = l?.reader ?? this.history.get(row.id);
     return {
-      id: row.id, name: row.name, cwd: row.cwd, sessionId: row.session_id, mode: row.mode, model: row.model,
+      id: row.id, name: row.name, cwd: row.cwd, folder: homeTilde(row.cwd), sessionId: row.session_id, mode: row.mode, model: row.model,
       createdAt: row.created_at, lastActive: row.last_active, lastText: row.last_text,
       status: this.status(row.id), running: !!l, activity: l?.activity ?? null,
       dialog: l && !this.hasApproval(row.id) ? shownDialog(l) : null, footer: l?.footer ?? [],
@@ -388,6 +392,43 @@ export class AgentManager extends EventEmitter {
     this.store.audit(actor, 'create', row.id, { name, cwd, mode, model: row.model });
     this.spawn(row, false, opts.trust !== false);
     if (opts.prompt?.trim()) this.live.get(row.id)!.queue.push(opts.prompt.trim());
+    this.emit('agents');
+    return this.view(row);
+  }
+
+  /**
+   * Take in an existing Claude Code session (e.g. one moved from a laptop) as an asleep agent with its whole history.
+   * It isn't started: the first open runs `claude --resume <session>` in `cwd`. Claude looks for the session in
+   * the project folder of that cwd, so the transcript must be there.
+   */
+  adopt(opts: { name: string; cwd: string; sessionId: string; mode?: PermissionMode; model?: string | null; label?: string }, actor = 'owner'): AgentView {
+    const name = opts.name?.trim();
+    if (!name || !NAME_RE.test(name)) throw new HttpError(400, 'name: letters, digits, . _ - (max 40)');
+    if (this.store.agentByName(name)) throw new HttpError(409, `an agent named "${name}" already exists`);
+    const sessionId = opts.sessionId?.trim().toLowerCase() ?? '';
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(sessionId)) throw new HttpError(400, 'session: a session id (uuid), e.g. the name of its .jsonl file');
+    const taken = this.store.agents().find((a) => a.session_id === sessionId);
+    if (taken) throw new HttpError(409, `session ${sessionId} is already the agent "${taken.name}"`);
+    if (!opts.cwd?.trim()) throw new HttpError(400, 'cwd: the folder the session works in');
+    const cwd = path.resolve(opts.cwd.trim());
+    if (!fs.existsSync(cwd) || !fs.statSync(cwd).isDirectory()) throw new HttpError(400, `folder does not exist: ${cwd}`);
+    const want = expectedTranscript(cwd, sessionId);
+    if (!fs.existsSync(want)) {
+      const elsewhere = findTranscript(sessionId);
+      throw new HttpError(400, `transcript not found. claude --resume looks for it at ${want}` +
+        (elsewhere ? ` (it is at ${elsewhere}: move it into ${path.dirname(want)})` : ''));
+    }
+    const mode = opts.mode && PERMISSION_MODES.includes(opts.mode) ? opts.mode : this.cfg.defaultMode;
+    if (!this.cfg.allowedModes.includes(mode)) throw new HttpError(403, `mode ${mode} is turned off on this host`);
+    const st = fs.statSync(want), now = Date.now();
+    const row: AgentRow = {
+      id: crypto.randomBytes(5).toString('hex'), name, cwd, session_id: sessionId, mode,
+      model: opts.model?.trim() || null, created_at: now, last_active: Math.round(st.mtimeMs), want_open: 0, archived: 0, last_text: null,
+      seen_at: now, pinned: 0, notify: 1, label: opts.label?.trim() || null, last_reply_at: 0, icon: -1, hue: -1,
+    };
+    Object.assign(row, this.pickLook(row.id));
+    this.store.insertAgent(row);
+    this.store.audit(actor, 'adopt', row.id, { name, cwd, mode, session: sessionId, bytes: st.size });
     this.emit('agents');
     return this.view(row);
   }

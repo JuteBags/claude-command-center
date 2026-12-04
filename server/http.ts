@@ -370,6 +370,10 @@ export function startServer(cfg: Config, secrets: Secrets, store: Store, mgr: Ag
       const dirs = entries.filter((e) => e.isDirectory() && !e.name.startsWith('.') && e.name !== 'node_modules').map((e) => e.name).sort().slice(0, 300);
       return json(res, 200, { path: dir, parent: path.dirname(dir) === dir ? null : path.dirname(dir), dirs });
     }
+    if (m === 'POST' && p === '/api/agents/adopt') {
+      const b = await readBody(req);
+      return json(res, 201, mgr.adopt({ name: b.name, cwd: b.cwd, sessionId: b.sessionId ?? b.session, mode: b.mode, model: b.model, label: b.label }));
+    }
     if (m === 'POST' && p === '/api/agents') {
       const b = await readBody(req);
       return json(res, 201, mgr.create(b));

@@ -60,6 +60,22 @@ can use CCC. Prefer the fine-grained token. `ccc doctor` shows whether gh is ins
 3. Sign-in codes are per box, so scan the new QR (`ccc totp`). Passkeys from before keep working
    (same name), but the new box doesn't know them yet: sign in with a code, then add the fingerprint again.
 
+## Moving a laptop Claude session to the box (`ccc adopt`)
+
+A session keeps its whole history: `claude --resume <id>` only needs its transcript in the right folder.
+
+1. Stop the session on the laptop first (two copies writing one session would fork it).
+2. Copy `<id>.jsonl` from the laptop's `~/.claude/projects/<laptop slug>/` to the box's
+   `~/.claude/projects/<slug of the box folder>/`. The slug is the folder path with every character
+   other than letters and digits turned into `-`: `/home/ubuntu/work/Intelehealth` →
+   `-home-ubuntu-work-Intelehealth`. Copy the `<id>/` folder next to it too, if there is one (its subagent
+   and tool-output files).
+3. `ccc adopt <name> --cwd /home/ubuntu/work/Intelehealth --session <id> [--mode M]`. The agent is added
+   asleep. Opening it in the app (or `ccc open <name>`) resumes it. If the transcript isn't where Claude
+   will look, adopt says where it is expected. Several agents can share one folder.
+
+Big transcripts (150 MB) are fine: CCC shows the latest part of the chat and never loads the whole file.
+
 ## Fresh box acceptance checklist
 
 - [ ] `ccc doctor` is all ✓.

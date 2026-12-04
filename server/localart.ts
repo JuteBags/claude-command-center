@@ -12,6 +12,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
+import { tailStart } from './transcript.ts';
 
 export type LocalKind = 'html' | 'md' | 'pdf' | 'svg' | 'image';
 export interface LocalArtifact { path: string; kind: LocalKind; title: string; mtime: number; size: number; via: 'wrote' | 'shell' | 'mentioned' | 'folder' }
@@ -104,7 +105,16 @@ export function localArtifacts(transcript: string | null, cwd: string, work: str
     (/(^|[\s;&|(])(python3?|node|deno|bun|bash|sh|zsh|ruby|perl|Rscript)\b/.test(before) ? all : `${before}${rest}`));
 
   let raw = '';
-  try { raw = fs.readFileSync(transcript, 'utf8'); } catch { return []; }
+  // Only the transcript's tail: an adopted session can be 150 MB, and the files worth listing are recent.
+  try {
+    const fd = fs.openSync(transcript, 'r');
+    try {
+      const size = fs.fstatSync(fd).size, start = tailStart(fd, size);
+      const buf = Buffer.alloc(size - start);
+      fs.readSync(fd, buf, 0, buf.length, start);
+      raw = buf.toString('utf8');
+    } finally { fs.closeSync(fd); }
+  } catch { return []; }
   for (const line of raw.split('\n')) {
     if (!line) continue;
     let rec: any;
