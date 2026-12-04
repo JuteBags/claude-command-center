@@ -14,7 +14,7 @@ function agent(p: Partial<AgentView> & { id: string; name: string; cwd: string }
     sessionId: crypto.randomUUID?.() ?? p.id, mode: 'manual', model: 'opus', createdAt: now - 300 * min,
     lastActive: now - 5 * min, lastText: null, status: 'idle', running: true, activity: null, dialog: null,
     footer: [], usage: { contextTokens: 42_000, outputTokens: 9_800 }, subagents: [], needsSince: null, queued: 0,
-    background: null, pinned: false, notify: true, label: null, unread: false, seenAt: now - 60 * min, ...p,
+    background: null, pinned: false, notify: true, label: null, unread: false, seenAt: now - 60 * min, folder: p.cwd.replace('/home/me', '~'), ...p,
   };
 }
 
@@ -33,11 +33,11 @@ const AGENTS: AgentView[] = [
     lastText: 'All 214 tests pass. I fixed the two flaky ones in `test_invoices.py`: they depended on the wall clock, so both now freeze time at 2026-01-01. Nothing else changed.' }),
   agent({ id: 'a5', name: 'infra', cwd: '/home/me/work/infra', status: 'needs-you', needsSince: now - 40_000, activity: 'Waiting: Edit terraform/gpu.tf', lastActive: now, mode: 'manual',
     usage: { contextTokens: 22_000, outputTokens: 3_100 } }),
-  agent({ id: 'a6', name: 'notebook', cwd: '/home/me/work/eval-notebooks', status: 'needs-you', needsSince: now - 4 * min, lastActive: now - 4 * min, mode: 'bypassPermissions',
+  agent({ id: 'a6', name: 'notebook', cwd: '/home/me/work/triton-gemm', status: 'needs-you', needsSince: now - 4 * min, lastActive: now - 4 * min, mode: 'bypassPermissions',
     activity: 'Waiting: javascript_tool', lastText: 'Plotted the eval curves; the 8B run plateaus after step 12k.' }),
   agent({ id: 'a7', name: 'scraper', cwd: '/home/me/work/scraper', status: 'closed', running: false, lastActive: now - 26 * 60 * min,
     lastText: 'Done. The crawler now respects robots.txt and backs off on 429.' }),
-  agent({ id: 'a8', name: 'site', cwd: '/home/me/work/portfolio', status: 'closed', running: false, lastActive: now - 3 * 24 * 60 * min, model: 'sonnet' }),
+  agent({ id: 'a8', name: 'site', cwd: '/home/me/work/ludo', status: 'closed', running: false, lastActive: now - 3 * 24 * 60 * min, model: 'sonnet' }),
 ];
 
 const APPROVALS: ApprovalView[] = [
@@ -209,6 +209,13 @@ export async function demoApi(method: string, path: string, body: any): Promise<
       }, 1600);
     }
     return { ok: true };
+  }
+  if (method === 'POST' && path === '/api/agents/adopt') {
+    if (!/^[0-9a-f-]{36}$/i.test(String(body.sessionId))) throw Object.assign(new Error('session id must be a uuid'), { status: 400 });
+    if (getState().agents.some((x) => x.name === body.name)) throw Object.assign(new Error(`an agent named "${body.name}" already exists`), { status: 409 });
+    const a = agent({ id: nid(), name: body.name, cwd: body.cwd, status: 'closed', running: false, lastActive: Date.now(), createdAt: Date.now(), lastText: 'Adopted session (demo).' });
+    upsertAgent(a);
+    return a;
   }
   if (method === 'POST' && path === '/api/agents') {
     const cwd = body.cwd || '/home/me/work';
