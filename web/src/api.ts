@@ -936,6 +936,7 @@ function onControl(m: any) {
     case 'host': setState({ host: m.host }); break;
     case 'limits': setState({ limits: m.limits ?? null }); break;
     case 'artifacts': window.dispatchEvent(new CustomEvent('ccc:artifacts', { detail: m.agentId })); break;
+    case 'previews': window.dispatchEvent(new CustomEvent('ccc:previews')); break;
     case 'toast': toast(m.text, m.level === 'warn' ? 'warn' : m.level === 'error' ? 'error' : 'info'); break;
     case 'notify': void localNotify(m.payload); break;
   }
