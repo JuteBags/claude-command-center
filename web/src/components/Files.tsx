@@ -7,6 +7,7 @@ import { toast } from '../store.ts';
 import { ago, base } from '../util.ts';
 import { Icon } from './Icon.tsx';
 import { Md } from './Md.tsx';
+import { ListSkeleton } from '@/ui/skeleton';
 
 const IMG = /\.(png|jpe?g|gif|webp|svg|bmp|ico)$/i;
 const size = (n: number) => (n >= 1e6 ? `${(n / 1e6).toFixed(1)} MB` : n >= 1e3 ? `${Math.round(n / 1e3)} KB` : `${n} B`);
@@ -90,7 +91,7 @@ export function Files({ agentId, cwd, desktop }: { agentId: string; cwd: string;
         <NameRow icon={creating === 'folder' ? 'folder' : 'files'} placeholder={creating === 'folder' ? 'Folder name' : 'File name, e.g. notes.md'}
           onDone={(v) => void create(v)} onCancel={() => setCreating(null)} />
       ) : null}
-      {err ? <p className="empty muted">{err}</p> : !list ? <p className="faint center pad">Loading…</p> : (
+      {err ? <p className="empty muted">{err}</p> : !list ? <ListSkeleton label="Loading the folder" /> : (
         <div className="fx-entries" role="list">
           {list.entries.map((e) => {
             const p = join(list.path, e.name);

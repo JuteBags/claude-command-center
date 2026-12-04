@@ -6,6 +6,7 @@ import { ChevronRight } from 'lucide-react';
 import type { HostInfo } from '../types.ts';
 import { bytes } from '../util.ts';
 import { cn } from '@/ui/utils';
+import { TilesSkeleton } from '@/ui/skeleton';
 
 const tone = (p: number) => (p >= 95 ? 'hot' : p >= 80 ? 'warm' : '');
 /** "71.0 GB" → ["71.0", "GB"]: the number big, its unit small. */
@@ -23,7 +24,8 @@ function Tile({ label, value, unit, pct, sub, wide, rate, title }: { label: stri
     <div className={cn(tile, wide && 'col-span-2')} title={title}>
       <span className="flex items-baseline justify-between gap-2 text-[13px] text-muted-foreground">
         <span className="min-w-0 break-words">{label}</span>
-        {p !== null ? <span className={cn('shrink-0 font-[560] tabular-nums', t === 'hot' ? 'text-bad' : t === 'warm' ? 'text-need' : '')}>{Math.round(p)}%</span> : null}
+        {/* The corner % adds a fact on GB and load cards; on a card whose big number is already a %, it would repeat it. */}
+        {p !== null && unit !== '%' ? <span className={cn('shrink-0 font-[560] tabular-nums', t === 'hot' ? 'text-bad' : t === 'warm' ? 'text-need' : '')}>{Math.round(p)}%</span> : null}
       </span>
       <span className={cn('leading-tight font-[680] tracking-[-0.02em] text-foreground tabular-nums', rate ? 'text-[20px] whitespace-nowrap' : 'text-[26px]')}>
         {value}{unit ? <span className="ml-1 text-[14px] font-[560] text-muted-foreground">{unit}</span> : null}
@@ -35,7 +37,7 @@ function Tile({ label, value, unit, pct, sub, wide, rate, title }: { label: stri
           </Meter.Track>
         </Meter.Root>
       ) : null}
-      {sub ? <span className="truncate text-[13px] text-muted-foreground tabular-nums">{sub}</span> : null}
+      {sub ? <span className="line-clamp-2 text-[13px] leading-snug break-words text-muted-foreground tabular-nums">{sub}</span> : null}
     </div>
   );
 }
@@ -44,7 +46,7 @@ export function HostTiles({ host, load, cpus, procs, fromAgents, net, io, onProc
   host: HostInfo | null; load?: number; cpus?: number; procs?: number; fromAgents?: number;
   net?: { rx: string; tx: string }; io?: { r: string; w: string }; onProcs?: () => void;
 }) {
-  if (!host) return <p className="muted">Reading the machine…</p>;
+  if (!host) return <TilesSkeleton />;
   const [mem, memU] = split(bytes(host.memUsed));
   const n = cpus ?? host.cpus;
   // The Load tile spans the row when it would otherwise sit alone beside a gap.
@@ -56,11 +58,11 @@ export function HostTiles({ host, load, cpus, procs, fromAgents, net, io, onProc
       {host.gpus.map((g, i) => {
         const [v, u] = split(bytes(g.memUsed));
         const name = gpuName(g.name);
-        return <Tile key={`g${i}`} label={host.gpus.length > 1 ? `GPU ${i + 1} memory` : 'GPU memory'} value={v} unit={u} pct={(g.memUsed / g.memTotal) * 100} sub={`${name}, ${g.util}% busy`} title={g.name} />;
+        return <Tile key={`g${i}`} label={host.gpus.length > 1 ? `GPU ${i + 1} memory` : 'GPU memory'} value={v} unit={u} pct={(g.memUsed / g.memTotal) * 100} sub={`${g.util}% busy · ${name}`} title={g.name} />;
       })}
       {host.disks.map((d) => {
         const [v, u] = split(bytes(d.total - d.free));
-        return <Tile key={d.path} label={`Disk ${d.path}`} value={v} unit={u} pct={((d.total - d.free) / d.total) * 100} sub={`${bytes(d.free)} free of ${bytes(d.total)}`} />;
+        return <Tile key={d.path} label={`Disk ${d.path}`} value={v} unit={u} pct={((d.total - d.free) / d.total) * 100} sub={`${bytes(d.free)} free of ${bytes(d.total)}`.replace(/^([\d.]+) (\w+) free of ([\d.]+) \2$/, '$1 of $3 $2 free')} />;
       })}
       {load !== undefined ? <Tile wide={odd} label="Load" value={load.toFixed(2)} pct={(load / n) * 100} sub={`of ${n} cores`} /> : null}
       {procs !== undefined ? (

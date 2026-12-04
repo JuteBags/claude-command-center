@@ -5,6 +5,7 @@ import { useRef, useSyncExternalStore } from 'react';
 import type { AgentView, ApprovalView, ChatItem, HostInfo, ServerConfig, Limits } from './types.ts';
 import { clearChats, writeChat } from './chatdb.ts';
 import { CHAT_KEEP } from './sync.ts';
+import { toast as sonner } from 'sonner';
 
 export type Conn = 'connecting' | 'live' | 'offline' | 'login';
 export interface Toast { id: number; text: string; level: 'info' | 'warn' | 'error' }
@@ -180,12 +181,16 @@ function shallowEq(a: unknown, b: unknown): boolean {
   return false;
 }
 
-let toastId = 0;
+/** Raise a toast (rendered by Sonner, see ui/toaster.tsx). Errors stay longer. */
 export function toast(text: string, level: Toast['level'] = 'info') {
-  const id = ++toastId;
-  setState((s) => ({ toasts: [...s.toasts.slice(-2), { id, text, level }] }));
-  setTimeout(() => setState((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) })), level === 'error' ? 6000 : 3200);
+  const opts = { id: text, duration: level === 'error' ? 6000 : 3200 }; // same text: one toast, not a stack
+  if (level === 'error') sonner.error(text, opts);
+  else if (level === 'warn') sonner.warning(text, opts);
+  else sonner(text, opts);
 }
+
+/** Take down the toast showing this exact text, when the screen now explains it inline. */
+export function dismissToast(text: string) { sonner.dismiss(text); }
 
 export function upsertAgent(a: AgentView) {
   setState((s) => {

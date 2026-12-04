@@ -13,6 +13,7 @@ import { ago, base, shortPath } from '../util.ts';
 import { Icon } from './Icon.tsx';
 import { Md } from './Md.tsx';
 import { Sheet } from './Sheet.tsx';
+import { ListSkeleton } from '@/ui/skeleton';
 
 export interface Artifact { key: string; kind: 'link' | 'html' | 'md' | 'pdf' | 'image' | 'svg' | 'published'; title: string; ref: string; ts: string | number; pub?: PublishedArtifact; /** Whose files: the agent's, or the work folder's (a file outside the agent's folder). */ root?: string }
 
@@ -101,7 +102,7 @@ export function Artifacts({ agentId, cwd, items, desktop }: { agentId: string; c
   const pick = (k: string | null) => { setSel(k); try { if (k) sessionStorage.setItem(key, k); else sessionStorage.removeItem(key); } catch { /* ignore */ } };
   const cur = list.find((a) => a.key === sel || (a.kind === 'published' && sel && sameLink(a.ref, sel))) ?? (desktop ? list[0] : undefined);
 
-  if (!items && !pubs.length && !files?.length) return <div className="arts"><p className="faint center pad">Loading…</p></div>;
+  if (!items && !pubs.length && !files?.length) return <div className="arts"><ListSkeleton rows={3} label="Loading the artifacts" /></div>;
   if (!list.length) {
     return (
       <div className="arts empty-state">

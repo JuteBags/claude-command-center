@@ -79,12 +79,10 @@ export function agentLook(id: string) {
 export function Avatar({ agent, size = 40, waiting }: { agent: Pick<AgentView, 'id' | 'status' | 'unread'>; size?: number; waiting?: boolean }) {
   const { icon, hue } = agentLook(agent.id);
   const st = waiting ? 'needs-you' : agent.status;
-  const busy = st === 'working' || st === 'starting' || st === 'closing';
   return (
     <span className={`avatar st-${st}`} style={{ width: size, height: size, ['--h' as string]: hue }} aria-hidden="true">
       <svg viewBox="0 0 40 40" width={size} height={size} className="avatar-ring">
-        <rect className="ring-base" x="1.1" y="1.1" width="37.8" height="37.8" rx="12.5" pathLength="100" />
-        {busy ? <rect className="ring-arc" x="1.1" y="1.1" width="37.8" height="37.8" rx="12.5" pathLength="100" /> : null}
+        <rect className="ring-base" x="1.1" y="1.1" width="37.8" height="37.8" rx="12.5" />
       </svg>
       <span className="avatar-tile">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.7} strokeLinecap="round" strokeLinejoin="round">

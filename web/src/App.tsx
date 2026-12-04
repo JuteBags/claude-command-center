@@ -24,6 +24,7 @@ import { LimitsBar } from './components/Usage.tsx';
 import { Skeleton } from './components/Skeleton.tsx';
 import { ArtifactViewer } from './components/Artifacts.tsx';
 import { WORKSPACE } from './api.ts';
+import { Toaster } from '@/ui/toaster';
 
 export function App() {
   const route = useRoute();
@@ -67,15 +68,28 @@ export function App() {
       raf = requestAnimationFrame(() => {
         const pill = document.querySelector('.new-pill');
         const top = pill ? pill.getBoundingClientRect().top - 12 : window.innerHeight - 140;
-        const away = [...document.querySelectorAll('.inbox li[data-open]')].some((el) => { const r = el.getBoundingClientRect(); return r.bottom > top && r.top < window.innerHeight; });
+        const vh = window.visualViewport ? window.visualViewport.offsetTop + window.visualViewport.height : window.innerHeight;
+        const away = [...document.querySelectorAll('.inbox li[data-open]')].some((el) => { const r = el.getBoundingClientRect(); return r.bottom > top && r.top < vh; });
         setPillAway(away);
       });
     };
     const mo = new MutationObserver(check);
     const main = document.querySelector('.main');
     if (main) mo.observe(main, { subtree: true, childList: true, attributes: true, attributeFilter: ['data-open'] });
-    document.addEventListener('scroll', check, true); window.addEventListener('resize', check); check();
-    return () => { cancelAnimationFrame(raf); mo.disconnect(); document.removeEventListener('scroll', check, true); window.removeEventListener('resize', check); };
+    // The soft keyboard and pinch zoom only move the visual viewport, and the layout settles a beat after a
+    // resize, so check on those too and once more after the settle.
+    const vv = window.visualViewport;
+    let late = 0;
+    const resized = () => { check(); clearTimeout(late); late = window.setTimeout(check, 250); };
+    const ro = new ResizeObserver(check);
+    if (main) ro.observe(main);
+    document.addEventListener('scroll', check, true); window.addEventListener('resize', resized);
+    vv?.addEventListener('resize', resized); vv?.addEventListener('scroll', check); check();
+    return () => {
+      cancelAnimationFrame(raf); clearTimeout(late); mo.disconnect(); ro.disconnect();
+      document.removeEventListener('scroll', check, true); window.removeEventListener('resize', resized);
+      vv?.removeEventListener('resize', resized); vv?.removeEventListener('scroll', check);
+    };
   }, [desktop, route.tab]);
   const closeSheet = useCallback(() => setSheet(null), []);
 
@@ -118,7 +132,7 @@ export function App() {
         <span className="tb-icon"><Icon name="inbox" size={22} />{needs ? <span className="badge num">{needs}</span> : null}</span><span>Inbox</span>
       </a>
       <a href="#/agents" onClick={pickTab('agents')} aria-current={tab === 'agents' ? 'page' : undefined}>
-        <span className="tb-icon"><Icon name="agents" size={22} /></span><span>Agents{agentsCount ? <span className="faint num"> {agentsCount}</span> : null}</span>
+        <span className="tb-icon"><Icon name="agents" size={22} />{agentsCount ? <span className="badge num quiet-badge" aria-label={`${agentsCount} awake`}>{agentsCount}</span> : null}</span><span>Agents</span>
       </a>
       <a href="#/monitor" onClick={pickTab('monitor')} aria-current={tab === 'monitor' ? 'page' : undefined}>
         <span className="tb-icon"><Icon name="pulse" size={22} /></span><span>Monitor</span>
@@ -200,7 +214,7 @@ export function App() {
       {sheet === 'palette' ? <Palette onClose={closeSheet} onNew={openNew} current={route.agent} /> : null}
       <PasskeyNudge />
       <ArtifactViewer />
-      <Toasts />
+      <Toaster desktop={desktop} />
     </div>
   );
 }
@@ -287,11 +301,4 @@ function Login() {
   );
 }
 
-function Toasts() {
-  const toasts = useStore((s) => s.toasts);
-  return (
-    <div className="toasts" role="status" aria-live="polite">
-      {toasts.map((t) => <div key={t.id} className={`toast t-${t.level}`}>{t.text}</div>)}
-    </div>
-  );
-}
+

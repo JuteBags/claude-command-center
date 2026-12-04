@@ -3,13 +3,14 @@
 // defaults and sit behind a small "Edit". The sheet is a Base UI Drawer: swipe down, Esc or a tap outside closes it.
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronLeft, X } from 'lucide-react';
-import { api } from '../api.ts';
-import { useStore } from '../store.ts';
+import { api, shortError } from '../api.ts';
+import { dismissToast, useStore } from '../store.ts';
 import { MODE_HINT, MODE_LABEL, type PermissionMode } from '../types.ts';
 import { base, go, shortPath, suggestName } from '../util.ts';
 import { Icon } from '../components/Icon.tsx';
 import { Button } from '@/ui/button';
 import { Drawer, DrawerClose, DrawerContent, DrawerDescription, DrawerTitle } from '@/ui/drawer';
+import { Segmented } from '@/ui/segmented';
 
 const MODELS: [string, string][] = [['', 'Default'], ['opus', 'Opus'], ['sonnet', 'Sonnet'], ['haiku', 'Haiku']];
 const MODE_ICON: Record<PermissionMode, string> = { manual: 'shield', acceptEdits: 'edit', plan: 'files', auto: 'bolt', bypassPermissions: 'key' };
@@ -58,7 +59,7 @@ export function NewAgent({ onClose }: { onClose: () => void }) {
       setOpen(false);
       go(`agent/${a.id}`);
     } catch (e: any) {
-      if (/does not exist/i.test(e?.message ?? '')) { setMissing(true); setPanel('main'); }
+      if (/does not exist/i.test(e?.message ?? '')) { setMissing(true); setPanel('main'); dismissToast(shortError(e.message)); } // the inline Create line says it now
       setBusy(false);
     }
   };
@@ -111,7 +112,7 @@ export function NewAgent({ onClose }: { onClose: () => void }) {
                     <input value={name} placeholder={finalName} onChange={(e) => { setName(e.target.value); setNameTouched(true); }} aria-invalid={nameBad} spellCheck={false} autoCapitalize="off" /></label>
                   {nameBad ? <p className="field-err">{taken.has(finalName) ? `“${finalName}” is taken.` : 'Letters, digits, . _ - only.'}</p> : null}
                   <div className="field"><span className="field-label">Model</span>
-                    <div className="seg" role="radiogroup" aria-label="Model">{MODELS.map(([v, l]) => <button type="button" key={v} role="radio" aria-checked={model === v} onClick={() => setModel(v)}>{l}</button>)}</div></div>
+                    <Segmented label="Model" value={model} onChange={setModel} options={MODELS} /></div>
                 </div>
               ) : nameBad ? <p className="field-err">{taken.has(finalName) ? `“${finalName}” is taken. Tap Edit to rename.` : 'Tap Edit to fix the name.'}</p> : null}
             </>

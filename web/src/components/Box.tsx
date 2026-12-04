@@ -10,6 +10,8 @@ import { CAP_CHOICES, SILENCE_CHOICES } from '../silence.ts';
 import { Icon } from './Icon.tsx';
 import { SecuritySection } from './Security.tsx';
 import { LimitsBar } from './Usage.tsx';
+import { Segmented } from '@/ui/segmented';
+import { ListSkeleton, TilesSkeleton } from '@/ui/skeleton';
 
 function Meter({ label, value, max, text, sub }: { label: string; value: number; max: number; text: string; sub?: string }) {
   const pct = max > 0 ? Math.min(100, (value / max) * 100) : 0;
@@ -190,7 +192,7 @@ export function HostCard() {
           {host.gpus.map((g, i) => <Meter key={i} label={g.name.replace(/^NVIDIA /, '')} value={g.memUsed} max={g.memTotal} text={`${bytes(g.memUsed)} / ${bytes(g.memTotal)}`} sub={`${g.util}% busy`} />)}
           {host.disks.map((d) => <Meter key={d.path} label={`Disk ${d.path}`} value={d.total - d.free} max={d.total} text={`${bytes(d.free)} free`} sub={`of ${bytes(d.total)}`} />)}
         </div>
-      ) : <p className="muted">Reading the machine…</p>}
+      ) : <TilesSkeleton />}
       <HostHealth />
     </section>
 
@@ -237,11 +239,9 @@ export function Box() {
         <section aria-labelledby="h-display">
         <h2 id="h-display" className="sec-h">Display</h2>
         <div className="card">
-          <div className="seg" role="radiogroup" aria-label="How much detail">
-            {(['minimal', 'normal', 'detailed'] as const).map((x) => (
-              <button key={x} role="radio" aria-checked={verbosity === x} onClick={() => setVerbosity(x)}>{x[0].toUpperCase() + x.slice(1)}</button>
-            ))}
-          </div>
+          <p>Detail</p>
+          <Segmented label="How much detail" value={verbosity} onChange={setVerbosity}
+            options={(['minimal', 'normal', 'detailed'] as const).map((x) => [x, x[0].toUpperCase() + x.slice(1)] as const)} />
           <p className="faint small">
             {verbosity === 'minimal' ? 'Counts and badges only. Open an agent for the detail.'
               : verbosity === 'normal' ? 'One line per request, with Allow and Deny right there.'
@@ -249,10 +249,8 @@ export function Box() {
             {' '}This device only.
           </p>
           <p>Bars</p>
-          <div className="seg fit" role="radiogroup" aria-label="Top and bottom bars">
-            <button role="radio" aria-checked={!solid} onClick={() => setSolidChrome(false)}>Frosted glass</button>
-            <button role="radio" aria-checked={solid} onClick={() => setSolidChrome(true)}>Solid</button>
-          </div>
+          <Segmented label="Top and bottom bars" value={solid ? 'solid' : 'glass'} onChange={(v) => setSolidChrome(v === 'solid')}
+            options={[['glass', 'Frosted glass'], ['solid', 'Solid']] as const} />
           <p className="faint small">Solid bars are easier to read in bright light and lighter on older phones. This device only.</p>
         </div>
       </section>
@@ -263,20 +261,14 @@ export function Box() {
         <h2 id="h-voice" className="sec-h">Voice notes</h2>
         <div className="card">
           <p>Stop after silence</p>
-          <div className="seg fit" role="radiogroup" aria-label="Stop a voice note after this much silence">
-            {SILENCE_CHOICES.map((x) => (
-              <button key={x} role="radio" aria-checked={silence === x} onClick={() => setVoiceSilence(x)}>{x ? `${x} s` : 'Off'}</button>
-            ))}
-          </div>
+          <Segmented label="Stop a voice note after this much silence" value={silence} onChange={setVoiceSilence}
+            options={SILENCE_CHOICES.map((x) => [x, x ? `${x} s` : 'Off'] as const)} />
           <p className="faint small">
             {silence ? `Once you've spoken, ${silence} s of quiet stops the note. Its words wait in the box, unsent.` : 'Notes run until you tap Stop or Send.'}
           </p>
           <p>Longest note</p>
-          <div className="seg fit" role="radiogroup" aria-label="Longest voice note">
-            {CAP_CHOICES.map((x) => (
-              <button key={x} role="radio" aria-checked={cap === x} onClick={() => setVoiceCap(x)}>{x} min</button>
-            ))}
-          </div>
+          <Segmented label="Longest voice note" value={cap} onChange={setVoiceCap}
+            options={CAP_CHOICES.map((x) => [x, `${x} min`] as const)} />
           <p className="faint small">
             The bar counts down for the last 15 s, then stops and keeps the words in the box, unsent. This device only.
           </p>
@@ -342,7 +334,7 @@ export function Box() {
               </div>
             ))}
           </div>
-        ) : <p className="faint small">{audit ? 'Nothing yet.' : 'Loading…'}</p>}
+        ) : audit ? <p className="faint small">Nothing yet. Answers, wakes and closes will be listed here.</p> : <ListSkeleton rows={3} label="Loading the activity" />}
         {cfg ? <p className="faint small foot">Backend {cfg.backend} · new agents in {shortPath(cfg.workRoot)}</p> : null}
       </section>
     </div>
@@ -380,11 +372,8 @@ function AwaySection() {
       <h2 id="h-away" className="sec-h">Away mode</h2>
       <div className="card">
         <p>If I don't answer in</p>
-        <div className="seg fit" role="radiogroup" aria-label="If I don't answer in">
-          {[2, 4, 10, 0].map((x) => (
-            <button key={x} role="radio" aria-checked={min === x} disabled={busy} onClick={() => void pick(x)}>{x ? `${x} min` : 'Never'}</button>
-          ))}
-        </div>
+        <Segmented label="If I don't answer in" value={min} disabled={busy} onChange={(x) => void pick(x)}
+          options={[2, 4, 10, 0].map((x) => [x, x ? `${x} min` : 'Never'] as const)} />
         <p className="faint small">
           {min
             ? `After ${min} min, a permission or question nobody answered is denied, and the agent is told you're away: it picks the best way on that doesn't need you and notes it in its report. Nothing is ever allowed for you.`

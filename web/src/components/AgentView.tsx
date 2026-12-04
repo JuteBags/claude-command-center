@@ -21,6 +21,7 @@ import { Files } from './Files.tsx';
 import { Artifacts, useArtifactList } from './Artifacts.tsx';
 import { CAP_WARN_MS, HINT_MS } from '../silence.ts';
 import { VoiceRefused, retryLiveVoice, startLiveVoice, startRecording, voiceSupported, type LiveVoice, type LiveVoiceState, type Recorder } from '../voice.ts';
+import { ChatSkeleton, Empty, ListSkeleton } from '@/ui/skeleton';
 const TerminalLazy = lazy(() => import('./Terminal.tsx').then((m) => ({ default: m.Terminal })));
 const Terminal = (p: { id: string; running: boolean; onWake: () => void }) => <Suspense fallback={<div className="term-wrap" />}><TerminalLazy {...p} /></Suspense>;
 
@@ -94,7 +95,7 @@ export function AgentView({ id, pane, desktop }: { id: string; pane: Pane; deskt
   // useStore keeps the old array when the new one is shallow-equal, so the fresh filter doesn't re-render.
   const docked = useStore((s) => s.approvals.filter((p) => p.agentId === agent?.id).sort((a, b) => a.createdAt - b.createdAt));
 
-  if (!agent && syncing) return <div className="agent-missing"><span className="spin" /><p className="muted">Loading…</p></div>;
+  if (!agent && syncing) return <div className="agent"><ChatSkeleton /></div>;
   if (!agent) {
     return <div className="agent-missing"><p className="muted">No agent “{id}”. It may have been archived.</p><button className="btn" onClick={() => go('agents')}>All agents</button></div>;
   }
@@ -292,7 +293,7 @@ function Chat({ items, agent, pending = [], starting, onWake }: { items: ChatIte
   return (
     <div className="chat" ref={scroller} onScroll={onScroll}>
       <div className="chat-inner">
-        {!items ? <p className="faint center">Loading…</p> : null}
+        {!items ? <ChatSkeleton /> : null}
         {items && !items.length ? (
           <div className="chat-empty">
             <Avatar agent={agent} size={56} />
@@ -521,8 +522,8 @@ function Step({ t, cwd }: { t: Extract<ChatItem, { kind: 'tool' }>; cwd: string 
 
 function Changes({ files, cwd, loading }: { files: ReturnType<typeof changes>; cwd: string; loading: boolean }) {
   const [open, setOpen] = useState<string | null>(null);
-  if (loading) return <div className="changes"><p className="faint center">Loading…</p></div>;
-  if (!files.length) return <div className="changes"><p className="empty muted">No files changed in this conversation yet.</p></div>;
+  if (loading) return <div className="changes"><ListSkeleton label="Loading the changes" /></div>;
+  if (!files.length) return <div className="changes"><Empty title="No changes yet">Files this agent edits or creates in this conversation show up here, with their diffs.</Empty></div>;
   const tot = files.reduce((a, f) => ({ add: a.add + f.add, del: a.del + f.del }), { add: 0, del: 0 });
   return (
     <div className="changes">
