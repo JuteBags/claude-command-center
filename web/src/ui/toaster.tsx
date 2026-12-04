@@ -1,13 +1,14 @@
 // Toasts (polish: Sonner). store.toast() stays the one way to raise one; this renders them: a frosted pill, swipe to
-// dismiss, stacked, announced politely. Phone: at the top, clear of the composer and the decisions in the thumb zone.
+// dismiss, stacked, announced politely. Phone: at the top, clear of the composer and the decisions in the thumb zone,
+// and below the agent header and its tabs, so Back and Chat/Terminal stay tappable while a toast shows.
 import { Toaster as Sonner } from 'sonner';
 
 export function Toaster({ desktop }: { desktop: boolean }) {
   return (
     <Sonner
       position={desktop ? 'bottom-center' : 'top-center'}
-      offset={desktop ? 24 : { top: 'calc(10px + env(safe-area-inset-top, 0px))' }}
-      mobileOffset={{ top: 'calc(10px + env(safe-area-inset-top, 0px))' }}
+      offset={desktop ? 24 : { top: 'calc(108px + env(safe-area-inset-top, 0px))' }}
+      mobileOffset={{ top: 'calc(108px + env(safe-area-inset-top, 0px))' }}
       visibleToasts={3}
       gap={8}
       theme="dark"
