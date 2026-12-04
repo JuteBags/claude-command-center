@@ -412,11 +412,15 @@ export class AgentManager extends EventEmitter {
     if (!opts.cwd?.trim()) throw new HttpError(400, 'cwd: the folder the session works in');
     const cwd = path.resolve(opts.cwd.trim());
     if (!fs.existsSync(cwd) || !fs.statSync(cwd).isDirectory()) throw new HttpError(400, `folder does not exist: ${cwd}`);
-    const want = expectedTranscript(cwd, sessionId);
-    if (!fs.existsSync(want)) {
+    // A folder reached through a symlink has two names; Claude may use either for its project folder.
+    let real = cwd;
+    try { real = fs.realpathSync(cwd); } catch { /* keep cwd */ }
+    const wants = [...new Set([expectedTranscript(cwd, sessionId), expectedTranscript(real, sessionId)])];
+    const want = wants.find((w) => fs.existsSync(w));
+    if (!want) {
       const elsewhere = findTranscript(sessionId);
-      throw new HttpError(400, `transcript not found. claude --resume looks for it at ${want}` +
-        (elsewhere ? ` (it is at ${elsewhere}: move it into ${path.dirname(want)})` : ''));
+      throw new HttpError(400, `transcript not found. claude --resume looks for it at ${wants.join(' or ')}` +
+        (elsewhere ? ` (it is at ${elsewhere}: move it into ${path.dirname(wants[0])})` : ''));
     }
     const mode = opts.mode && PERMISSION_MODES.includes(opts.mode) ? opts.mode : this.cfg.defaultMode;
     if (!this.cfg.allowedModes.includes(mode)) throw new HttpError(403, `mode ${mode} is turned off on this host`);

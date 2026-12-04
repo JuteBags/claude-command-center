@@ -62,7 +62,9 @@ can use CCC. Prefer the fine-grained token. `ccc doctor` shows whether gh is ins
 
 ## Moving a laptop Claude session to the box (`ccc adopt`)
 
-A session keeps its whole history: `claude --resume <id>` only needs its transcript in the right folder.
+A session keeps its whole history: `claude --resume <id>` reads it from its transcript, which must be in the
+folder Claude looks in for the agent's working folder. (Resuming a session recorded on Windows is being
+tried on the box; until that is confirmed, test with your smallest session first.)
 
 1. Stop the session on the laptop first (two copies writing one session would fork it).
 2. Copy `<id>.jsonl` from the laptop's `~/.claude/projects/<laptop slug>/` to the box's
@@ -74,7 +76,7 @@ A session keeps its whole history: `claude --resume <id>` only needs its transcr
    asleep. Opening it in the app (or `ccc open <name>`) resumes it. If the transcript isn't where Claude
    will look, adopt says where it is expected. Several agents can share one folder.
 
-Big transcripts (150 MB) are fine: CCC shows the latest part of the chat and never loads the whole file.
+CCC never loads a big transcript whole: it shows the latest part of the chat (the last 12 MB).
 
 ## Fresh box acceptance checklist
 
