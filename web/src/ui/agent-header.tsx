@@ -49,7 +49,9 @@ export function AgentHeader({ agent, mine, approvals, desktop, starting, onBack,
       </div>
       <div className="flex shrink-0 items-center gap-1">
         {agent.status === 'closed' && !starting ? <Button className="h-9 gap-1.5 rounded-full px-3.5 text-[14px] font-[680]" onClick={onWake}><Power className="size-4" />Wake</Button> : null}
-        {!desktop && (ping.q === 'poor' || ping.q === 'down') ? <PingChip inHeader /> : null}
+        {/* Phones: no ping pill here, it squeezed the name and the state (critique #1). Offline still shows, as a dot alone
+            (the chat has no top bar); the full chip is in the agent menu. */}
+        {!desktop && ping.q === 'down' ? <PingChip inHeader dotOnly /> : null}
         {s && !starting && agent.status !== 'closed' ? (
           <span className={cn('flex items-center gap-1.5 px-1 text-[13px] font-[560] tabular-nums text-muted-foreground', old && 'opacity-70')} title={ctxTitle} aria-label={ctxTitle}>
             <Ring pct={s.contextPct} size={22} />{Math.round(s.contextPct)}%
