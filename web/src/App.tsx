@@ -1,7 +1,6 @@
 import { flushSync } from 'react-dom';
 // The shell. Phone: one region at a time, bottom tabs. Desktop: list beside the open agent.
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { InputDebug } from './ui/input-debug.tsx';
 import { slide, useSideSwipe, type SwipeDir } from './swipe.ts';
 import { api } from './api.ts';
 import { pendingApprovals, useStore } from './store.ts';
@@ -260,7 +259,6 @@ export function App() {
       {sheet === 'palette' ? <Palette onClose={closeSheet} onNew={openNew} current={route.agent} /> : null}
       {sheet === 'adopt' ? <AdoptSession onClose={closeSheet} /> : null}
       <PasskeyNudge />
-      <InputDebug />
       <ArtifactViewer />
       <Toaster desktop={desktop} />
     </div>
