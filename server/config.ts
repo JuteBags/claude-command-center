@@ -78,6 +78,12 @@ export interface Config {
   dataHost: string | null;
   /** The port pages connect to (443 behind nginx). Also where CCC checks that the proxy serves its certificate. */
   dataPublicPort: number;
+  /**
+   * Localhost previews: a loopback listener (e.g. 7703) that Tailscale Funnel publishes on previewPublicPort
+   * (8443 by default, its own origin), proxying one dev-server port per signed link. null = off.
+   */
+  previewPort: number | null;
+  previewPublicPort: number;
   /** Where the box learns its public IPv4 (it may be behind NAT). Each answers with the caller's address as text. */
   publicIpUrls: string[];
   /** Voice notes through Claude's own /voice dictation (Linux + tmux + PulseAudio). 'auto' = on when possible. */
@@ -140,6 +146,8 @@ export function defaultConfig(): Config {
     acmeDirectory: null,
     dataHost: null,
     dataPublicPort: 443,
+    previewPort: null,
+    previewPublicPort: 8443,
     publicIpUrls: ['https://api.ipify.org', 'https://ipv4.icanhazip.com'],
     sessionHours: 12,
     passkeySessionHours: 24 * 7,

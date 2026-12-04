@@ -1,7 +1,7 @@
 // Monitor: a task manager for the machine. What's busy, which agent is using it, and a safe way to stop a
 // runaway process an agent started. Polls every 3 s while on screen; never in the background.
 import { useEffect, useMemo, useState } from 'react';
-import { api, type Monitor as M, type Proc } from '../api.ts';
+import { api, type Monitor as M, type PreviewPort, type Proc } from '../api.ts';
 import { getState, toast, useStore } from '../store.ts';
 import { go } from '../util.ts';
 import { Avatar } from './Avatar.tsx';
@@ -103,6 +103,8 @@ export function Monitor() {
           onProcs={() => document.getElementById('h-mon-proc')?.scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth', block: 'start' })} />
       </section>
 
+      <Previews />
+
       <section aria-labelledby="h-mon-agents">
         <h2 id="h-mon-agents" className="sec-h">Agents <span className="count num">{m.agents.length}</span></h2>
         <div className="list">
@@ -171,6 +173,59 @@ export function Monitor() {
       </section>
     </div>
   );
+}
+
+/** Localhost previews: dev servers on the box (Vite, Next, http.server…), opened on this phone through CCC's
+ *  preview port. Hidden when the box has previews off. Polls every 5 s while on screen. */
+function Previews() {
+  const [st, setSt] = useState<{ enabled: boolean; ports: PreviewPort[] } | null>(null);
+  const [busy, setBusy] = useState<number | null>(null);
+  useEffect(() => {
+    let alive = true, timer: ReturnType<typeof setTimeout> | null = null;
+    const tick = async () => {
+      if (document.visibilityState === 'visible') {
+        try { const r = getState().demo ? demoPreviews() : await api.previews(); if (alive) setSt(r); }
+        catch { if (alive) setSt((s) => s ?? { enabled: false, ports: [] }); }
+      }
+      if (alive) timer = setTimeout(tick, 5000);
+    };
+    void tick();
+    return () => { alive = false; if (timer) clearTimeout(timer); };
+  }, []);
+  if (!st?.enabled) return null;
+  const open = async (port: number) => {
+    // Open the tab inside the tap (iOS blocks pop-ups opened after an await), then point it at the signed link.
+    const w = window.open('about:blank', '_blank');
+    setBusy(port);
+    try {
+      const { url } = getState().demo ? { url: 'about:blank' } : await api.openPreview(port);
+      if (w) w.location.href = url; else location.assign(url);
+    } catch (e: any) { w?.close(); toast(`Couldn’t open port ${port}: ${e?.message ?? 'error'}`, 'error'); }
+    finally { setBusy(null); }
+  };
+  return (
+    <section aria-labelledby="h-mon-pv">
+      <h2 id="h-mon-pv" className="sec-h">Previews <span className="count num">{st.ports.length || ''}</span></h2>
+      {st.ports.length ? (
+        <div className="card mon-table">
+          {st.ports.map((p) => (
+            <div key={p.port} className="mon-line">
+              <span className="grow min0"><span className="trunc"><b className="num">:{p.port}</b> <span className="faint small">{p.process}</span></span>
+                <span className="faint small trunc">{p.agentName ? `${p.agentName} · ` : ''}{p.cwd ?? ''}</span></span>
+              <button className="btn small" disabled={busy === p.port} onClick={() => void open(p.port)} aria-label={`Open port ${p.port}`}>{busy === p.port ? <span className="spin" /> : 'Open'}</button>
+            </div>
+          ))}
+        </div>
+      ) : <p className="faint small pad">No dev servers running. When an agent starts one (npm run dev, python -m http.server…), it shows here.</p>}
+    </section>
+  );
+}
+
+function demoPreviews(): { enabled: boolean; ports: PreviewPort[] } {
+  return { enabled: true, ports: [
+    { port: 5173, addr: '127.0.0.1', pid: 6101, process: 'node', cwd: '~/work/ludo-web', agentId: 'a1', agentName: 'ludo-web' },
+    { port: 8080, addr: '0.0.0.0', pid: 6230, process: 'python3', cwd: '~/work/kernels/report', agentId: 'a2', agentName: 'kernels' },
+  ] };
 }
 
 /** One process. Stop is offered only on what an agent started; it asks first, then offers Force if it's still there. */

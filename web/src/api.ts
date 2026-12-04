@@ -35,6 +35,7 @@ export interface Monitor {
   containers: { list: { id: string; name: string; image: string; status: string; cpu: number; mem: string; memPct: number }[]; reason: string | null };
 }
 
+export interface PreviewPort { port: number; addr: string; pid: number | null; process: string; cwd: string | null; agentId: string | null; agentName: string | null }
 export interface PublishedArtifact { url: string; agentId: string; title: string; updatedAt: number; kind: 'html' | 'markdown'; available: boolean; viewUrl: string }
 const DEMO_ARTIFACTS: PublishedArtifact[] = [
   { url: 'https://claude.ai/artifact/9f3e2a1b-demo', agentId: 'a1', title: 'Ludo 2.5 announcement', updatedAt: Date.now() - 30 * 60_000, kind: 'html', available: true, viewUrl: '/demo-artifact.html' },
@@ -221,6 +222,9 @@ export const api = {
   /** What an update would bring (box installs): {canUpdate, reason?, current, latest, changes:[{sha,date,subject}], running}. */
   /** Task manager: the machine, every agent's processes, GPU, containers. Poll only while it's on screen. */
   monitor: () => call<Monitor>('GET', '/api/monitor'),
+  /** Localhost previews: dev-server ports on the box, and a signed link (12 h) that opens one on this phone. */
+  previews: () => call<{ enabled: boolean; ports: PreviewPort[] }>('GET', '/api/previews'),
+  openPreview: (port: number) => call<{ url: string }>('POST', '/api/previews/open', { port }),
   /** claude.ai artifacts an agent here published, newest first; each has a signed, sandboxed viewUrl (1 h). */
   /** Local files the agent made this session (web pages, documents, PDFs, images), newest first. */
   localArtifacts: (agentId: string) => (getState().demo ? Promise.resolve([] as LocalArtifact[]) : call<LocalArtifact[]>('GET', `/api/agents/${enc(agentId)}/local-artifacts`)),

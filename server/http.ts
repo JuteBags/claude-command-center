@@ -24,6 +24,7 @@ import { parseWav } from './voice.ts';
 import * as update from './update.ts';
 import * as monitor from './monitor.ts';
 import { artifactRoutes } from './artifacts.ts';
+import { previews } from './preview.ts';
 import { localArtifacts } from './localart.ts';
 import { findTranscript } from './transcript.ts';
 import type { Duplex } from 'node:stream';
@@ -254,6 +255,7 @@ export function startServer(cfg: Config, secrets: Secrets, store: Store, mgr: Ag
 
   let host: HostInfo | null = null;
   const arts = artifactRoutes(store, secrets.hookToken);
+  const pv = previews(cfg, secrets.token);
 
   async function api(req: http.IncomingMessage, res: http.ServerResponse, url: URL) {
     const p = url.pathname;
@@ -311,6 +313,20 @@ export function startServer(cfg: Config, secrets: Secrets, store: Store, mgr: Ag
       return json(res, 200, arts.view(a));
     }
     if (m === 'POST' && p === '/api/limits/refresh') return json(res, 200, { limits: await mgr.refreshLimits() });
+    if (m === 'GET' && p === '/api/previews') {
+      // Localhost previews: ports our processes listen on (dev servers), matched to agents by folder.
+      if (!pv.enabled()) return json(res, 200, { enabled: false, ports: [] });
+      return json(res, 200, { enabled: true, ports: await pv.list(mgr.views().map((a) => ({ id: a.id, name: a.name, cwd: a.cwd }))) });
+    }
+    if (m === 'POST' && p === '/api/previews/open') {
+      const b = await readBody(req, 256);
+      const port = Number(b.port);
+      try {
+        const url = pv.link(port);
+        store.audit('owner', 'preview:open', null, { port });
+        return json(res, 200, { url });
+      } catch (e: any) { throw new HttpError(e.status ?? 400, e.message); }
+    }
     if (m === 'GET' && p === '/api/monitor') {
       // Task manager: processes, per-agent trees, GPU processes, containers, rates. Poll every 2–5 s while open.
       return json(res, 200, await monitor.snapshot(mgr.views().map((a) => ({ id: a.id, name: a.name }))));
@@ -940,6 +956,11 @@ export function startServer(cfg: Config, secrets: Secrets, store: Store, mgr: Ag
   }
 
   server.listen(cfg.port, cfg.bind);
+  const pvServer = pv.listen();
+  if (pvServer) {
+    server.on('close', () => { pvServer.close(); pvServer.closeAllConnections(); });
+    console.log(`[ccc] preview listener on 127.0.0.1:${cfg.previewPort}${pv.enabled() ? '' : ' (no Funnel name yet: links are off)'}`);
+  }
   if (cfg.publicPort) {
     if (!readAuth() && !store.passkeys().length) console.error('[ccc] public listener NOT started: no login set up yet. Run `ccc totp`, then restart.');
     else if (!publicHosts.size) console.error('[ccc] public listener NOT started: publicHosts is empty in config.json (the Funnel name).');
