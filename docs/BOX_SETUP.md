@@ -60,6 +60,19 @@ can use CCC. Prefer the fine-grained token. `ccc doctor` shows whether gh is ins
 3. Sign-in codes are per box, so scan the new QR (`ccc totp`). Passkeys from before keep working
    (same name), but the new box doesn't know them yet: sign in with a code, then add the fingerprint again.
 
+## Scratch disk for agents' temp files and caches (`--scratch`)
+
+On a box with a second disk (e.g. 50 GB at `/mnt/temp`), keep the root disk free:
+`scripts/box-install.sh --scratch=/mnt/temp`. (Without the flag, install offers a disk it finds mounted under
+`/mnt`, on a terminal only.) Every agent CCC starts then gets `TMPDIR` (Claude's own scratchpad follows it),
+`XDG_CACHE_HOME`, `npm_config_cache`, `PIP_CACHE_DIR` and `UV_CACHE_DIR` under `/mnt/temp/$USER/` (0700).
+
+- It is checked at each agent start: if the disk isn't mounted (a `nofail` mount, or wiped), agents use
+  `/tmp` and `~/.cache` as usual, and the audit log notes it. Nothing is put in the service unit.
+- It applies to agents started after the change; running ones keep their old environment until reopened.
+- `ccc doctor` shows the folder and free space. `--scratch=no` or uninstall turns it off. The folder on the
+  disk is left for you to delete.
+
 ## Moving a laptop Claude session to the box (`ccc adopt`)
 
 A session keeps its whole history: `claude --resume <id>` reads it from its transcript, which must be in the

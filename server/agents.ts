@@ -19,6 +19,7 @@ import { VoiceRig, silence, voiced, RATE } from './voice.ts';
 import { fetchLimits } from './limits.ts';
 import { CCC_HOME } from './config.ts';
 import { agentCommands } from './commands.ts';
+import { scratchEnv } from './scratch.ts';
 
 /** The longest note (Settings can only lower it). Claude's own tap cap is 10 minutes too. */
 export const MAX_VOICE_SECONDS = 600;
@@ -505,6 +506,11 @@ export class AgentManager extends EventEmitter {
     env.CCC_HOOK_TOKEN = this.secrets.hookToken;
     env.CCC_AGENT = row.name;
     Object.assign(env, this.voice.env(row.id));
+    // Temp files and caches on the scratch disk when it is mounted (else the usual /tmp, ~/.cache).
+    const scratch = scratchEnv(this.cfg.scratchRoot);
+    Object.assign(env, scratch.env);
+    if (scratch.env.TMPDIR) env.CLAUDE_CODE_TMPDIR = scratch.env.TMPDIR;
+    else if (this.cfg.scratchRoot) this.store.audit('system', 'scratch-fallback', row.id, { why: scratch.why });
     // Ctrl-G opens editor.sh: it gives CCC a voice note's words straight from Claude's box (any length, no
     // screen wrapping) and otherwise runs the owner's own editor, as before.
     if (this.voice.available && !/\s/.test(EDITOR_SH)) {

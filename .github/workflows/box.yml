@@ -33,6 +33,13 @@ jobs:
       - name: Install again (must be a no-op)
         run: scripts/box-install.sh --ci
 
+      - name: "Scratch disk: --scratch puts it in the config, a re-run keeps it (/dev/shm stands in for /mnt/temp)"
+        run: |
+          scripts/box-install.sh --ci --scratch=/dev/shm
+          grep -q '"scratchRoot": "/dev/shm"' ~/.config/ccc/config.json
+          scripts/box-install.sh --ci | tee /tmp/again.log
+          grep -q 'scratch disk: /dev/shm (kept)' /tmp/again.log
+
       # The tests run inside the INSTALLED copy (~/.local/share/ccc/app), with the installer's Node.
       - name: Unit tests
         working-directory: /home/runner/.local/share/ccc/app
@@ -68,3 +75,4 @@ jobs:
           test ! -e "$HOME/.local/bin/ccc"
           test ! -d "$HOME/.local/share/ccc/node"
           test ! -d "$HOME/.local/share/ccc/app"
+          grep -q '"scratchRoot": null' "$HOME/.config/ccc/config.json"
