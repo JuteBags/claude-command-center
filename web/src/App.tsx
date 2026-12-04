@@ -1,6 +1,7 @@
 import { flushSync } from 'react-dom';
 // The shell. Phone: one region at a time, bottom tabs. Desktop: list beside the open agent.
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { slide, useSideSwipe, type SwipeDir } from './swipe.ts';
 import { api } from './api.ts';
 import { pendingApprovals, useStore } from './store.ts';
 import { useSyncing, ago, base, byAttention, go, pendingLabel, waitLabel, statusLine, useMedia, useRoute, useVerbosity } from './util.ts';
@@ -27,6 +28,8 @@ import { Skeleton } from './components/Skeleton.tsx';
 import { ArtifactViewer } from './components/Artifacts.tsx';
 import { WORKSPACE } from './api.ts';
 import { Toaster } from '@/ui/toaster';
+
+const TAB_ORDER = ['inbox', 'agents', 'monitor', 'files', 'settings'] as const;
 
 export function App() {
   const route = useRoute();
@@ -67,19 +70,37 @@ export function App() {
   const pickTab = (t: typeof tab) => (e: React.MouseEvent) => {
     if (desktop && route.agent) { e.preventDefault(); setDeskTab(t); sessionStorage.setItem('ccc.tab', t); return; }
     // Phone: the page slides sideways to the new tab (left for a tab to the right, right for one to the left),
-    // like a native app. View Transitions snapshot the old page, so nothing old stays mounted. Skipped where
-    // unsupported or when the phone asks for reduced motion: the tab then just switches, as before.
+    // like a native app (swipe.ts). Without View Transitions or with reduced motion the tab just switches.
     if (desktop || route.agent || t === route.tab) return;
-    const doc = document as Document & { startViewTransition?: (cb: () => void) => { finished: Promise<void> } };
-    if (!doc.startViewTransition || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
     e.preventDefault();
-    const order = ['inbox', 'agents', 'monitor', 'files', 'settings'];
-    const root = document.documentElement;
-    root.dataset.tabDir = order.indexOf(t) > order.indexOf(route.tab) ? 'fwd' : 'back';
-    doc.startViewTransition(() => {
-      flushSync(() => { history.pushState(null, '', `#/${t}`); window.dispatchEvent(new HashChangeEvent('hashchange')); });
-    }).finished.finally(() => { delete root.dataset.tabDir; });
+    slideToTab(t);
   };
+  const slideToTab = (t: typeof tab) => {
+    slide(TAB_ORDER.indexOf(t) > TAB_ORDER.indexOf(route.tab) ? 'fwd' : 'back', () => {
+      flushSync(() => { history.pushState(null, '', `#/${t}`); window.dispatchEvent(new HashChangeEvent('hashchange')); });
+    });
+  };
+  // Swipe left/right on a tab's page: the next/previous tab.
+  const pageRef = useRef<HTMLElement>(null);
+  const onPageSwipe = useCallback((d: SwipeDir) => {
+    const i = TAB_ORDER.indexOf(route.tab) + (d === 'left' ? 1 : -1);
+    if (i >= 0 && i < TAB_ORDER.length) slideToTab(TAB_ORDER[i]);
+  }, [route.tab]); // eslint-disable-line react-hooks/exhaustive-deps
+  useSideSwipe(pageRef, onPageSwipe, !desktop && !route.agent);
+  // Inside an agent: swipe to the next/previous awake agent (pinned first, then by name, so the order stays put).
+  const agentRef = useRef<HTMLElement>(null);
+  const allAgents = useStore((s) => s.agents);
+  const onAgentSwipe = useCallback((d: SwipeDir) => {
+    const ring = allAgents.filter((a) => a.status !== 'closed' || a.id === route.agent)
+      .sort((x, y) => Number(y.pinned) - Number(x.pinned) || x.name.localeCompare(y.name));
+    const i = ring.findIndex((a) => a.id === route.agent);
+    const next = ring[i + (d === 'left' ? 1 : -1)];
+    if (i < 0 || !next) return;
+    slide(d === 'left' ? 'fwd' : 'back', () => {
+      flushSync(() => { history.replaceState(null, '', `#/agent/${encodeURIComponent(next.id)}`); window.dispatchEvent(new HashChangeEvent('hashchange')); });
+    });
+  }, [allAgents, route.agent]);
+  useSideSwipe(agentRef, onAgentSwipe, !desktop && !!route.agent);
   const openNew = useCallback(() => setSheet('new'), []);
   // The New pill steps aside (fades, 140ms) while an open Inbox decision sits under it, so it never covers
   // Deny / Hold to allow on a short screen.
@@ -223,11 +244,11 @@ export function App() {
           </main>
         </>
       ) : route.agent ? (
-        <main className="main"><AgentView key={route.agent} id={route.agent} pane={route.pane} desktop={false} /></main>
+        <main className="main" ref={agentRef}><AgentView key={route.agent} id={route.agent} pane={route.pane} desktop={false} /></main>
       ) : (
         <>
           {topbar}
-          <main className={`main scroll t-${route.tab}`}><h1 className="page-title">{titles[route.tab]}</h1>{listPane}</main>
+          <main className={`main scroll t-${route.tab}`} ref={pageRef}><h1 className="page-title">{titles[route.tab]}</h1>{listPane}</main>
           {route.tab === 'inbox' || route.tab === 'agents' ? (
             <button type="button" className={`new-pill ${pillAway ? 'away' : ''}`} onClick={openNew} tabIndex={pillAway ? -1 : undefined} aria-label="New agent" title="New agent  N"><Icon name="plus" size={20} />New agent</button>
           ) : null}

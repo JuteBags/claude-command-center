@@ -1410,6 +1410,7 @@ html, body { overflow: hidden; overscroll-behavior: none; }
    tapped, the old one drifts the other way and fades. Header and tab bar stay put. Uses View Transitions
    (App.tsx pickTab); without support, or with reduced motion, tabs switch instantly as before. */
 .app.phone .main.scroll { view-transition-name: tabpane; }
+.app.phone.has-agent > .main { view-transition-name: tabpane; } /* swiping between agents slides the same way */
 /* The page scrolls under the fixed tab bar and New pill: give them their own layers so the sliding page stays
    underneath them (named elements later in the page paint on top), and keep them still. */
 .app.phone > .tabbar { view-transition-name: tabbar; }
