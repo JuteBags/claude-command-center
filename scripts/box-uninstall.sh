@@ -84,6 +84,14 @@ else
   note "packages kept: $(items apt | tr '\n' ' ') (use --packages to remove them)"
 fi
 
+# Scratch disk: the setting goes (agents use /tmp again); the folder on that disk is left for you to delete.
+SCR="$(sed -n 's/^ *"scratchRoot": *"\(.*\)",\{0,1\}$/\1/p' "$CCC_HOME/config.json" 2>/dev/null | head -1)"
+if [ -n "$SCR" ]; then
+  say "Scratch disk"
+  run sed -i 's/^\( *"scratchRoot": *\)"[^"]*"/\1null/' "$CCC_HOME/config.json"
+  note "agents' temp + caches are no longer sent to $SCR. Its folder stays: rm -rf $SCR/$USER to free it."
+fi
+
 if [ "$PURGE" = 1 ]; then say "Data"; run rm -rf "$CCC_HOME"; note "removed $CCC_HOME"
 else [ "$DRY" = 1 ] || { [ -f "$STATE" ] && mv "$STATE" "$STATE.uninstalled"; }; note "kept $CCC_HOME (secrets, sign-in, agents, audit). --purge deletes it."
 fi

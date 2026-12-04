@@ -17,6 +17,10 @@
 #   --linger=yes|no  answer the linger question up front
 #   --hostname=NAME  Tailscale machine name (default ccc-box; passkeys are tied to it)
 #   --no-gh          don't install the GitHub CLI (gh); it is installed by default, login is always yours
+#   --scratch=DIR    put agents' temp files and caches (TMPDIR, ~/.cache, npm/pip/uv) on a second disk mounted at
+#                    DIR (e.g. /mnt/temp), under DIR/$USER. Checked at every agent start: if DIR is not mounted,
+#                    agents use /tmp as usual. --scratch=no turns it off. Without the flag, a mounted disk under
+#                    /mnt is offered (asked on a terminal only); an earlier choice is kept.
 #   --data-channel[=staging]  also set up the direct data channel (#29): pages stream over a direct TLS socket
 #                    to this box (<ip-with-dashes>.sslip.io, a Let's Encrypt certificate) instead of through Funnel.
 #                    Needs nginx already running on ports 80 and 443; adds one site for that name only (sudo, checked:
@@ -31,7 +35,7 @@
 # (tailscale up --accept-dns=false --accept-routes=false).
 set -euo pipefail
 
-DRY=0 CI=0 PUBLIC=1 LINGER=ask TS_HOST=ccc-box GH=1 DATA=0 DATA_PORT=7702 DATA_HOST=""
+DRY=0 CI=0 PUBLIC=1 LINGER=ask TS_HOST=ccc-box GH=1 DATA=0 DATA_PORT=7702 DATA_HOST="" SCRATCH=""
 for a in "$@"; do
   case "$a" in
     --dry-run) DRY=1 ;;
@@ -45,6 +49,7 @@ for a in "$@"; do
     --linger=yes) LINGER=yes ;;
     --linger=no) LINGER=no ;;
     --hostname=*) TS_HOST="${a#--hostname=}" ;;
+    --scratch=*) SCRATCH="${a#--scratch=}" ;;
     -h|--help) sed -n '2,30p' "$0"; exit 0 ;;
     *) echo "unknown flag $a" >&2; exit 2 ;;
   esac
@@ -204,6 +209,25 @@ cfg_set() { # cfg_set key json-value
 cfg_set backend '"tmux"'
 cfg_set port "$PRIVATE_PORT"
 [ "$PUBLIC" = 1 ] && cfg_set publicPort "$PUBLIC_PORT"
+
+# scratch disk: agents' temp + caches off the root disk (decided again by cccd at each agent start)
+cfg_get() { "$NODE" -e 'try{const v=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"))[process.argv[2]];if(v!=null)console.log(v)}catch{}' "$CCC_HOME/config.json" "$1" 2>/dev/null || true; }
+other_disk() { [ -d "$1" ] && [ "$(stat -c %d "$1" 2>/dev/null)" != "$(stat -c %d / 2>/dev/null)" ]; }
+if [ "$SCRATCH" = no ]; then cfg_set scratchRoot null; note "scratch disk: off (temp + caches on the root disk)"
+elif [ -n "$SCRATCH" ]; then
+  other_disk "$SCRATCH" || warn "$SCRATCH is not a separately mounted disk right now: agents use /tmp until it is"
+  cfg_set scratchRoot "\"$SCRATCH\""; note "scratch disk: $SCRATCH/$USER (temp + caches; agents started from now on)"
+elif [ -n "$(cfg_get scratchRoot)" ]; then note "scratch disk: $(cfg_get scratchRoot) (kept)"
+else
+  CAND=""
+  for m in $(awk '$2 ~ "^/mnt/" {print $2}' /proc/mounts 2>/dev/null); do other_disk "$m" && [ -w "$m" ] && { CAND="$m"; break; }; done
+  if [ -n "$CAND" ]; then
+    FREE=$(df -BG --output=avail "$CAND" 2>/dev/null | tail -1 | tr -dc 0-9)
+    if ask_yes "Put agents' temp files and caches on $CAND (${FREE:-?} GB free) instead of the root disk?"; then
+      cfg_set scratchRoot "\"$CAND\""; note "scratch disk: $CAND/$USER"
+    else note "scratch disk: not used (later: scripts/box-install.sh --scratch=$CAND)"; fi
+  fi
+fi
 
 # ---------------------------------------------------------------- 4. claude
 say "4/8 Claude Code"

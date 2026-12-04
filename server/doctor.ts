@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { CCC_HOME, loadConfig, resolveClaude, claudeConfigDir } from './config.ts';
+import { scratchEnv, freeBytes } from './scratch.ts';
 import { currentCert, dueForRenewal } from './certs.ts';
 import { DataChannel, checkServed, directoryUrl, hookFailed } from './datachannel.ts';
 
@@ -123,6 +124,15 @@ export async function doctor(opts: { ci?: boolean } = {}): Promise<Check[]> {
         staging && /not trusted/.test(served.why) ? 'yes (a staging certificate: phones won\'t trust it)' : served.why,
         'sudo systemctl start ccc-data-tls.service, then journalctl -t ccc-data-tls -n 20');
     }
+  }
+
+  // ---- scratch disk ----
+  if (cfg.scratchRoot) {
+    const s = scratchEnv(cfg.scratchRoot);
+    const gb = (b: number | null) => (b === null ? '?' : `${(b / 1e9).toFixed(0)} GB free`);
+    add('scratch disk for agents\' temp + caches', !!s.base,
+      s.base ? `${s.base} (${gb(freeBytes(s.base))}; root ${gb(freeBytes('/'))})` : s.why,
+      `mount it again (sudo mount ${cfg.scratchRoot}), or turn it off: scripts/box-install.sh --scratch=no`);
   }
 
   // ---- public access ----

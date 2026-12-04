@@ -41,6 +41,8 @@ export interface Config {
   gpu: boolean | 'auto';
   health: HealthCheck[];
   terminal: { cols: number; rows: number };
+  /** A second disk for agents' temp files and caches (TMPDIR, XDG_CACHE_HOME, npm/pip/uv caches under <it>/<user>/). null = off. */
+  scratchRoot: string | null;
   /** Added to every agent's system prompt (empty string to turn off). */
   appendSystemPrompt: string;
   /** Public listener (127.0.0.1 only) for Tailscale Funnel: passkey or authenticator-code sign-in. null = off. */
@@ -129,6 +131,7 @@ export function defaultConfig(): Config {
     health: [],
     terminal: { cols: 120, rows: 40 },
     voice: 'auto',
+    scratchRoot: null,
     publicPort: null,
     publicHosts: [],
     dataPort: null,
