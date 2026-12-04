@@ -43,8 +43,9 @@ export function AgentHeader({ agent, mine, approvals, desktop, starting, onBack,
           {agent.notify === false ? <span className="muted-glyph" title="Muted" aria-label="Muted"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round"><path d="M6 16V11a6 6 0 019.5-4.9M18 11v5l1.5 2H8M10 20.5h4M4 4l16 16" /></svg></span> : null}
         </h1>
         <p className="m-0 flex min-w-0 items-baseline gap-2 text-[14px] leading-snug">
-          <span className={cn('min-w-0 truncate font-[560]', tone)}>{state}</span>
-          {model ? <span className="shrink-0 text-muted-foreground">{model}</span> : null}
+          {/* The state is the key fact: when it's a wait, it keeps its width and the model gives way. */}
+          <span className={cn('font-[560]', waiting ? 'shrink-0' : 'min-w-0 truncate', tone)}>{state}</span>
+          {model ? <span className={cn('text-muted-foreground', waiting ? 'min-w-0 truncate' : 'shrink-0')}>{model}</span> : null}
         </p>
       </div>
       <div className="flex shrink-0 items-center gap-1">
