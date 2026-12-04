@@ -53,11 +53,12 @@ function useMonitor() {
     void tick();
     return () => { alive = false; if (timer) clearTimeout(timer); };
   }, []);
-  return { m, err, asOf };
+  return { m, err, asOf, hadCache: !!cached };
 }
 
 export function Monitor() {
-  const { m, err, asOf } = useMonitor();
+  const { m, err, asOf, hadCache } = useMonitor();
+  const [shownAt] = useState(() => hadCache);
   const [q, setQ] = useState('');
   const [sort, setSort] = useState<'cpu' | 'mem'>('cpu');
   const [all, setAll] = useState(false);
@@ -85,7 +86,10 @@ export function Monitor() {
 
   return (
     <div className={`mon${asOf ? ' is-cached' : ''}`}>
-      {asOf ? <p className="mon-asof faint small" role="status">{err ? null : <span className="spin" aria-hidden="true" />}{err ? `Couldn’t update. Showing ${clock(asOf)}` : `Updating… showing ${clock(asOf)}`}</p> : null}
+      {/* Painted from the cache: the line keeps its height once live data is in and only fades, so nothing jumps. */}
+      {shownAt ? <p className={`mon-asof faint small${asOf ? '' : ' is-done'}`} role="status" aria-hidden={asOf ? undefined : true}>
+        {asOf ? <>{err ? null : <span className="spin" aria-hidden="true" />}{err ? `Couldn’t update. Showing ${clock(asOf)}` : `Updating… showing ${clock(asOf)}`}</> : null}
+      </p> : null}
       <section aria-labelledby="h-host">
         <HostHeader />
         {/* A service that is down is news: its chip sits right under the box name, above the numbers. */}

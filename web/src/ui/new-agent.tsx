@@ -104,7 +104,7 @@ export function NewAgent({ onClose }: { onClose: () => void }) {
               <button type="button" className="wz-summary" onClick={() => setEditing(!editing)} aria-expanded={editing}>
                 <span className="wz-pair"><span className="wz-k">Name</span><span className="wz-v trunc">{finalName}</span></span>
                 <span className="wz-pair"><span className="wz-k">Model</span><span className="wz-v trunc">{MODELS.find(([v]) => v === model)?.[1]}</span></span>
-                <span className="push wz-edit">{editing ? 'Done' : 'Edit'}</span>
+                <span className="push wz-edit-label">{editing ? 'Done' : 'Edit'}</span>
               </button>
               {editing ? (
                 <div className="wz-edit">
