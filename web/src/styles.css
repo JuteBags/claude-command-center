@@ -1365,3 +1365,30 @@ html.solid-chrome .app.phone .topbar, html.solid-chrome .app.phone .tabbar, html
 .pv-btn { min-height: 44px; min-width: 76px; }
 .pv-x { width: 44px; height: 44px; }
 .pv-add { min-height: 44px; padding: 0 2px; }
+
+/* ---- Files: colour by meaning (owner, 4 Dec 2026; docs/VISUAL.md "Files") ----
+   The icon carries the kind (a quiet hue from the code palette); the name is coloured only when it matters. */
+.fx-entry .fx-ico { flex: none; color: var(--k, #96979C); }
+.fx-entry.k-blue { --k: #9DB7EC; } .fx-entry.k-gold { --k: #EAD9A6; } .fx-entry.k-sage { --k: #A9D3B6; }
+.fx-entry.k-peach { --k: #E3B59C; } .fx-entry.k-violet { --k: #C2B4EE; } .fx-entry.k-ink { --k: #B4B5B9; }
+.fx-entry.k-dim { --k: #96979C; } .fx-entry.k-dir { --k: #B4B5B9; } .fx-entry.k-pearl { --k: #EEEAE2; }
+.fx-entry.k-red { --k: #FF9F97; } .fx-entry.k-green { --k: #62D6A0; }
+.fx-entry.is-project .fx-name { font-weight: 650; color: var(--text); }
+.fx-entry.is-sensitive .fx-name { color: #FF9F97; }
+.fx-entry.is-exec .fx-name { color: #62D6A0; }
+.fx-entry.is-link .fx-name { font-style: italic; }
+.fx-link-to { color: var(--faint); font-size: 12px; font-style: normal; }
+.fx-entry.is-broken .fx-name { text-decoration: line-through; text-decoration-color: var(--faint); }
+.fx-entry.is-hidden .fx-name, .fx-entry.is-hidden .fx-ico { opacity: .62; }
+.fx-entry.is-ro .fx-name { color: var(--muted); }
+.fx-entry .fx-mark { flex: none; color: var(--faint); margin-left: -4px; }
+
+/* ---- Code viewer: numbers that stay put when lines wrap; colours come from highlight.ts (VISUAL.md "Code") ---- */
+.fx-code { font-family: var(--mono); color: #D9DADD; }
+.fx-code .ln { position: relative; padding-left: 58px; }
+.fx-code .ln::before { position: absolute; left: 0; top: 0; }
+.fx-code.wrap { min-width: 0; }
+.fx-code.wrap .ln { white-space: pre-wrap; overflow-wrap: anywhere; }
+.fx-wrap { min-width: 0; padding: 0 10px; color: var(--faint); }
+.fx-wrap.on { color: var(--text); background: var(--raised); }
+.md pre.code[data-lang] code { color: #D9DADD; }

@@ -41,9 +41,19 @@ export function list(root: string, p: string | null, all: boolean) {
     .filter((e) => all || !HIDDEN.has(e.name))
     .slice(0, 2000)
     .map((e) => {
-      let size = 0, mtime = 0;
-      try { const st = fs.statSync(path.join(abs, e.name)); size = st.size; mtime = st.mtimeMs; } catch { /* broken link */ }
-      return { name: e.name, dir: e.isDirectory(), size, mtime: Math.round(mtime) };
+      const full = path.join(abs, e.name);
+      let size = 0, mtime = 0, dir = e.isDirectory(), exec = false, broken = false;
+      try {
+        const st = fs.statSync(full); size = st.size; mtime = st.mtimeMs; dir = st.isDirectory();
+        exec = st.isFile() && (st.mode & 0o111) !== 0;
+      } catch { broken = true; /* a link to nothing */ }
+      // For the colours in the list (docs/VISUAL.md "Files"): what it is, not just its name.
+      let link: string | null = null;
+      if (e.isSymbolicLink()) { try { link = fs.readlinkSync(full); } catch { link = '?'; } }
+      let writable = true;
+      if (!broken) { try { fs.accessSync(full, fs.constants.W_OK); } catch { writable = false; } }
+      const repo = dir && fs.existsSync(path.join(full, '.git'));
+      return { name: e.name, dir, size, mtime: Math.round(mtime), exec, writable, link, broken, repo };
     })
     .sort((a, b) => (a.dir === b.dir ? a.name.localeCompare(b.name) : a.dir ? -1 : 1));
   const rel = path.relative(rootReal, abs);

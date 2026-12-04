@@ -74,3 +74,20 @@ A soft amber pool sits behind the Needs-you group and behind a waiting agent's h
    - Touch targets are 44px or more.
    - Inputs are 16px, so iOS doesn't zoom on focus.
    - WCAG AA on every text, including over glass and in the solid fallback.
+
+## Files: colour by meaning (owner, 4 Dec 2026)
+The icon carries the kind; the name is coloured only when it matters. All hues are the code palette below, the state tokens, or ink, so nothing new enters Vanta Pearl.
+| Meaning | How it shows |
+|---|---|
+| Sensitive (`.env*`, `.ssh`, keys, `*.pem`, credentials, `secrets*.json`, auth/token files, `.netrc`, `.npmrc`) | key icon and name in failed-for-text red #FF9F97 |
+| Can't write (read-only, root-owned) | a small lock after the name, the name in ink-2 |
+| Executable file | terminal icon, name in done green #62D6A0 |
+| Symlink | italic name, a link mark and "→ target"; a link to nothing is struck through |
+| Hidden dotfile | name and icon at 62% |
+| Project folder (has `.git`) or an important one (`work`, `src`, `projects`, `repos`, `code`) | pearl icon (git folder icon for repos), name in ink at 650 |
+| Plain folder | ink-2 icon |
+| Kinds (icon hue only) | code by language: TS/JS blue #9DB7EC, Python/SQL gold #EAD9A6, shell sage #A9D3B6, Rust/Go/C peach #E3B59C, web violet #C2B4EE · config gold · docs ink-2 · media violet · archives peach · data sage · other ink-3 |
+
+## Code (syntax colours)
+Files and chat code blocks use one Shiki theme (`web/src/highlight.ts`), desaturated so keywords and functions stand out without a rainbow:
+text #D9DADD · comments #7D7F86 italic · keywords #9DB7EC · functions #EAD9A6 at 650 · strings #A9D3B6 · numbers #E3B59C · types #C2B4EE · properties #C9CCD3 · punctuation #9A9CA3 · tags #9DB7EC · attributes #E3C79C.

@@ -12,6 +12,8 @@
 //   `style={{…}}` only with literal values. An agent can be talked into echoing anything it read, so nothing
 //   in a reply may run in the owner's signed-in page.
 import { Children, Component, cloneElement, isValidElement, useEffect, useState, type ComponentType, type ReactNode } from 'react';
+import { CodeBlock } from './Code.tsx';
+import { langOf } from '../highlight.ts';
 import * as runtime from 'react/jsx-runtime';
 import { Md, Img, Link, inline } from './Md.tsx';
 import { BAD_URL, looksLikeMdx, scrub } from '../mdx-core.ts';
@@ -68,6 +70,11 @@ function components(base?: string): Record<string, unknown> {
     pre: ({ children }: any) => {
       // Code blocks look like Md's: <pre class="code"><code>…</code></pre>, without the language class.
       const code = Children.toArray(children)[0];
+      // A plain fenced block (its text only): highlighted like Md's, by the fence's language.
+      if (isValidElement(code) && typeof (code.props as any)?.children === 'string') {
+        const lang = /language-(\S+)/.exec(String((code.props as any).className ?? ''))?.[1];
+        return <CodeBlock code={(code.props as any).children.replace(/\n$/, '')} lang={langOf(lang)} />;
+      }
       return <pre className="code">{isValidElement(code) ? cloneElement(code as any, { className: undefined }) : children}</pre>;
     },
     get CccImg() { return this.img; },

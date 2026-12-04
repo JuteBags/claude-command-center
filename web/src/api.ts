@@ -6,7 +6,11 @@ import type { AgentView, ApprovalView, AuditRow, ChatItem, PermissionMode, Previ
 import { demoApi, demoFileUrl, startDemo } from './demo.ts';
 import { isOutdated } from './update.ts';
 
-export interface FileEntry { name: string; dir: boolean; size: number; mtime: number }
+export interface FileEntry {
+  name: string; dir: boolean; size: number; mtime: number;
+  /** For the list's colours (newer servers): executable file, writable by CCC, symlink target, link to nothing, git repo. */
+  exec?: boolean; writable?: boolean; link?: string | null; broken?: boolean; repo?: boolean;
+}
 export interface FileList { root: string; path: string; parent: string | null; entries: FileEntry[] }
 
 /** An uploaded file. image / pdf: Claude opens them itself (sees the image, reads the PDF). Others: by path. */
