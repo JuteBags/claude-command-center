@@ -44,6 +44,12 @@ const HOP = new Set(['connection', 'keep-alive', 'proxy-authenticate', 'proxy-au
 
 // ---------- listening sockets (Linux /proc) ----------
 
+/** Claude Code itself (its IDE/MCP helper ports sit in every agent's tree): never a dev site to suggest. */
+export function isClaude(pid: number): boolean {
+  try { return fs.readFileSync(`/proc/${pid}/comm`, 'utf8').trim() === 'claude'; } catch { return false; }
+}
+
+
 function hexIp(h: string): string {
   if (h.length === 8) return [3, 2, 1, 0].map((i) => parseInt(h.slice(i * 2, i * 2 + 2), 16)).join('.');
   // IPv6: four 32-bit words, each little-endian.
@@ -243,7 +249,7 @@ export class Previews extends EventEmitter {
     const sug: Suggestion[] = [];
     const taken = new Set(this.list.map((p) => p.port));
     for (const l of ls) {
-      if (l.pid === null || taken.has(l.port) || this.denied(l.port) || sug.some((s) => s.port === l.port)) continue;
+      if (l.pid === null || taken.has(l.port) || this.denied(l.port) || sug.some((s) => s.port === l.port) || isClaude(l.pid)) continue;
       for (const [agentId, pids] of trees) if (running.has(agentId) && pids.has(l.pid)) sug.push({ agentId, port: l.port, pid: l.pid });
     }
     if (JSON.stringify(sug) !== JSON.stringify(this.suggested)) { this.suggested = sug; this.emit('changed'); }
