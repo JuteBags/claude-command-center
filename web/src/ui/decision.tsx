@@ -217,27 +217,44 @@ export function ApprovalDecision({ a, agent, of, hotkeys, timeoutSec }: {
   );
 }
 
+interface Draft { step: number; picked: Record<number, string[]>; other: Record<number, string> }
+/** Answers being written, by request id (#56). Cleared on send or Skip; a resolved request just leaves a tiny entry. */
+const drafts = new Map<string, Draft>();
+
 interface Q { question: string; header?: string; options?: { label: string; description?: string }[]; multiSelect?: boolean }
 
 /** Claude's question form: one question at a time; single choice answers on tap, multi choice with "Send N". */
 export function QuestionDecision({ a, of }: { a: ApprovalView; of?: string }) {
   const qs: Q[] = Array.isArray(a.input?.questions) ? a.input.questions : [];
-  const [step, setStep] = useState(0);
-  const [picked, setPicked] = useState<Record<number, string[]>>({});
-  const [other, setOther] = useState<Record<number, string>>({});
+  // #56: the answer in progress lives outside the component, keyed by the request id, so a re-render, a remount
+  // (row folded, dock <-> Inbox), the keyboard opening or a live update never loses a tick or the typed text.
+  const draft = drafts.get(a.id) ?? { step: 0, picked: {}, other: {} };
+  const [step, setStepS] = useState(draft.step);
+  const [picked, setPickedS] = useState<Record<number, string[]>>(draft.picked);
+  const [other, setOtherS] = useState<Record<number, string>>(draft.other);
+  const keep = (d: Partial<Draft>) => drafts.set(a.id, { step, picked, other, ...drafts.get(a.id), ...d });
+  const setStep = (v: number) => { keep({ step: v }); setStepS(v); };
+  const setPicked = (v: Record<number, string[]>) => { keep({ picked: v }); setPickedS(v); };
+  const setOther = (v: Record<number, string>) => { keep({ other: v }); setOtherS(v); };
   const d = useStore((s) => s.decisions[a.id]);
   const stale = useSyncing();
   const locked = stale || d?.state === 'sending';
   const q = qs[step];
   if (!q) return null;
-  const answerOf = (i: number, p = picked, o = other) => (o[i]?.trim() ? o[i].trim() : (p[i] ?? []).join(', '));
+  // Multi-select sends every tick plus your own words; single choice sends either the option or your words.
+  const answerOf = (i: number, p = picked, o = other) => {
+    const own = o[i]?.trim();
+    if (qs[i]?.multiSelect) return [...(p[i] ?? []), ...(own ? [own] : [])].join(', ');
+    return own || (p[i] ?? []).join(', ');
+  };
   const finish = (p: Record<number, string[]>, o: Record<number, string>) => {
     if (step < qs.length - 1) { setStep(step + 1); return; }
     const answers = Object.fromEntries(qs.map((x, i) => [x.question, answerOf(i, p, o)]));
+    drafts.delete(a.id);
     void api.answerQuestions(a.id, answers);
   };
   const choose = (label: string) => {
-    if (q.multiSelect) { const cur = picked[step] ?? []; setPicked({ ...picked, [step]: cur.includes(label) ? cur.filter((x) => x !== label) : [...cur, label] }); setOther({ ...other, [step]: '' }); return; }
+    if (q.multiSelect) { const cur = picked[step] ?? []; setPicked({ ...picked, [step]: cur.includes(label) ? cur.filter((x) => x !== label) : [...cur, label] }); return; }
     const p = { ...picked, [step]: [label] }, o = { ...other, [step]: '' };
     setPicked(p); setOther(o); finish(p, o);
   };
@@ -253,7 +270,7 @@ export function QuestionDecision({ a, of }: { a: ApprovalView; of?: string }) {
 
       <div className="flex max-h-[min(40dvh,360px)] flex-col gap-2 overflow-y-auto overscroll-contain" role="group" aria-label="Options">
         {(q.options ?? []).map((o, i) => {
-          const on = (picked[step] ?? []).includes(o.label) && !own;
+          const on = (picked[step] ?? []).includes(o.label) && (q.multiSelect || !own);
           return (
             <button key={o.label} type="button" disabled={locked} aria-pressed={q.multiSelect ? on : undefined} onClick={() => choose(o.label)}
               className={cn('flex min-h-11 w-full items-start gap-3 rounded-[14px] border px-3.5 py-2.5 text-left transition-colors duration-150 ease-ccc disabled:opacity-60',
@@ -278,13 +295,13 @@ export function QuestionDecision({ a, of }: { a: ApprovalView; of?: string }) {
             placeholder="Or write your own answer" aria-label={`Your own answer to: ${q.question}`} enterKeyHint={last ? 'send' : 'next'}
             className="h-11 min-w-0 flex-1 rounded-[14px] text-[16px]" />
           {own || (q.multiSelect && count) ? (
-            <Button type="submit" disabled={locked} className={btn}>{last ? (own ? 'Send' : `Send ${count}`) : 'Next'}</Button>
+            <Button type="submit" disabled={locked} className={btn}>{last ? (q.multiSelect ? `Send ${count + (own ? 1 : 0)}` : 'Send') : 'Next'}</Button>
           ) : null}
         </form>
       )}
       <div className="flex items-center gap-2">
         {step > 0 ? <Button variant="ghost" className={btn} disabled={locked} onClick={() => setStep(step - 1)}>Back</Button> : null}
-        <Button variant="ghost" className={cn(btn, 'ml-auto text-muted-foreground')} disabled={locked} onClick={() => void api.decide(a.id, 'deny')}>Skip</Button>
+        <Button variant="ghost" className={cn(btn, 'ml-auto text-muted-foreground')} disabled={locked} onClick={() => { drafts.delete(a.id); void api.decide(a.id, 'deny'); }}>Skip</Button>
       </div>
     </section>
   );
