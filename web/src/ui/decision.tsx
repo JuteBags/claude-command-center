@@ -14,6 +14,18 @@ import { ARRIVE_MS, DecisionGuard } from '@/ui/guard';
 import { cn } from '@/ui/utils';
 
 const CMD = new Set(['Bash', 'PowerShell', 'Monitor']);
+const isCmdTool = (a: ApprovalView) => CMD.has(a.tool);
+
+/** The folded strip's words, while the keyboard is up: "Allow a push?", "Allow this edit?". */
+export function foldTitle(a: ApprovalView): string {
+  if (a.tool === 'AskUserQuestion') return 'A question for you';
+  const cmd = String(a.input?.command ?? '');
+  if (CMD.has(a.tool)) {
+    const verb = /^\s*(?:sudo\s+)?git\s+push\b/.test(cmd) ? 'a push' : /^\s*(?:sudo\s+)?(?:rm|rmdir)\b/.test(cmd) ? 'a delete' : /^\s*(?:npm|pnpm|yarn|pip3?|uv|cargo|apt(?:-get)?)\s+(?:install|add|i)\b/.test(cmd) ? 'an install' : 'a command';
+    return `Allow ${verb}?`;
+  }
+  return askTitle(a);
+}
 
 /** The question an approval asks, in words: "Allow this command?". */
 export function askTitle(a: ApprovalView): string {
@@ -80,13 +92,19 @@ function DecisionState({ id }: { id: string }) {
   return null;
 }
 
-function Head({ icon, title, of, children }: { icon: React.ReactNode; title: string; of?: string; children?: React.ReactNode }) {
+function Head({ icon, title, short, of, children }: { icon: React.ReactNode; title: string; short?: string; of?: string; children?: React.ReactNode }) {
   return (
-    <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-      <span className="text-need [&_svg]:size-[18px]" aria-hidden>{icon}</span>
-      <h3 className="m-0 text-[17px] leading-tight font-[680] text-foreground">{title}</h3>
+    <div className="decision-head flex items-center gap-x-2 gap-y-1">
+      <span className="shrink-0 self-start pt-px text-need [&_svg]:size-[18px]" aria-hidden>{icon}</span>
+      <h3 className="m-0 min-w-0 text-[17px] leading-tight font-[680] text-foreground">
+        <span className="fold-full">{title}</span>{short ? <span className="fold-short">{short}</span> : null}
+      </h3>
       {children}
-      {of ? <span className="ml-auto text-[13px] text-muted-foreground tabular-nums">{of}</span> : null}
+      {of ? <span className="ml-auto shrink-0 self-start pt-0.5 text-[13px] text-muted-foreground tabular-nums">{of}</span> : null}
+      {/* Keyboard up (composer focused): the dock folds to this line; Review drops the keyboard and opens it again.
+          pointerdown keeps the focus until the click, so the strip doesn't move under the finger. */}
+      <button type="button" className="fold-review ml-auto h-11 shrink-0 rounded-[12px] px-3 text-[15px] font-[600] text-foreground"
+        onPointerDown={(e) => e.preventDefault()} onClick={() => (document.activeElement as HTMLElement | null)?.blur?.()}>Review</button>
     </div>
   );
 }
@@ -103,7 +121,9 @@ export function ApprovalDecision({ a, agent, of, hotkeys, timeoutSec }: {
   const stale = useSyncing();
   const area = useRef<HTMLTextAreaElement>(null);
   const risky = isRisky(a);
-  const tags = a.risk.filter((r) => RISK_LABEL[r]);
+  const tags = a.risk.filter((r) => RISK_LABEL[r]).sort((x, y) => Number(DANGER.includes(y)) - Number(DANGER.includes(x)));
+  const [tag, ...moreTags] = tags; // one tag; any others are said in the reason text
+  const reasonText = [isCmdTool(a) && a.input?.description ? String(a.input.description).replace(/([^.!?])$/, '$1.') : null, moreTags.length ? `Also ${moreTags.map((r) => RISK_LABEL[r]).join(', ')}.` : null].filter(Boolean).join(' ');
   const isCmd = CMD.has(a.tool);
   const diff = toolDiff(a.tool, a.input);
   const path = typeof a.input?.file_path === 'string' ? shortPath(a.input.file_path, agent?.cwd) : null;
@@ -124,13 +144,7 @@ export function ApprovalDecision({ a, agent, of, hotkeys, timeoutSec }: {
 
   return (
     <section aria-label={`${a.agentName}: ${askTitle(a)}`} className="flex flex-col gap-3">
-      <Head icon={risky ? <ShieldAlert /> : <ShieldCheck />} title={askTitle(a)} of={of}>
-        {tags.map((r) => (
-          <Badge key={r} className={cn('h-6 rounded-full px-2.5 text-[12px] font-[560]', DANGER.includes(r) ? 'bg-bad-soft text-[color-mix(in_oklab,var(--bad)_55%,white)]' : 'bg-white/8 text-muted-foreground')}>
-            {RISK_LABEL[r].replace(/^./, (c) => c.toUpperCase())}
-          </Badge>
-        ))}
-      </Head>
+      <Head icon={risky ? <ShieldAlert /> : <ShieldCheck />} title={askTitle(a)} short={foldTitle(a)} of={of} />
 
       <div className="flex max-h-[min(38dvh,340px)] flex-col gap-2 overflow-y-auto overscroll-contain">
         {isCmd ? (
@@ -142,7 +156,16 @@ export function ApprovalDecision({ a, agent, of, hotkeys, timeoutSec }: {
           </p>
         ) : null}
         {diff ? <Diff lines={diff} max={14} /> : !isCmd && !path ? <InputView input={a.input} /> : null}
-        {isCmd && a.input?.description ? <p className="m-0 text-[13px] text-muted-foreground">{a.input.description}</p> : null}
+        {reasonText || tag ? (
+          <p className="m-0 flex items-start gap-2 text-[13px] text-muted-foreground">
+            <span className="min-w-0 flex-1">{reasonText}</span>
+            {tag ? (
+              <Badge className={cn('h-6 shrink-0 rounded-full px-2.5 text-[12px] font-[560]', DANGER.includes(tag) ? 'bg-bad-soft text-[color-mix(in_oklab,var(--bad)_55%,white)]' : 'bg-white/8 text-muted-foreground')}>
+                {RISK_LABEL[tag].replace(/^./, (c) => c.toUpperCase())}
+              </Badge>
+            ) : null}
+          </p>
+        ) : null}
       </div>
 
       <DecisionState id={a.id} />
@@ -165,7 +188,7 @@ export function ApprovalDecision({ a, agent, of, hotkeys, timeoutSec }: {
                 <Button disabled={locked} className={cn(btn, 'flex-1')} onClick={() => decide('deny')}>Deny{keys ? <kbd>3</kbd> : null}</Button>
                 <HoldButton label="Hold to allow" disabled={locked} onConfirm={() => decide('allow')}
                   className={cn(btn, 'inline-flex flex-1 items-center justify-center bg-secondary text-foreground ring-1 ring-white/15 disabled:opacity-50')}>
-                  Hold to allow
+                  <span className="whitespace-nowrap">Hold<span className="max-[379px]:hidden"> to allow</span></span>
                 </HoldButton>
               </>
             ) : (
@@ -225,11 +248,8 @@ export function QuestionDecision({ a, of }: { a: ApprovalView; of?: string }) {
 
   return (
     <section aria-label={`${a.agentName} asks: ${q.question}`} className="flex flex-col gap-3">
-      <Head icon={<CircleHelp />} title={`${a.agentName} asks`} of={ofText}>
-        {q.multiSelect ? <span className="text-[13px] text-muted-foreground">Pick any</span> : null}
-      </Head>
-      {q.header ? <p className="m-0 text-[13px] text-muted-foreground">{q.header}</p> : null}
-      <p className="m-0 text-[15px] leading-snug font-[560] text-foreground">{q.question}</p>
+      <Head icon={<CircleHelp />} title={q.question} short="A question for you" of={ofText} />
+      {q.multiSelect ? <p className="m-0 -mt-1.5 text-[13px] text-muted-foreground">Pick any</p> : null}
 
       <div className="flex max-h-[min(40dvh,360px)] flex-col gap-2 overflow-y-auto overscroll-contain" role="group" aria-label="Options">
         {(q.options ?? []).map((o, i) => {
@@ -306,7 +326,7 @@ export function Decision(props: { a: ApprovalView; agent?: AgentView; of?: strin
 /** Docked above an agent's composer: one at a time, on a panel, scrolling inside itself when long. */
 export function DockedDecision(props: { a: ApprovalView; agent?: AgentView; of?: string; hotkeys?: boolean; timeoutSec?: number }) {
   return (
-    <div className="decision-dock max-h-[52dvh] overflow-y-auto rounded-[18px] bg-[rgba(30,32,36,.92)] p-3.5 shadow-[inset_0_1px_0_rgba(255,255,255,.1)] ring-1 ring-white/[.06]">
+    <div className="decision-dock max-h-[52dvh] overflow-y-auto rounded-[18px] bg-[linear-gradient(180deg,rgba(245,190,79,.13),rgba(245,190,79,.03)_42%,transparent_70%),rgba(30,32,36,.92)] p-3.5 shadow-[inset_0_1px_0_rgba(255,255,255,.1),0_-10px_40px_-12px_rgba(245,190,79,.22)] ring-1 ring-need/30">
       <Decision {...props} />
     </div>
   );
