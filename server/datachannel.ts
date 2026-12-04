@@ -187,6 +187,17 @@ export class DataChannel {
   url(): string | null { return this.st.ready ? this.st.url : null; }
   status(): DataStatus { return { ...this.st }; }
 
+  /** Preview slot names on the certificate with the channel's own name (#30): p1.<host> … (none when previews are off). */
+  slotNames(host: string): string[] { return Array.from({ length: Math.max(0, Math.min(20, this.cfg.previewSlots | 0)) }, (_, i) => `p${i + 1}.${host}`); }
+  /** Can previews be served now: the channel works and its certificate covers every slot name? */
+  previewHost(): { host: string | null; ready: boolean; why: string } {
+    const host = this.st.mode === 'auto' ? this.st.host : null;
+    if (!host) return { host: null, ready: false, why: 'previews need the direct data channel (box-install --data-channel)' };
+    if (!this.st.ready) return { host, ready: false, why: 'the direct data channel is not working right now' };
+    if (!currentCert(this.p, host, this.slotNames(host))) return { host, ready: false, why: `waiting for a certificate that covers the preview names${this.st.cert?.error ? `: ${this.st.cert.error}` : ''}` };
+    return { host, ready: true, why: '' };
+  }
+
   /** The data listener answers GET /.well-known/acme-challenge/<token> from this. */
   challenge(token: string): string | null { return this.tokens.get(token) ?? null; }
   private solver: Solver = { set: (t, k) => { this.tokens.set(t, k); }, remove: (t) => { this.tokens.delete(t); } };
@@ -223,7 +234,7 @@ export class DataChannel {
       if (url !== this.st.url) { if (this.st.ready) this.log(`direct channel not used until ${host} is served`); this.st.ready = false; this.unservedSince = null; }
       this.st.url = url;
       const dir = directoryUrl(this.cfg.acmeDirectory)!;
-      this.st.cert = await ensureCert(this.p, host, dir, acmeIssuer(this.p, dir, this.solver, { ca: this.acmeCa, log: this.log }));
+      this.st.cert = await ensureCert(this.p, host, dir, acmeIssuer(this.p, dir, this.solver, { ca: this.acmeCa, log: this.log }), Date.now(), this.slotNames(host));
       if (this.st.cert.status === 'issued') this.log(`direct channel: certificate issued for ${host}, valid until ${new Date(this.st.cert.notAfter!).toISOString()}`);
       if (this.st.cert.status === 'failed') this.log(`direct channel: no certificate for ${host}: ${this.st.cert.error} (next try ${new Date(this.st.cert.nextTry!).toISOString()})`);
       await this.checkServing();

@@ -56,13 +56,19 @@ const utf8 = (s: string) => tlv(0x0c, Buffer.from(s, 'utf8'));
 const octets = (b: Buffer) => tlv(0x04, b);
 const bits = (b: Buffer) => tlv(0x03, Buffer.concat([Buffer.from([0]), b]));
 
-/** A PKCS#10 certificate request for one name (a DNS name, or an IP address), signed with `key` (EC P-256). DER. */
-export function csr(name: string, key: crypto.KeyObject): Buffer {
+/**
+ * A PKCS#10 certificate request for one name or several (DNS names, or IP addresses), signed with `key` (EC P-256).
+ * DER. The first name is the subject's CN.
+ */
+export function csr(names: string | string[], key: crypto.KeyObject): Buffer {
+  const all = Array.isArray(names) ? names : [names];
+  const name = all[0];
   const ip = net.isIP(name);
-  const san = ip
-    ? tlv(0x87, ip === 4 ? Buffer.from(name.split('.').map(Number)) : ipv6Bytes(name))
-    : tlv(0x82, Buffer.from(name, 'ascii'));
-  const ext = seq(seq(oid('2.5.29.17'), octets(seq(san))));
+  const sanOf = (n: string) => {
+    const v = net.isIP(n);
+    return v ? tlv(0x87, v === 4 ? Buffer.from(n.split('.').map(Number)) : ipv6Bytes(n)) : tlv(0x82, Buffer.from(n, 'ascii'));
+  };
+  const ext = seq(seq(oid('2.5.29.17'), octets(seq(...all.map(sanOf)))));
   const attrs = tlv(0xa0, seq(oid('1.2.840.113549.1.9.14'), set(ext)));
   // Subject: CN=<name> for DNS names (an empty subject is fine too, but some tools show it oddly); none for an IP.
   const subject = ip ? seq() : seq(set(seq(oid('2.5.4.3'), utf8(name))));
@@ -167,13 +173,18 @@ export class Acme {
     }
   }
 
-  /** A certificate for `name` (a DNS name, or an IP address if the CA issues those). Returns the chain and its key (PEM). */
-  async issue(name: string, solver: Solver, profile?: string): Promise<{ certPem: string; keyPem: string }> {
+  /**
+   * One certificate for `names` (DNS names, or IP addresses if the CA issues those): a single order, so several names
+   * cost one certificate. Returns the chain and its key (PEM).
+   */
+  async issue(names: string | string[], solver: Solver, profile?: string): Promise<{ certPem: string; keyPem: string }> {
+    const all = Array.isArray(names) ? names : [names];
+    const name = all.join(', ');
     const dir = await this.directory();
     await this.account();
-    const identifier = { type: net.isIP(name) ? 'ip' : 'dns', value: name };
+    const identifiers = all.map((n) => ({ type: net.isIP(n) ? 'ip' : 'dns', value: n }));
     this.log(`ACME: ordering a certificate for ${name}`);
-    const order = await this.post(dir.newOrder, { identifiers: [identifier], ...(profile ? { profile } : {}) });
+    const order = await this.post(dir.newOrder, { identifiers, ...(profile ? { profile } : {}) });
     const orderUrl = String(order.headers.location);
     for (const authUrl of order.json.authorizations as string[]) {
       const auth = (await this.post(authUrl, null)).json;
@@ -189,7 +200,7 @@ export class Acme {
     }
     await this.until(orderUrl, (j) => j.status === 'ready' || j.status === 'valid');
     const certKey = crypto.generateKeyPairSync('ec', { namedCurve: 'P-256' }).privateKey;
-    const fin = await this.post(order.json.finalize, { csr: b64u(csr(name, certKey)) });
+    const fin = await this.post(order.json.finalize, { csr: b64u(csr(all, certKey)) });
     const done = fin.json?.status === 'valid' ? fin.json : await this.until(orderUrl, (j) => j.status === 'valid');
     const cert = await this.post(done.certificate, null, false, 'application/pem-certificate-chain');
     this.log(`ACME: certificate issued for ${name}`);

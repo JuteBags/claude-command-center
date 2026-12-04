@@ -14,6 +14,8 @@
 #   --data-port=N      CCC's data listener on 127.0.0.1 (default 7702)
 #   --https-port=N     the port nginx serves the channel on (default 443)
 #   --host=NAME        serve only this exact name (config.json "dataHost") instead of <a-b-c-d>.sslip.io names
+#   --previews=N       also serve preview links (#30): p1..pN.<name>, each its own origin, proxied to the data listener
+#                      (CCC signs every browser in itself). 0 (default) = none.
 #
 # What `install` will and won't do:
 #   - it adds one site file (named zz-ccc-data, so it loads last and never becomes a port's implicit default), the hook
@@ -31,11 +33,11 @@ shopt -u patsub_replacement 2>/dev/null || true   # ${s//x/y}: y is literal
 HERE="$(cd "$(dirname "$0")" && pwd)"
 CMD="${1:-}"; [ $# -gt 0 ] && shift
 OUT=""; if [ "$CMD" = render ]; then OUT="${1:-}"; [ -n "$OUT" ] && shift || { echo "usage: setup.sh render DIR [options]" >&2; exit 2; }; fi
-CUSER="${SUDO_USER:-${USER:-$(id -un)}}" CHOME="" DATA_PORT=7702 HTTPS_PORT=443 HOST=""
+CUSER="${SUDO_USER:-${USER:-$(id -un)}}" CHOME="" DATA_PORT=7702 HTTPS_PORT=443 HOST="" PREVIEWS=0
 for a in "$@"; do
   case "$a" in
     --user=*) CUSER="${a#*=}" ;; --home=*) CHOME="${a#*=}" ;; --data-port=*) DATA_PORT="${a#*=}" ;;
-    --https-port=*) HTTPS_PORT="${a#*=}" ;; --host=*) HOST="${a#*=}" ;;
+    --https-port=*) HTTPS_PORT="${a#*=}" ;; --host=*) HOST="${a#*=}" ;; --previews=*) PREVIEWS="${a#*=}" ;;
     -h|--help) sed -n '2,27p' "$0"; exit 0 ;;
     *) echo "unknown option $a" >&2; exit 2 ;;
   esac
@@ -66,6 +68,11 @@ else
   SERVER_NAME='~^[0-9]+-[0-9]+-[0-9]+-[0-9]+\.sslip\.io$'; SERVER_NAME_DOC='<ip-with-dashes>.sslip.io names'
   NAME_RE='[0-9]+-[0-9]+-[0-9]+-[0-9]+\.sslip\.io'
 fi
+[[ "$PREVIEWS" =~ ^[0-9]{1,2}$ ]] && [ "$PREVIEWS" -le 20 ] || die "bad --previews: $PREVIEWS (0-20)"
+if [ "$PREVIEWS" -gt 0 ]; then
+  # The names p<n>.<channel name>: matched by pattern (CCC decides which slots exist); the hook accepts them too.
+  PREVIEW_NAME="~^p[0-9]+\\.${NAME_RE}\$"; NAME_RE="(p[0-9]+\\.)?${NAME_RE}"
+fi
 CCC_TLS="$CHOME/tls"
 fi
 
@@ -92,6 +99,9 @@ render_to() { # render_to DIR V6_80 V6_HTTPS
   local d="$1" s
   mkdir -p "$d"
   s="$(cat "$HERE/nginx-site.conf.in")"
+  if [ "$PREVIEWS" -gt 0 ]; then
+    s="${s//@PREVIEW_NAME_80@/ $PREVIEW_NAME}"; s="$s"$'\n'"$(cat "$HERE/nginx-preview.conf.in")"; s="${s//@PREVIEW_NAME@/$PREVIEW_NAME}"
+  else s="${s//@PREVIEW_NAME_80@/}"; fi
   s="${s//@SERVER_NAME@/$SERVER_NAME}"; s="${s//@SERVER_NAME_DOC@/$SERVER_NAME_DOC}"
   s="${s//@DATA_PORT@/$DATA_PORT}"; s="${s//@HTTPS_PORT@/$HTTPS_PORT}"
   [ "$2" = 1 ] || s="$(printf '%s\n' "$s" | grep -v '^    listen \[::\]:80;')"
@@ -168,7 +178,7 @@ install)
   install -m 755 -o root -g root "$work/ccc-data-tls" "$HOOK"
   for u in path service timer; do install -m 644 -o root -g root "$work/ccc-data-tls.$u" "$UNITS/ccc-data-tls.$u"; done
   printf '%s\n' "site $SITE" "link $LINK" "hook $HOOK" "unit ccc-data-tls.path" "unit ccc-data-tls.service" "unit ccc-data-tls.timer" "dir $DST" \
-    "user $CUSER" "home $CHOME" "data-port $DATA_PORT" "https-port $HTTPS_PORT" "host ${HOST:--}" > "$MANIFEST"
+    "user $CUSER" "home $CHOME" "data-port $DATA_PORT" "https-port $HTTPS_PORT" "host ${HOST:--}" "previews $PREVIEWS" > "$MANIFEST"
   systemctl daemon-reload
   systemctl enable --now ccc-data-tls.path ccc-data-tls.timer >/dev/null 2>&1
   systemctl start ccc-data-tls.service || log "the hook's first run failed: journalctl -t ccc-data-tls"

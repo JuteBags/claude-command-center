@@ -28,6 +28,7 @@ import { localArtifacts } from './localart.ts';
 import { findTranscript } from './transcript.ts';
 import type { Duplex } from 'node:stream';
 import { passkeyHandler } from './passkeys.ts';
+import { Previews } from './previews.ts';
 import { readAuth, writeAuth, matchTotp, useRecoveryCode, Guard, SESSION_COOKIE, sessionHash, newSessionId } from './auth.ts';
 import { claudeConfigDir, CCC_HOME } from './config.ts';
 
@@ -157,6 +158,13 @@ export function startServer(cfg: Config, secrets: Secrets, store: Store, mgr: Ag
   const hostOf = (req: http.IncomingMessage) => (req.headers.host ?? '').toLowerCase().replace(/:\d+$/, '');
   const hostOk = (req: http.IncomingMessage, pub: boolean) => (pub ? publicHosts : allowedHosts).has(hostOf(req));
   const sessionIdle = cfg.sessionIdleHours * 3600_000;
+  // Preview links (#30): dev sites agents run, each on its own origin on the direct data channel.
+  const previews = new Previews(cfg, store, {
+    agents: () => mgr.views().map((v) => ({ id: v.id, name: v.name, running: v.running })),
+    trees: async () => new Map((await monitor.agentUsage(await monitor.processes())).map((u) => [u.agentId, new Set(u.procs.map((x) => x.pid))])),
+    audit: (actor, action, target, detail) => store.audit(actor, action, target, detail),
+    sessionAlive: (h) => !!store.checkSession(h, sessionIdle),
+  }, () => dataChannel.previewHost());
   const authed = (req: http.IncomingMessage, pub: boolean) => {
     if (pub) return session(req) !== null;
     const bearer = /^Bearer (.+)$/.exec(req.headers.authorization ?? '')?.[1];
@@ -298,6 +306,23 @@ export function startServer(cfg: Config, secrets: Secrets, store: Store, mgr: Ag
       return json(res, 200, out);
     }
     if (m === 'GET' && p === '/api/audit') return json(res, 200, store.recentAudit(200));
+    if (p === '/api/previews' && m === 'GET') return json(res, 200, previews.view());
+    if (p === '/api/previews' && m === 'POST') {
+      const b = await readBody(req);
+      return json(res, 201, await previews.create({ agent: b.agent ?? null, port: Number(b.port), name: b.name }, onPublic.get(req) ? 'public' : 'owner'));
+    }
+    const pv = /^\/api\/previews\/([^/]+)\/(close|enter)$/.exec(p);
+    if (pv && m === 'POST') {
+      const id = decodeURIComponent(pv[1]);
+      if (pv[2] === 'close') {
+        if (!previews.close(id, 'closed by the owner', onPublic.get(req) ? 'public' : 'owner')) throw new HttpError(404, 'no such preview');
+        return json(res, 200, { ok: true });
+      }
+      const sid = onPublic.get(req) ? cookie(req, SESSION_COOKIE) : undefined;
+      if (onPublic.get(req) && !sid) throw new HttpError(401, 'login required');
+      res.setHeader('cache-control', 'no-store');
+      return json(res, 200, { url: previews.enterUrl(id, sid ? sessionHash(sid) : null) });
+    }
     if (m === 'GET' && p === '/api/artifacts') {
       // Artifacts agents published, newest first, each with an in-app preview link (valid for an hour).
       const agent = url.searchParams.get('agent');
@@ -804,6 +829,7 @@ export function startServer(cfg: Config, secrets: Secrets, store: Store, mgr: Ag
   mgr.on('toast', (t) => broadcast('control', { type: 'toast', ...t }));
   mgr.on('limits', (limits) => broadcast('control', { type: 'limits', limits }));
   mgr.on('artifacts', (agentId) => broadcast('control', { type: 'artifacts', agentId }));
+  previews.on('changed', () => broadcast('control', { type: 'previews' }));
   mgr.on('notify', (p) => broadcast('control', { type: 'notify', payload: p }));
   mgr.on('term', (id: string, data: string) => {
     for (const c of clients) if (c.term === id) send(c, { type: 'term', id, data });
@@ -857,11 +883,20 @@ export function startServer(cfg: Config, secrets: Secrets, store: Store, mgr: Ag
       const t = req.method === 'GET' ? /^\/\.well-known\/acme-challenge\/([A-Za-z0-9_-]{8,200})$/.exec(req.url ?? '')?.[1] : undefined;
       const answer = t ? dataChannel.challenge(t) : null;
       if (answer) { res.writeHead(200, { 'content-type': 'text/plain', 'cache-control': 'no-store' }); res.end(answer); return; }
+      // A preview slot's name (p<n>.<host>): the dev site behind it, for a browser signed in to that preview.
+      const slot = previews.slotOf(req.headers.host);
+      if (slot) { void previews.http(req, res, slot).catch(() => { if (!res.headersSent) { res.writeHead(502); res.end(); } }); return; }
       res.writeHead(404, { 'content-type': 'text/plain' }); res.end('not found');
     });
     dataServer.on('upgrade', (req, socket: Duplex, head) => {
       const url = new URL(req.url ?? '/', 'http://local');
       const ip = peerIp(req);
+      const slot = previews.slotOf(req.headers.host);
+      if (slot) {
+        if (!throttle.ok(ip)) return refuse(socket, 429, 'Too Many Requests');
+        void previews.upgrade(req, socket, head, slot).catch(() => socket.destroy());
+        return;
+      }
       if (url.pathname !== '/ws' && !url.pathname.endsWith('/ws')) return refuse(socket, 404, 'Not Found');
       if (!throttle.ok(ip)) return refuse(socket, 429, 'Too Many Requests');
       const grant = tickets.take(url.searchParams.get('ticket'));
@@ -937,6 +972,7 @@ export function startServer(cfg: Config, secrets: Secrets, store: Store, mgr: Ag
     console.log(`[ccc] direct data channel on ${cfg.dataBind}:${cfg.dataPort} (${dataChannel.mode === 'manual' ? cfg.dataUrl : 'address and certificate worked out by the box'})`);
     dataChannel.start();
     server.on('close', () => dataChannel.stop());
+    if (cfg.previewSlots > 0) { previews.start(); server.on('close', () => previews.stop()); }
   }
 
   server.listen(cfg.port, cfg.bind);

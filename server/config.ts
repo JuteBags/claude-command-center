@@ -43,6 +43,12 @@ export interface Config {
   terminal: { cols: number; rows: number };
   /** A second disk for agents' temp files and caches (TMPDIR, XDG_CACHE_HOME, npm/pip/uv caches under <it>/<user>/). null = off. */
   scratchRoot: string | null;
+  /** Preview links (#30): how many p<n>.<data host> names the data channel serves (0 = off; box-install --previews). */
+  previewSlots: number;
+  /** Ports never previewed besides CCC's own and those under 1024: the box's services (vLLM, Grafana, Prometheus…). */
+  previewDenyPorts: number[];
+  /** A preview unused this long closes (also the life of its sign-in cookie). */
+  previewIdleHours: number;
   /** Added to every agent's system prompt (empty string to turn off). */
   appendSystemPrompt: string;
   /** Public listener (127.0.0.1 only) for Tailscale Funnel: passkey or authenticator-code sign-in. null = off. */
@@ -132,6 +138,9 @@ export function defaultConfig(): Config {
     terminal: { cols: 120, rows: 40 },
     voice: 'auto',
     scratchRoot: null,
+    previewSlots: 0,
+    previewDenyPorts: [3000, 8000, 9090],
+    previewIdleHours: 12,
     publicPort: null,
     publicHosts: [],
     dataPort: null,

@@ -73,6 +73,27 @@ On a box with a second disk (e.g. 50 GB at `/mnt/temp`), keep the root disk free
 - `ccc doctor` shows the folder and free space. `--scratch=no` or uninstall turns it off. The folder on the
   disk is left for you to delete.
 
+## Preview links: an agent's dev site on your phone (`--previews`)
+
+An agent starts a dev site on the box (Vite, Next, Panel… on `localhost:<port>`); you open it on the phone.
+It needs the direct data channel: `scripts/box-install.sh --data-channel --previews` (4 slots; `--previews=N`
+for up to 20; `--previews=no` turns them off). This changes the production nginx (one more server block in
+CCC's own `zz-ccc-data` site, same checks and rollback as the channel) and renews CCC's certificate once to
+list the slot names, so ask the box owner first.
+
+- Each preview gets its own origin, `https://p<n>.<box>.sslip.io`. The app works unmodified (absolute paths,
+  cookies, hot reload over WebSocket), and it never shares an origin with CCC.
+- Only behind CCC's sign-in. The app opens a single-use link (valid 60 s), which sets a cookie for that
+  preview only, tied to your app session. Signing out or closing the preview ends it. Anyone else gets a
+  bare 401. Open it as its own tab, not inside a frame.
+- Which ports: one an agent's own processes listen on (CCC suggests them), or one you add. Never CCC's own
+  ports, ports under 1024, or the box's services (`previewDenyPorts` in config.json: 3000, 8000, 9090 by
+  default). The listener is checked again at each connection.
+- A preview closes when its agent closes, when nothing has listened on its port for two checks in a row,
+  or after 12 hours unused (`previewIdleHours`). Opening, entering and closing are in the audit log.
+- CLI: `ccc preview` (list and suggestions), `ccc preview <agent> <port> [name]`, `ccc preview close <id|port>`,
+  `ccc preview link <id|port>` (a one-time link).
+
 ## Moving a laptop Claude session to the box (`ccc adopt`)
 
 A session keeps its whole history: `claude --resume <id>` reads it from its transcript, which must be in the
@@ -140,6 +161,7 @@ Each line maps something learned on the first box to where it now lives.
 | D25 | Uninstall turns off only CCC's Funnel entry (`funnel --https=443 off`), never `funnel reset` | uninstall "Funnel" |
 | F26 | Optional direct data channel (`--data-channel`, off by default): one extra nginx site `zz-ccc-data` (only the box's `<ip>.sslip.io` name or `dataHost`, no default_server, loads last; ACME challenge on :80 and `/ws` on 443, else 404), a root cert hook (`ccc-data-tls.path/.service/.timer`) copying CCC's cert to /etc/ccc/data-tls; nginx -t + reload only, rolled back if the default site's certificate changes | `scripts/data-channel/setup.sh`; doctor "direct channel: …"; uninstall runs `setup.sh uninstall` (or run that alone) |
 | F27 | Optional scratch disk (`--scratch=/mnt/temp`): agents' TMPDIR and caches under `<disk>/$USER`, decided at each agent start, /tmp fallback | `server/scratch.ts`; doctor "scratch disk"; uninstall resets it |
+| F28 | Optional preview links (`--previews`, needs `--data-channel`): a second server block in `zz-ccc-data` for `p<n>.<channel name>` only (WebSocket upgrade via its own `map $ccc_preview_connection`, 100 MB bodies, enter path not logged); the port-80 block also answers those names for ACME; one certificate lists all names; `previewSlots` set only after nginx routes them | `scripts/data-channel/nginx-preview.conf.in`, `setup.sh --previews`; `server/previews.ts`; doctor "preview links: …"; uninstall removes the whole site |
 | E | Already done on a box (packages, Tailscale login) is detected, not redone | install checks dpkg / `tailscale status` first |
 
 ## Security model, in short

@@ -2,7 +2,7 @@
 import { getState, setState, toast, upsertAgent, mergeChat, markKept, RECENT_MS, type Decision, type DecisionKind, type Recent, type State } from './store.ts';
 import { readChat } from './chatdb.ts';
 import { reconcile, prepend } from './sync.ts';
-import type { AgentView, ApprovalView, AuditRow, ChatItem, PermissionMode } from './types.ts';
+import type { AgentView, ApprovalView, AuditRow, ChatItem, PermissionMode, PreviewInfo, PreviewsView } from './types.ts';
 import { demoApi, demoFileUrl, startDemo } from './demo.ts';
 import { isOutdated } from './update.ts';
 
@@ -114,6 +114,12 @@ function recentOf(s: State, id: string, kind: DecisionKind, elsewhere = false, s
 export const api = {
   create: (b: { name: string; cwd?: string; mode?: PermissionMode; model?: string | null; prompt?: string; mkdir?: boolean }) =>
     act(call<AgentView>('POST', '/api/agents', b)),
+  /** Preview links (#30): dev sites agents run on the box, each on its own https origin. */
+  previews: () => call<PreviewsView>('GET', '/api/previews'),
+  addPreview: (b: { agent?: string | null; port: number; name?: string }) => act(call<PreviewInfo>('POST', '/api/previews', b)),
+  closePreview: (id: string) => act(call('POST', `/api/previews/${enc(id)}/close`, {})),
+  /** A one-time sign-in link (60 s) for this browser: open it as a top-level tab, not in an iframe. */
+  previewLink: (id: string) => call<{ url: string }>('POST', `/api/previews/${enc(id)}/enter`, {}),
   /** Add an existing Claude session as an asleep agent (opening it resumes the session in cwd). */
   adopt: (b: { name: string; cwd: string; sessionId: string; mode?: PermissionMode; model?: string | null }) =>
     act(call<AgentView>('POST', '/api/agents/adopt', b)),

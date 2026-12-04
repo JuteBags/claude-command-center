@@ -114,3 +114,45 @@ test('a new key and certificate land as a pair: staged first, the certificate re
   fs.writeFileSync(p.key, b.keyPem);
   assert.equal(currentCert(p, '1-1-1-1.sslip.io'), null);
 });
+
+/** Self-signed for several names (the first is the CN). */
+function selfSignedMany(names: string[], days: number) {
+  const d = fs.mkdtempSync(path.join(home, 'sm-'));
+  execFileSync('openssl', ['req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:P-256', '-nodes', '-days', String(days), '-subj', `/CN=${names[0]}`,
+    '-addext', `subjectAltName=${names.map((n) => `DNS:${n}`).join(',')}`, '-keyout', path.join(d, 'k'), '-out', path.join(d, 'c')], { stdio: 'ignore' });
+  return { certPem: fs.readFileSync(path.join(d, 'c'), 'utf8'), keyPem: fs.readFileSync(path.join(d, 'k'), 'utf8') };
+}
+
+test('preview names: one certificate for host + slots; failing slots never cost the host its certificate', { skip: !hasOpenssl && 'no openssl' }, async () => {
+  const host = '203-0-113-9.sslip.io', slots = [`p1.${host}`, `p2.${host}`];
+  const p = certPaths(path.join(home, 'slots'));
+  // A host-only certificate, valid: adding slots asks once for all names together.
+  assert.equal((await ensureCert(p, host, DIR, async (h) => selfSigned(h, 90))).status, 'issued');
+  const asked: string[][] = [];
+  let slotsFail = true;
+  const issue = async (h: string, extra: string[] = []) => {
+    asked.push([h, ...extra]);
+    if (extra.length && slotsFail) throw new AcmeError(403, 'unauthorized', 'p1 not reachable');
+    return selfSignedMany([h, ...extra], 365);
+  };
+  const t0 = Date.now();
+  const r = await ensureCert(p, host, DIR, issue, t0, slots);
+  assert.equal(r.status, 'failed');
+  assert.deepEqual(asked, [[host, ...slots]], 'the host certificate is not due: no host-only reissue');
+  assert.ok(currentCert(p, host), 'the host keeps its certificate');
+  assert.equal(currentCert(p, host, slots), null);
+  // Backing off: no CA call.
+  assert.equal((await ensureCert(p, host, DIR, issue, t0 + 30 * 60_000, slots)).status, 'waiting');
+  assert.equal(asked.length, 1);
+  // Host certificate due and slots still failing: a host-only one keeps /ws alive.
+  const late = t0 + 70 * DAY;
+  const r2 = await ensureCert(p, host, DIR, issue, late, slots);
+  assert.equal(r2.status, 'failed');
+  assert.deepEqual(asked.at(-1), [host]);
+  assert.ok(currentCert(p, host));
+  // Slots work now: one certificate covers all.
+  slotsFail = false;
+  assert.equal((await ensureCert(p, host, DIR, issue, late + 30 * DAY, slots)).status, 'issued');
+  assert.ok(currentCert(p, host, slots));
+  assert.equal((await ensureCert(p, host, DIR, issue, late + 30 * DAY, slots)).status, 'valid');
+});

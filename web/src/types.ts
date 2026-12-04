@@ -93,3 +93,18 @@ export const DANGER: RiskTag[] = ['cant-undo', 'leaves-box', 'installs', 'privil
 
 /** The account's plan limits (5-hour and weekly use), from Claude's status line. Null until an agent has run. */
 export interface Limits { fiveHour: { pct: number; resetsAt: number | null } | null; week: { pct: number; resetsAt: number | null } | null; at: number }
+
+/** Preview links (#30). */
+export interface PreviewInfo {
+  id: string; slot: number; port: number; name: string; agentId: string | null; agentName?: string | null;
+  /** Found in the agent's processes (false: added by the owner). */
+  tree: boolean; by: string; createdAt: number; lastUsed: number;
+  /** p<slot>.<box name>: the preview's own origin. */
+  host?: string | null;
+}
+export interface PreviewsView {
+  available: boolean; why: string | null; slots: number;
+  previews: PreviewInfo[];
+  /** Ports an agent's processes listen on that aren't previewed yet: offer "Open preview". */
+  suggested: { agentId: string; agentName: string | null; port: number; pid: number | null }[];
+}
