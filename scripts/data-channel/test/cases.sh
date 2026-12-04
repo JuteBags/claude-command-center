@@ -53,7 +53,7 @@ ok "bare IP and unknown names still the work site" "fp | grep -q work-site && [ 
 ok "look-alike preview name goes to the work site" "[ \"\$(curl -sk --resolve p1.1-2-3-4.sslip.io.evil.example:443:127.0.0.1 https://p1.1-2-3-4.sslip.io.evil.example/)\" = work ]"
 openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 30 -subj /CN=cccp -addext subjectAltName=DNS:1-2-3-4.sslip.io,DNS:p1.1-2-3-4.sslip.io,DNS:p2.1-2-3-4.sslip.io -keyout /home/ubuntu/.config/ccc/tls/data.key -out /home/ubuntu/.config/ccc/tls/data.crt >/dev/null 2>&1
 chown -R ubuntu:ubuntu /home/ubuntu/.config
-systemctl start ccc-data-tls.service
+systemctl start ccc-data-tls.service; sleep 1; sed "s/^/    hook: /" /var/log/hook.log
 ok "hook installs a certificate with the p<n> names; served for both" "fp 1-2-3-4.sslip.io | grep -q 'CN *= *cccp' && fp p2.1-2-3-4.sslip.io | grep -q 'CN *= *cccp'"
 grep -q 'previews 2' /etc/ccc/data-channel.installed; ok "manifest records previews" "[ \$? = 0 ]"
 $SETUP install --user=ubuntu --data-port=7702 >/dev/null 2>&1
