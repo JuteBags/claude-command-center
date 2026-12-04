@@ -17,10 +17,16 @@ A matte black instrument with one pearl control. The field is Vanta black with f
 | solid | #18191C | every panel and bar when glass is off |
 | ink / ink-2 / ink-3 | #F3F2EE / #B4B5B9 / #96979C | text; ink-3 is never used on panels |
 | pearl (primary) | #EEEAE2 on #0A0A0B | one primary action per view |
-| needs | #F5BE4F | waiting on you (only) |
-| working | #8CB8FF | working |
-| done | #62D6A0 | new result, additions |
-| failed | #FF7A70 | errors, deletions, risk tags (mixed 55% with white for text) |
+| needs | #F5BE4F | waiting on you; the amber band of the gauges below |
+| working | #8CB8FF | working; the blue band of the plan-limit rings |
+| done | #62D6A0 | new result, additions; healthy ping, the green band of the plan-limit rings |
+| failed | #FF7A70 | errors, deletions, risk tags, offline or very slow ping, the red band of the plan-limit rings (mixed 55% with white for text) |
+
+## Gauges: always coloured (owner override, 4 Dec 2026)
+These two gauges show a colour at every level, not grey until something's wrong. They reuse the state tokens and add no new colours.
+- **Plan limits (5h, wk)**, in the top bar rings and the Settings bars: blue under 20%, green 20 to 40%, amber 40 to 60%, red from 60%. The ring arc (or bar) and its label take the colour; the top bar shows the number from 40%. A window that has reset is grey.
+- **Ping**, everywhere it shows (top bar, agent header, its sheet, Settings > Connection), through one rule, `pingTone()`: green under 150 ms, amber up to 400 ms, red above that or offline. Grey only while the first round trip is measured.
+- An agent's context ring keeps its own scale: green under 50%, amber from 50%, red from 70%.
 
 ## Materials
 - **Matte:** the field and all panels. Panels have no blur; a test showed blur adds nothing on near-black.
@@ -37,6 +43,7 @@ A matte black instrument with one pearl control. The field is Vanta black with f
 
 ## Shape and motion
 - **Radii:** 26 composer · 24 sheets · 18 cards · 14 rows and buttons · full chips.
+- **Logo:** the three rings always drift slowly (36 s, 24 s, 16 s a turn), turn faster while an agent works, and the inner ring glows amber while something waits. Still under reduced motion.
 - **Motion:** tap 140ms `cubic-bezier(.2,.8,.2,1)` · sheet 360ms `cubic-bezier(.32,.72,0,1)` · state light 600ms fade. Reduced motion means fades only.
 
 ## State light

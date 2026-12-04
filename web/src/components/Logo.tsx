@@ -1,6 +1,6 @@
 // The CCC mark: three nested C's, opening right, like rings sending out a signal. It speaks the same
-// language as the agents' status rings. It is alive: the rings turn slowly while agents work, and the
-// inner ring glows amber while something waits on you.
+// language as the agents' status rings. It is alive: the rings always drift (owner, 4 Dec 2026), turn faster
+// while agents work, and the inner ring glows amber while something waits on you. Reduced motion: still.
 export function Logo({ size = 28, working = false, waiting = false, title }: { size?: number; working?: boolean; waiting?: boolean; title?: string }) {
   return (
     <svg className={`logo ${working ? 'is-working' : ''} ${waiting ? 'is-waiting' : ''}`} width={size} height={size} viewBox="0 0 64 64"

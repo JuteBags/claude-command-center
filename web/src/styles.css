@@ -772,10 +772,15 @@ html.solid-chrome .toast-glass { -webkit-backdrop-filter: none; backdrop-filter:
 /* ================= CCC brand ================= */
 .logo { flex: none; overflow: visible; }
 .logo .ring { transform-origin: 32px 32px; transform-box: view-box; }
+.logo .r1 { animation: spin 36s linear infinite; }
+.logo .r2 { animation: spin 24s linear infinite reverse; }
+.logo .r3 { animation: spin 16s linear infinite; }
 .logo.is-working .r1 { animation: spin 9s linear infinite; }
 .logo.is-working .r2 { animation: spin 6s linear infinite reverse; }
 .logo.is-working .r3 { animation: spin 4s linear infinite; }
-.logo.is-waiting .r3 { stroke: #f2b445; animation: glow 1.6s ease-in-out infinite; }
+.logo.is-waiting .r3 { stroke: #f2b445; animation: spin 16s linear infinite, glow 1.6s ease-in-out infinite; }
+.logo.is-working.is-waiting .r3 { animation: spin 4s linear infinite, glow 1.6s ease-in-out infinite; }
+@media (prefers-reduced-motion: reduce) { .logo .ring { animation: none !important; } }
 @keyframes glow { 50% { opacity: .35; } }
 .brand { gap: 9px; }
 .brand-name, .app.phone .brand-name { font-size: 19px; font-weight: 750; letter-spacing: .04em; }
@@ -1216,11 +1221,12 @@ button.peer-name:hover { text-decoration: underline; }
 .ping-dot { --q: var(--faint); width: 8px; height: 8px; border-radius: 50%; flex: none; box-sizing: border-box; background: var(--q); }
 .ping-dot.big { width: 10px; height: 10px; }
 .r-funnel .ping-dot, .ping-dot.r-funnel { background: transparent; border: 2px solid var(--q); }
+.t-ok .ping-dot, .ping-dot.t-ok { --q: var(--done); }
 .t-warn .ping-dot, .ping-dot.t-warn { --q: var(--need); }
 .t-bad .ping-dot, .ping-dot.t-bad { --q: var(--bad); }
 .ping-ms { font-variant-numeric: tabular-nums; min-width: 2ch; text-align: right; }
 .q-down .ping-ms { color: var(--bad); }
-.ping-word.t-quiet { color: var(--muted); } .ping-word.t-warn { color: var(--need); } .ping-word.t-bad { color: var(--bad); }
+.ping-word.t-quiet { color: var(--muted); } .ping-word.t-ok { color: var(--done); } .ping-word.t-warn { color: var(--need); } .ping-word.t-bad { color: var(--bad); }
 .ping-sheet .conn-card { margin-bottom: 10px; }
 .app.phone .topbar { gap: 8px; }
 .app.phone .topbar .ping-chip { margin-left: 2px; }
@@ -1231,6 +1237,21 @@ button.peer-name:hover { text-decoration: underline; }
 .topbar .limits.compact .lim-k, .topbar .limits.compact .lim-v { flex: none; }
 .ping-chip { gap: 4px; padding: 0 7px 0 6px; }
 .ping-unit { font-size: 10px; font-weight: 500; color: var(--faint); }
+/* Agent header (phones): the dot and the number, no unit; the full label is in its aria-label and the sheet. */
+.ping-chip.in-head .ping-unit { display: none; }
+/* Narrow phones (under 380): the coloured dot alone, so the name and the state keep their room. Tap: the number. */
+@media (max-width: 379px) { .ping-chip.in-head .ping-ms { display: none; } .ping-chip.in-head { padding: 0 9px; } }
+
+/* ---- Plan limits (5h, wk): coloured by value (owner, 4 Dec 2026). Arc or bar and label in the band's colour. ---- */
+.ring-mini.lv-blue .rm-val { stroke: var(--work); }  .ring-mini.lv-green .rm-val { stroke: var(--done); }
+.ring-mini.lv-amber .rm-val { stroke: var(--need); } .ring-mini.lv-red .rm-val { stroke: var(--bad); }
+.ring-mini.is-reset .rm-val { stroke: var(--faint); }
+.limit.lv-blue { --lv: var(--work); } .limit.lv-green { --lv: var(--done); } .limit.lv-amber { --lv: var(--need); }
+.limit.lv-red { --lv: #ff9f97; } /* red text stays AA on glass */
+.limit[class*="lv-"] .lim-bar span { background: var(--lv); }
+.limit.lv-red .lim-bar span { background: var(--bad); }
+.limit[class*="lv-"] .lim-k, .limit[class*="lv-"] .lim-v,
+.limits.compact .limit[class*="lv-"].lim-ring .lim-k, .limits.compact .limit[class*="lv-"].lim-ring .lim-v { color: var(--lv); }
 
 /* ---- Monitor: the box's short name and a quiet line under it (#45) ---- */
 .host-h { margin: 22px 4px 10px; }

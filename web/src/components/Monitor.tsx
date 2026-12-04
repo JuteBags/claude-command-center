@@ -14,7 +14,11 @@ import { TilesSkeleton } from '@/ui/skeleton';
 const kb = (k: number) => (k >= 1048576 ? `${(k / 1048576).toFixed(1)} GB` : k >= 1024 ? `${Math.round(k / 1024)} MB` : `${k} KB`);
 const bytes = (b: number) => (b >= 1e9 ? `${(b / 1e9).toFixed(1)} GB` : b >= 1e6 ? `${(b / 1e6).toFixed(1)} MB` : b >= 1e3 ? `${Math.round(b / 1e3)} KB` : `${Math.round(b)} B`);
 const rate = (b: number) => `${bytes(b)}/s`;
-const pct = (n: number) => `${n < 10 ? n.toFixed(1) : Math.round(n)}%`;
+/** "4.2%", "41%"; "–" with no reading. Docker reports CPU as a string ("41.23%"), so it is parsed, never assumed. */
+const pct = (v: number | string | null | undefined) => {
+  const n = typeof v === 'number' ? v : parseFloat(String(v ?? ''));
+  return Number.isFinite(n) ? `${n < 10 ? n.toFixed(1) : Math.round(n)}%` : '–';
+};
 const clock = (t: number) => new Date(t).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
 const upFor = (s: number) => (s > 86400 ? `${Math.floor(s / 86400)}d ${Math.floor((s % 86400) / 3600)}h` : `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m`);
 
@@ -157,7 +161,7 @@ export function Monitor() {
         <h2 id="h-mon-proc" className="sec-h">Processes <span className="count num">{m.processes.length}</span></h2>
         <div className="toolbar">
           <label className="search"><Icon name="search" size={16} /><input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Find a process" aria-label="Find a process" /></label>
-          <Segmented label="Sort by" value={sort} onChange={setSort} className="w-auto shrink-0" options={[['cpu', 'CPU'], ['mem', 'Memory']] as const} />
+          <Segmented label="Sort by" value={sort} onChange={setSort} className="w-auto shrink-0" itemClassName="flex-none px-3" options={[['cpu', 'CPU'], ['mem', 'Memory']] as const} />
         </div>
         <div className="list mon-procs">
           {(all || q ? procs : procs.slice(0, 15)).map((p) => <ProcRow key={p.pid} p={p} />)}

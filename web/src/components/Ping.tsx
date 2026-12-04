@@ -9,10 +9,11 @@ import { Sheet } from './Sheet.tsx';
 export type Quality = 'good' | 'fair' | 'poor' | 'down' | 'unknown';
 /** Fast under 150 ms, slow up to 400 ms, very slow above that; down with no connection. */
 export const quality = (rtt: number, live: boolean): Quality => (!live ? 'down' : !rtt ? 'unknown' : rtt < 150 ? 'good' : rtt <= 400 ? 'fair' : 'poor');
-export type Tone = 'quiet' | 'warn' | 'bad';
-/** The one latency → colour rule, for the top-bar dot, its sheet and Settings > Connection: a quiet grey while it's
- *  fine, amber when very slow (over 400 ms), red only when offline. */
-export const pingTone = (q: Quality): Tone => (q === 'down' ? 'bad' : q === 'poor' ? 'warn' : 'quiet');
+export type Tone = 'quiet' | 'ok' | 'warn' | 'bad';
+/** The one latency → colour rule, for the top-bar chip, the agent header, its sheet and Settings > Connection
+ *  (owner, 4 Dec 2026: always a colour): green under 150 ms, amber up to 400 ms, red above that or offline.
+ *  Grey only while the first round trip is being measured. */
+export const pingTone = (q: Quality): Tone => (q === 'good' ? 'ok' : q === 'fair' ? 'warn' : q === 'poor' || q === 'down' ? 'bad' : 'quiet');
 
 /** Demo only: ?demo&ping=funnel:620 shows another state, for screenshots. */
 function demoLink() {
@@ -81,7 +82,7 @@ function PingSheet({ onClose }: { onClose: () => void }) {
         </div>
         <p className="small"><span className={`ping-word t-${pingTone(p.q)}`}>{words[p.q]}</span>
           <span className="faint">{p.route === 'direct' ? ' · straight to the box.' : ' · the slower path, through Tailscale’s relays.'}</span></p>
-        <p className="faint small">Filled dot: direct. Ring: Funnel. Grey while it's fine, amber above 400 ms, red when offline.</p>
+        <p className="faint small">Filled dot: direct. Ring: Funnel. Green under 150 ms, amber up to 400 ms, red above that or offline.</p>
         {p.canTry ? <>
           <p className="faint small">Direct is tried again in the background, and whenever the network changes.</p>
           <div className="sheet-actions"><button className="btn primary" disabled={p.trying} onClick={p.tryNow}>{p.trying ? 'Trying…' : 'Try direct now'}</button></div>
