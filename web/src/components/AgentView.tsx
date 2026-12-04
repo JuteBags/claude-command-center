@@ -398,8 +398,8 @@ function Progress({ agent, steps, since, open, onToggle }: { agent: A; steps: nu
   return (
     <button className={`progress ${waiting ? 'paused' : ''}`} onClick={onToggle} disabled={!onToggle} aria-expanded={open}>
       {waiting ? <span className="st-dot" /> : <span className="spin" />}
-      {/* While it waits, the dock below is the one announcement; this strip only sums up the steps. */}
-      <span className="progress-now">{waiting ? 'Paused' : v !== 'minimal' && agent.activity ? prettyActivity(agent.activity, agent.cwd) : 'Working'}</span>
+      {/* While it waits, say so in the dock's amber, so the strip and the dock read as one wait, not "Paused". */}
+      <span className="progress-now">{waiting ? 'Waiting on you' : v !== 'minimal' && agent.activity ? prettyActivity(agent.activity, agent.cwd) : 'Working'}</span>
       <span className="faint small num">{[steps ? `${steps} step${steps > 1 ? 's' : ''}` : '', elapsed > 1500 ? dur(elapsed) : ''].filter(Boolean).join(' · ')}</span>
       {onToggle && steps ? <Icon name={open ? 'up' : 'down'} size={14} /> : null}
       {!waiting ? <span className="progress-bar" /> : null}

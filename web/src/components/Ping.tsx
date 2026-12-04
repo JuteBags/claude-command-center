@@ -7,8 +7,12 @@ import { useStore } from '../store.ts';
 import { Sheet } from './Sheet.tsx';
 
 export type Quality = 'good' | 'fair' | 'poor' | 'down' | 'unknown';
-/** Green under 150 ms, amber up to 400 ms, red above that or with no connection. */
+/** Fast under 150 ms, slow up to 400 ms, very slow above that; down with no connection. */
 export const quality = (rtt: number, live: boolean): Quality => (!live ? 'down' : !rtt ? 'unknown' : rtt < 150 ? 'good' : rtt <= 400 ? 'fair' : 'poor');
+export type Tone = 'quiet' | 'warn' | 'bad';
+/** The one latency → colour rule, for the top-bar dot, its sheet and Settings > Connection: a quiet grey while it's
+ *  fine, amber when very slow (over 400 ms), red only when offline. */
+export const pingTone = (q: Quality): Tone => (q === 'down' ? 'bad' : q === 'poor' ? 'warn' : 'quiet');
 
 /** Demo only: ?demo&ping=funnel:620 shows another state, for screenshots. */
 function demoLink() {
@@ -47,7 +51,7 @@ export function usePing() {
   };
 }
 
-export function PingChip({ inHeader }: { inHeader?: boolean }) {
+export function PingChip({ inHeader, dotOnly }: { inHeader?: boolean; dotOnly?: boolean }) {
   const p = usePing();
   const [open, setOpen] = useState(false);
   // Offline already says so in the top bar (a dot and a word): the chip stays, as a red ring, without a second word.
@@ -55,9 +59,9 @@ export function PingChip({ inHeader }: { inHeader?: boolean }) {
   const label = `${p.route === 'direct' ? 'Direct' : 'Through Tailscale Funnel'}, ${p.live ? (p.rtt ? `${p.rtt} ms` : 'measuring') : 'offline'}. Details`;
   return (
     <>
-      <button className={`ping-chip q-${p.q} r-${p.route}${inHeader ? ' in-head' : ''}`} onClick={() => setOpen(true)} aria-label={label} title={label}>
+      <button className={`ping-chip q-${p.q} t-${pingTone(p.q)} r-${p.route}${inHeader ? ' in-head' : ''}${dotOnly ? ' dot-only' : ''}`} onClick={() => setOpen(true)} aria-label={label} title={label}>
         <span className="ping-dot" aria-hidden="true" />
-        <span className="ping-ms num">{ms}<span className="ping-unit"> ms</span></span>
+        {dotOnly ? null : <span className="ping-ms num">{ms}<span className="ping-unit"> ms</span></span>}
       </button>
       {open ? <PingSheet onClose={() => setOpen(false)} /> : null}
     </>
@@ -71,13 +75,13 @@ function PingSheet({ onClose }: { onClose: () => void }) {
     <Sheet title="Connection" onClose={onClose}>
       <div className="ping-sheet">
         <div className="card conn-card">
-          <span className={`ping-dot big q-${p.q} r-${p.route}`} aria-hidden="true" />
+          <span className={`ping-dot big t-${pingTone(p.q)} r-${p.route}`} aria-hidden="true" />
           <span>{p.route === 'direct' ? <>Direct{p.host ? <span className="faint"> · {p.host}</span> : null}</> : p.trying ? 'Trying direct…' : 'Through Tailscale Funnel'}</span>
           <span className="faint num push">{p.live && p.rtt ? `${p.rtt} ms` : '…'}</span>
         </div>
-        <p className="small"><span className={`ping-word q-${p.q}`}>{words[p.q]}</span>
+        <p className="small"><span className={`ping-word t-${pingTone(p.q)}`}>{words[p.q]}</span>
           <span className="faint">{p.route === 'direct' ? ' · straight to the box.' : ' · the slower path, through Tailscale’s relays.'}</span></p>
-        <p className="faint small">Filled dot: direct. Ring: Funnel. Green under 150 ms, amber up to 400 ms, red above.</p>
+        <p className="faint small">Filled dot: direct. Ring: Funnel. Grey while it's fine, amber above 400 ms, red when offline.</p>
         {p.canTry ? <>
           <p className="faint small">Direct is tried again in the background, and whenever the network changes.</p>
           <div className="sheet-actions"><button className="btn primary" disabled={p.trying} onClick={p.tryNow}>{p.trying ? 'Trying…' : 'Try direct now'}</button></div>

@@ -1,7 +1,7 @@
 // The box: is the machine healthy, are notifications on, which rules guard the agents, what happened.
 import { useEffect, useState } from 'react';
 import { api } from '../api.ts';
-import { usePing } from './Ping.tsx';
+import { pingTone, usePing } from './Ping.tsx';
 import { disablePush, enablePush, pushStatus, type PushStatus } from '../push.ts';
 import { toast, useStore } from '../store.ts';
 import type { AuditRow } from '../types.ts';
@@ -352,7 +352,7 @@ function ConnectionSection() {
     <section aria-labelledby="h-conn">
       <h2 id="h-conn" className="sec-h">Connection</h2>
       <div className="card conn-card" {...tappable}>
-        <span className={`ping-dot big q-${p.q} r-${p.route}`} aria-hidden="true" />
+        <span className={`ping-dot big t-${pingTone(p.q)} r-${p.route}`} aria-hidden="true" />
         <span>{p.route === 'direct' ? <>Direct{p.host ? <span className="faint"> · {p.host}</span> : null}</> : p.trying ? 'Trying direct…' : 'Through Tailscale Funnel'}</span>
         <span className="faint num push">{p.live && p.rtt ? `${p.rtt} ms` : '…'}</span>
       </div>
