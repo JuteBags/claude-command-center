@@ -2,13 +2,13 @@
 // Images (![alt](path)) load through the daemon so a reply can show screenshots and plots inline;
 // links to files in the agent's folder open in the Files tab.
 import { Fragment, useState, type ReactNode } from 'react';
-import { createPortal } from 'react-dom';
 import { api } from '../api.ts';
 import { go } from '../util.ts';
 import { getState } from '../store.ts';
 import { openArtifact } from './Artifacts.tsx';
 import { CodeBlock } from './Code.tsx';
 import { langOf } from '../highlight.ts';
+import { ImageViewer } from '../ui/image-viewer.tsx';
 
 const INLINE = /(!\[([^\]\n]*)\]\(<?([^)>\n]+?)>?\))|(`[^`\n]+`)|(\*\*[^*\n]+\*\*)|(\[([^\]\n]+)\]\(<?([^)>\s]+)>?\))|(https?:\/\/[^\s<>()]+[^\s<>().,;:!?'"])|((?:^|(?<=[\s(]))\*[^*\s][^*\n]*?\*(?=[\s).,;:!?]|$))|((?:^|(?<=[\s(]))@[A-Za-z0-9][\w.-]*)|\[image: ([^\]\n]+)\]|\[(PDF|archive|video|audio|file)(?: \(([^)\n]+)\))?: ([^\]\n]+)\](?: \([^)\n]*\))?/g;
 
@@ -155,21 +155,23 @@ export function plain(md: string): string {
 export function Img({ alt, src, base }: { alt: string; src: string; base?: string }) {
   const [big, setBig] = useState(false);
   const [bad, setBad] = useState(false);
+  const [tall, setTall] = useState(false);
   if (/^https?:\/\//i.test(src)) return <a href={src} target="_blank" rel="noopener noreferrer nofollow">{alt || src}</a>;
   if (!base || bad) return <span className="img-missing" title={src}>Image not found: {alt || src} <span className="faint">({src})</span></span>;
-  const url = api.fileUrl(base, src.replace(/^file:\/\//, ''));
+  const file = src.replace(/^file:\/\//, '');
+  const url = api.fileUrl(base, file);
+  // Chat preview: ~2 device pixels per CSS pixel is sharp on a phone at a fraction of 3x's bytes. The viewer gets a
+  // full-size WebP (up to 2400 px wide, never upscaled) instead of the original, often a multi-MB PNG.
+  const thumb = api.thumbUrl(base, file, Math.min(900, Math.min(innerWidth, 450) * Math.min(devicePixelRatio || 1, 2)));
+  const large = /\.(png|jpe?g|webp|bmp|avif)$/i.test(file) ? api.thumbUrl(base, file, 2400) : url;
   return (
     <>
-      <button type="button" className="md-img" onClick={() => setBig(true)} aria-label={`View ${alt || 'image'} full size`}>
-        <img src={url} alt={alt} loading="lazy" onError={() => setBad(true)}
-          onLoad={() => window.dispatchEvent(new Event('ccc:grew'))} />
+      <button type="button" className={tall ? 'md-img tall' : 'md-img'} onClick={() => setBig(true)} aria-label={`View ${alt || 'image'} full size`}>
+        <img src={thumb} alt={alt} loading="lazy" decoding="async" onError={() => setBad(true)}
+          onLoad={(e) => { const i = e.currentTarget; setTall(i.naturalHeight > i.naturalWidth * 1.6); window.dispatchEvent(new Event('ccc:grew')); }} />
         {alt ? <span className="md-img-cap">{alt}</span> : null}
       </button>
-      {big ? createPortal(
-        <div className="lightbox" onClick={() => setBig(false)} role="dialog" aria-label={alt || 'Image'}>
-          <img src={url} alt={alt} />
-          {alt ? <p>{alt}</p> : null}
-        </div>, document.body) : null}
+      {big ? <ImageViewer src={large} preview={thumb} alt={alt} onClose={() => setBig(false)} /> : null}
     </>
   );
 }

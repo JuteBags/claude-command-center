@@ -429,7 +429,7 @@ export function startServer(cfg: Config, secrets: Secrets, store: Store, mgr: Ag
       }
       const kind = r[3];
       if (m === 'GET' && kind === 'files') return json(res, 200, files.list(root, url.searchParams.get('path'), url.searchParams.get('all') === '1'));
-      if (m === 'GET' && kind === 'file') return files.read(root, url.searchParams.get('path'), res, url.searchParams.get('view') === '1');
+      if (m === 'GET' && kind === 'file') return files.read(root, url.searchParams.get('path'), res, url.searchParams.get('view') === '1', req, Number(url.searchParams.get('w')) || 0);
       if (m === 'POST' && kind === 'file') {
         const b = await readBody(req, 3_000_000);
         try {
