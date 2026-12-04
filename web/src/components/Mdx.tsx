@@ -57,6 +57,17 @@ function enrich(children: ReactNode, base?: string): ReactNode {
 const tag = (kind: string) => function Tag({ children }: { children?: ReactNode }) { return <span className={`mdx-tag mdx-${kind}`}>{children}</span>; };
 const TOKENS = { Ok: tag('ok'), Warn: tag('warn'), Bad: tag('bad'), Asleep: tag('asleep'), Live: tag('live'), Decide: tag('decide') };
 
+// One set of components per file base, made once: building them on every render gave React new component types
+// each time, so every redraw (the chat refreshes every few seconds) remounted the reply's contents. That closed an
+// open image viewer, reset image previews and reloaded them.
+const COMPONENTS = new Map<string, Record<string, unknown>>();
+function componentsFor(base?: string): Record<string, unknown> {
+  const k = base ?? '';
+  let c = COMPONENTS.get(k);
+  if (!c) { c = components(base); COMPONENTS.set(k, c); }
+  return c;
+}
+
 function components(base?: string): Record<string, unknown> {
   const wrap = (El: string, className?: string) => function W({ children, node: _n, ...p }: any) { return <El {...p} className={[className, p.className].filter(Boolean).join(' ') || undefined}>{enrich(children, base)}</El>; };
   const heading = (n: number) => function H({ children }: any) { return <p className={`md-h md-h${Math.min(n, 4)}`}>{enrich(children, base)}</p>; };
@@ -107,5 +118,5 @@ export function Reply({ text, fileBase }: { text: string; fileBase?: string }) {
     return <Md text={text} fileBase={fileBase} />;
   }
   const C = got;
-  return <Fallback text={text} base={fileBase}><div className="md mdx"><C components={components(fileBase)} /></div></Fallback>;
+  return <Fallback text={text} base={fileBase}><div className="md mdx"><C components={componentsFor(fileBase)} /></div></Fallback>;
 }

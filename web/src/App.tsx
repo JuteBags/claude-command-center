@@ -28,6 +28,7 @@ import { Skeleton } from './components/Skeleton.tsx';
 import { ArtifactViewer } from './components/Artifacts.tsx';
 import { WORKSPACE } from './api.ts';
 import { Toaster } from '@/ui/toaster';
+import { ImageViewerHost } from './ui/image-viewer.tsx';
 
 const TAB_ORDER = ['inbox', 'agents', 'monitor', 'files', 'settings'] as const;
 
@@ -260,6 +261,7 @@ export function App() {
       {sheet === 'adopt' ? <AdoptSession onClose={closeSheet} /> : null}
       <PasskeyNudge />
       <ArtifactViewer />
+      <ImageViewerHost />
       <Toaster desktop={desktop} />
     </div>
   );

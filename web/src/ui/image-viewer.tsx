@@ -2,7 +2,7 @@
 // zooms (touch-action: none on the stage), so closing the viewer leaves CCC exactly as it was.
 // Opening: a tall image (a long screenshot or report) starts at screen width from the top, so it is readable straight
 // away and you drag down through it; anything else starts fitted to the screen. Double-tap toggles zoom.
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 import { TransformWrapper, TransformComponent, type ReactZoomPanPinchRef } from 'react-zoom-pan-pinch';
 import { X } from 'lucide-react';
@@ -58,4 +58,15 @@ export function ImageViewer({ src, preview, alt, onClose }: { src: string; previ
       <button type="button" className="iv-close" onClick={(e) => { e.stopPropagation(); onClose(); }} aria-label="Close image"><X size={22} /></button>
       {alt ? <p className="iv-cap">{alt}</p> : null}
     </div>, document.body);
+}
+
+// One viewer for the whole app, held outside the chat: a message redrawing or remounting underneath can't close it.
+type Shown = { src: string; preview?: string; alt: string };
+let current: Shown | null = null;
+const subs = new Set<() => void>();
+const set = (v: Shown | null) => { current = v; subs.forEach((f) => f()); };
+export const openImage = (v: Shown) => set(v);
+export function ImageViewerHost() {
+  const v = useSyncExternalStore((f) => { subs.add(f); return () => { subs.delete(f); }; }, () => current);
+  return v ? <ImageViewer key={v.src} src={v.src} preview={v.preview} alt={v.alt} onClose={() => set(null)} /> : null;
 }

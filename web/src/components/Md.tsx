@@ -8,7 +8,9 @@ import { getState } from '../store.ts';
 import { openArtifact } from './Artifacts.tsx';
 import { CodeBlock } from './Code.tsx';
 import { langOf } from '../highlight.ts';
-import { ImageViewer } from '../ui/image-viewer.tsx';
+import { openImage } from '../ui/image-viewer.tsx';
+
+const TALL = new Map<string, boolean>(); // per image: remembered so a redraw doesn't flash the wrong preview shape
 
 const INLINE = /(!\[([^\]\n]*)\]\(<?([^)>\n]+?)>?\))|(`[^`\n]+`)|(\*\*[^*\n]+\*\*)|(\[([^\]\n]+)\]\(<?([^)>\s]+)>?\))|(https?:\/\/[^\s<>()]+[^\s<>().,;:!?'"])|((?:^|(?<=[\s(]))\*[^*\s][^*\n]*?\*(?=[\s).,;:!?]|$))|((?:^|(?<=[\s(]))@[A-Za-z0-9][\w.-]*)|\[image: ([^\]\n]+)\]|\[(PDF|archive|video|audio|file)(?: \(([^)\n]+)\))?: ([^\]\n]+)\](?: \([^)\n]*\))?/g;
 
@@ -153,9 +155,8 @@ export function plain(md: string): string {
 /** An image in a reply. Local paths load through the daemon (owner-only); remote URLs are never fetched
  *  automatically (a reply could use them to track you) and show as a link instead. Tap to view full size. */
 export function Img({ alt, src, base }: { alt: string; src: string; base?: string }) {
-  const [big, setBig] = useState(false);
   const [bad, setBad] = useState(false);
-  const [tall, setTall] = useState(false);
+  const [tall, setTall] = useState(() => TALL.get(src) ?? false);
   if (/^https?:\/\//i.test(src)) return <a href={src} target="_blank" rel="noopener noreferrer nofollow">{alt || src}</a>;
   if (!base || bad) return <span className="img-missing" title={src}>Image not found: {alt || src} <span className="faint">({src})</span></span>;
   const file = src.replace(/^file:\/\//, '');
@@ -166,12 +167,11 @@ export function Img({ alt, src, base }: { alt: string; src: string; base?: strin
   const large = /\.(png|jpe?g|webp|bmp|avif)$/i.test(file) ? api.thumbUrl(base, file, 2400) : url;
   return (
     <>
-      <button type="button" className={tall ? 'md-img tall' : 'md-img'} onClick={() => setBig(true)} aria-label={`View ${alt || 'image'} full size`}>
+      <button type="button" className={tall ? 'md-img tall' : 'md-img'} onClick={() => openImage({ src: large, preview: thumb, alt })} aria-label={`View ${alt || 'image'} full size`}>
         <img src={thumb} alt={alt} loading="lazy" decoding="async" onError={() => setBad(true)}
-          onLoad={(e) => { const i = e.currentTarget; setTall(i.naturalHeight > i.naturalWidth * 1.6); window.dispatchEvent(new Event('ccc:grew')); }} />
+          onLoad={(e) => { const i = e.currentTarget; const t = i.naturalHeight > i.naturalWidth * 1.6; TALL.set(src, t); setTall(t); window.dispatchEvent(new Event('ccc:grew')); }} />
         {alt ? <span className="md-img-cap">{alt}</span> : null}
       </button>
-      {big ? <ImageViewer src={large} preview={thumb} alt={alt} onClose={() => setBig(false)} /> : null}
     </>
   );
 }
