@@ -94,6 +94,8 @@ export function Monitor() {
       {shownAt ? <p className={`mon-asof faint small${asOf ? '' : ' is-done'}`} role="status" aria-hidden={asOf ? undefined : true}>
         {asOf ? <>{err ? null : <span className="spin" aria-hidden="true" />}{err ? `Couldn’t update. Showing ${clock(asOf)}` : `Updating… showing ${clock(asOf)}`}</> : null}
       </p> : null}
+      {/* Dev servers come first when there are any: opening one is the point of coming here. */}
+      <Previews />
       <section aria-labelledby="h-host">
         <HostHeader />
         {/* A service that is down is news: its chip sits right under the box name, above the numbers. */}
@@ -102,8 +104,6 @@ export function Monitor() {
           net={{ rx: rate(s.netRxBps), tx: rate(s.netTxBps) }} io={{ r: rate(s.diskReadBps), w: rate(s.diskWriteBps) }}
           onProcs={() => document.getElementById('h-mon-proc')?.scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth', block: 'start' })} />
       </section>
-
-      <Previews />
 
       <section aria-labelledby="h-mon-agents">
         <h2 id="h-mon-agents" className="sec-h">Agents <span className="count num">{m.agents.length}</span></h2>
@@ -176,7 +176,7 @@ export function Monitor() {
 }
 
 /** Localhost previews: dev servers on the box (Vite, Next, http.server…), opened on this phone through CCC's
- *  preview port. Hidden when the box has previews off. Polls every 5 s while on screen. */
+ *  preview port. Shown only while one is running and the box has previews on. Polls every 5 s while on screen. */
 function Previews() {
   const [st, setSt] = useState<{ enabled: boolean; ports: PreviewPort[] } | null>(null);
   const [busy, setBusy] = useState<number | null>(null);
@@ -192,7 +192,7 @@ function Previews() {
     void tick();
     return () => { alive = false; if (timer) clearTimeout(timer); };
   }, []);
-  if (!st?.enabled) return null;
+  if (!st?.enabled || !st.ports.length) return null;
   const open = async (port: number) => {
     // Open the tab inside the tap (iOS blocks pop-ups opened after an await), then point it at the signed link.
     const w = window.open('about:blank', '_blank');
@@ -206,7 +206,7 @@ function Previews() {
   return (
     <section aria-labelledby="h-mon-pv">
       <h2 id="h-mon-pv" className="sec-h">Previews <span className="count num">{st.ports.length || ''}</span></h2>
-      {st.ports.length ? (
+      {(
         <div className="card mon-table">
           {st.ports.map((p) => (
             <div key={p.port} className="mon-line">
@@ -216,7 +216,7 @@ function Previews() {
             </div>
           ))}
         </div>
-      ) : <p className="faint small pad">No dev servers running. When an agent starts one (npm run dev, python -m http.server…), it shows here.</p>}
+      )}
     </section>
   );
 }

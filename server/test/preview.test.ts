@@ -4,7 +4,7 @@ import http from 'node:http';
 import net from 'node:net';
 import { once } from 'node:events';
 import { WebSocketServer, WebSocket } from 'ws';
-import { previews, parseSs, deniedPort } from '../preview.ts';
+import { previews, parseSs, deniedPort, nameFromArgv } from '../preview.ts';
 import type { Config } from '../config.ts';
 
 const cfg = { port: 7700, publicPort: 7701, dataPort: 7702, previewPort: 0, previewPublicPort: 8443, publicHosts: ['box.example.ts.net'] } as unknown as Config;
@@ -58,8 +58,8 @@ test('without a grant nothing reaches the dev server', async () => {
 });
 
 test('links: refuse CCC ports; the grant sets a port-bound cookie, then requests are proxied with CCC cookies stripped', async () => {
-  assert.throws(() => pv.link(7700), /CCC itself/);
-  assert.throws(() => pv.link(proxyPort), /CCC itself/);
+  assert.throws(() => pv.link(7700), /can’t be previewed/);
+  assert.throws(() => pv.link(proxyPort), /can’t be previewed/);
   const url = pv.link(devPort);
   assert.match(url, /^https:\/\/box\.example\.ts\.net:8443\/__ccc_preview\//);
   const g = await get(new URL(url).pathname);
@@ -91,4 +91,12 @@ test('a grant for one port cannot be edited into another', async () => {
   const forged = tok.replace(/^\d+/, '5173');
   assert.equal(pv.check(forged), null);
   assert.equal(pv.check(tok), devPort);
+});
+
+test('nameFromArgv: readable process names for common dev servers', () => {
+  assert.equal(nameFromArgv(['/usr/bin/node', '/w/vt/node_modules/.bin/vite', '--port', '5173']), 'vite');
+  assert.equal(nameFromArgv(['node', '/w/app/node_modules/next/dist/bin/next', 'dev']), 'next');
+  assert.equal(nameFromArgv(['python3', '-m', 'http.server', '8080']), 'python3 http.server');
+  assert.equal(nameFromArgv(['/home/u/.local/bin/claude']), 'claude');
+  assert.equal(nameFromArgv(['uvicorn', 'app:app']), 'uvicorn');
 });

@@ -51,6 +51,24 @@ export function parseSs(out: string): { port: number; addr: string; pid: number 
   return [...seen.values()].sort((a, b) => a.port - b.port);
 }
 
+/** A readable name from the command line: "vite", "next", "python3 http.server"… (ss shows thread names like MainThread). */
+export function nameFromArgv(argv: string[]): string | null {
+  const base = (x: string) => x.split('/').pop() ?? x;
+  if (!argv.length || !argv[0]) return null;
+  const exe = base(argv[0]);
+  if (/^(node|bun|deno|python[\d.]*)$/.test(exe)) {
+    const rest = argv.slice(1).filter((a) => !a.startsWith('-'));
+    if (/^python/.test(exe) && argv.includes('-m')) return `${exe} ${argv[argv.indexOf('-m') + 1] ?? ''}`.trim();
+    const script = rest[0] ? base(rest[0]).replace(/\.(c|m)?js$/, '') : '';
+    return script ? (script === 'cli' || script === 'index' ? base(rest[0].split('/').slice(-3, -2)[0] ?? exe) || exe : script) : exe;
+  }
+  return exe;
+}
+function procName(pid: number | null): string | null {
+  if (!pid) return null;
+  try { return nameFromArgv(fs.readFileSync(`/proc/${pid}/cmdline`, 'utf8').split('\0').filter(Boolean)); } catch { return null; }
+}
+
 export function previews(cfg: Config, secret: string) {
   const key = crypto.createHash('sha256').update(`ccc-preview:${secret}`).digest();
   const sign = (port: number, exp: number) => crypto.createHmac('sha256', key).update(`${port}.${exp}`).digest('base64url').slice(0, 27);
@@ -73,7 +91,9 @@ export function previews(cfg: Config, secret: string) {
     if (process.platform !== 'linux') return [];
     const out = await new Promise<string>((res) => execFile('ss', ['-ltnpH'], { timeout: 3000 }, (_e, so) => res(String(so ?? ''))));
     const home = os.homedir();
-    return parseSs(out).filter((p) => !deniedPort(cfg, p.port)).map((p) => {
+    return parseSs(out).filter((p) => !deniedPort(cfg, p.port)).map((p) => ({ ...p, process: procName(p.pid) ?? p.process }))
+      .filter((p) => p.process !== 'claude') // Claude Code's own helper ports (IDE/MCP bridges), not previews
+      .map((p) => {
       let cwd: string | null = null;
       try { cwd = p.pid ? fs.readlinkSync(`/proc/${p.pid}/cwd`) : null; } catch { cwd = null; }
       // The agent whose folder holds the server's folder (the deepest match wins; home itself only matches exactly).
@@ -86,7 +106,7 @@ export function previews(cfg: Config, secret: string) {
   function link(port: number): string {
     const b = base();
     if (!cfg.previewPort || !b) throw Object.assign(new Error('previews are off on this box (previewPort / Funnel name not set)'), { status: 409 });
-    if (deniedPort(cfg, port)) throw Object.assign(new Error('that port belongs to CCC itself'), { status: 403 });
+    if (deniedPort(cfg, port)) throw Object.assign(new Error('that port can’t be previewed (it is CCC’s own, or below 1024)'), { status: 403 });
     return `${b}/__ccc_preview/${token(port)}`;
   }
 
