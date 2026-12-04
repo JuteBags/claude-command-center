@@ -4,8 +4,10 @@ import { ToggleGroup } from '@base-ui/react/toggle-group';
 import { Toggle } from '@base-ui/react/toggle';
 import { cn } from '@/ui/utils';
 
-export function Segmented<T extends string | number>({ value, onChange, options, label, disabled, className }: {
+export function Segmented<T extends string | number>({ value, onChange, options, label, disabled, className, itemClassName }: {
   value: T; onChange: (v: T) => void; options: readonly (readonly [T, React.ReactNode])[]; label: string; disabled?: boolean; className?: string;
+  /** For a group that sizes to its content (w-auto): e.g. "flex-none px-3", so each item is as wide as its label. */
+  itemClassName?: string;
 }) {
   return (
     <ToggleGroup
@@ -21,7 +23,7 @@ export function Segmented<T extends string | number>({ value, onChange, options,
     >
       {options.map(([v, l]) => (
         <Toggle key={String(v)} value={String(v)}
-          className="h-11 min-w-0 flex-1 rounded-full px-1.5 text-[14px] font-[560] whitespace-nowrap text-muted-foreground transition-[background-color,color,scale] duration-150 ease-ccc outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring active:scale-[.97] disabled:opacity-50 data-pressed:bg-white/12 data-pressed:text-foreground motion-reduce:active:scale-100">
+          className={cn('h-11 min-w-0 flex-1 rounded-full px-1.5 text-[14px] font-[560] whitespace-nowrap text-muted-foreground transition-[background-color,color,scale] duration-150 ease-ccc outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring active:scale-[.97] disabled:opacity-50 data-pressed:bg-white/12 data-pressed:text-foreground motion-reduce:active:scale-100', itemClassName)}>
           {l}
         </Toggle>
       ))}

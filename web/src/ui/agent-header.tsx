@@ -27,6 +27,8 @@ export function AgentHeader({ agent, mine, approvals, desktop, starting, onBack,
   const state = starting ? 'Starting… this can take a few seconds'
     : waiting ? (mine.length ? `${mine.length} waiting` : 'Waiting on you')
     : statusLine(agent, approvals);
+  // A short state stays whole ("Idle", "Asleep", a wait): the model gives way instead. A long one (what it's doing) truncates.
+  const keep = !!waiting || (!starting && state.length <= 14);
   const tone = waiting ? 'text-need' : starting || agent.status === 'working' ? 'text-work' : 'text-muted-foreground';
   const s = agent.stats;
   const old = s ? agent.status === 'closed' || Date.now() - s.at > 10 * 60_000 : false;
@@ -44,15 +46,15 @@ export function AgentHeader({ agent, mine, approvals, desktop, starting, onBack,
         </h1>
         <p className="m-0 flex min-w-0 items-baseline gap-2 text-[14px] leading-snug">
           {/* The state is the key fact: when it's a wait, it keeps its width and the model gives way. */}
-          <span className={cn('font-[560]', waiting ? 'shrink-0' : 'min-w-0 truncate', tone)}>{state}</span>
-          {model ? <span className={cn('text-muted-foreground', waiting ? 'min-w-0 truncate' : 'shrink-0')}>{model}</span> : null}
+          <span className={cn('font-[560]', keep ? 'shrink-0' : 'min-w-0 truncate', tone)}>{state}</span>
+          {model ? <span className={cn('text-muted-foreground', keep ? 'min-w-0 truncate' : 'shrink-0')}>{model}</span> : null}
         </p>
       </div>
       <div className="flex shrink-0 items-center gap-1">
         {agent.status === 'closed' && !starting ? <Button className="h-9 gap-1.5 rounded-full px-3.5 text-[14px] font-[680]" onClick={onWake}><Power className="size-4" />Wake</Button> : null}
-        {/* Phones: no ping pill here, it squeezed the name and the state (critique #1). Offline still shows, as a dot alone
-            (the chat has no top bar); the full chip is in the agent menu. */}
-        {!desktop && ping.q === 'down' ? <PingChip inHeader dotOnly /> : null}
+        {/* Phones: the chat has no top bar, so the ping lives here, always (owner, 4 Dec 2026): a small chip, the coloured
+            dot and the number without its unit, so it doesn't squeeze the name and the state. Offline: the red dot alone. */}
+        {!desktop ? <PingChip inHeader dotOnly={ping.q === 'down'} /> : null}
         {s && !starting && agent.status !== 'closed' ? (
           <span className={cn('flex items-center gap-1.5 px-1 text-[13px] font-[560] tabular-nums text-muted-foreground', old && 'opacity-70')} title={ctxTitle} aria-label={ctxTitle}>
             <Ring pct={s.contextPct} size={22} />{Math.round(s.contextPct)}%
