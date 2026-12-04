@@ -273,7 +273,7 @@ export function QuestionDecision({ a, of }: { a: ApprovalView; of?: string }) {
           const on = (picked[step] ?? []).includes(o.label) && (q.multiSelect || !own);
           return (
             <button key={o.label} type="button" disabled={locked} aria-pressed={q.multiSelect ? on : undefined} onClick={() => choose(o.label)}
-              className={cn('flex min-h-11 w-full items-start gap-3 rounded-[14px] border px-3.5 py-2.5 text-left transition-colors duration-150 ease-ccc disabled:opacity-60',
+              className={cn('flex min-h-11 w-full shrink-0 items-start gap-3 rounded-[14px] border px-3.5 py-2.5 text-left transition-colors duration-150 ease-ccc disabled:opacity-60',
                 on ? 'border-primary/70 bg-white/10' : 'border-transparent bg-secondary hover:bg-white/10')}>
               {q.multiSelect
                 ? <span aria-hidden className={cn('mt-0.5 grid size-5 shrink-0 place-items-center rounded-[6px] border', on ? 'border-primary bg-primary text-primary-foreground' : 'border-white/30')}>{on ? '✓' : null}</span>
