@@ -7,6 +7,8 @@ import { api } from '../api.ts';
 import { go } from '../util.ts';
 import { getState } from '../store.ts';
 import { openArtifact } from './Artifacts.tsx';
+import { CodeBlock } from './Code.tsx';
+import { langOf } from '../highlight.ts';
 
 const INLINE = /(!\[([^\]\n]*)\]\(<?([^)>\n]+?)>?\))|(`[^`\n]+`)|(\*\*[^*\n]+\*\*)|(\[([^\]\n]+)\]\(<?([^)>\s]+)>?\))|(https?:\/\/[^\s<>()]+[^\s<>().,;:!?'"])|((?:^|(?<=[\s(]))\*[^*\s][^*\n]*?\*(?=[\s).,;:!?]|$))|((?:^|(?<=[\s(]))@[A-Za-z0-9][\w.-]*)|\[image: ([^\]\n]+)\]|\[(PDF|archive|video|audio|file)(?: \(([^)\n]+)\))?: ([^\]\n]+)\](?: \([^)\n]*\))?/g;
 
@@ -87,7 +89,7 @@ export function Md({ text, fileBase }: { text: string; fileBase?: string }) {
       i++;
       while (i < lines.length && !/^\s*```/.test(lines[i])) body.push(lines[i++]);
       i++;
-      blocks.push(<pre key={k++} className="code"><code>{body.join('\n')}</code></pre>);
+      blocks.push(<CodeBlock key={k++} code={body.join('\n')} lang={langOf(fence[1])} />);
       continue;
     }
     if (!l.trim()) { i++; continue; }

@@ -8,6 +8,9 @@ import { ago, base } from '../util.ts';
 import { Icon } from './Icon.tsx';
 import { Md } from './Md.tsx';
 import { ListSkeleton } from '@/ui/skeleton';
+import { fileLook, fileMeaning, Lock, Link2 } from '@/ui/file-kind';
+import { CodeView } from './Code.tsx';
+import { langOf } from '../highlight.ts';
 
 const IMG = /\.(png|jpe?g|gif|webp|svg|bmp|ico)$/i;
 const size = (n: number) => (n >= 1e6 ? `${(n / 1e6).toFixed(1)} MB` : n >= 1e3 ? `${Math.round(n / 1e3)} KB` : `${n} B`);
@@ -96,11 +99,14 @@ export function Files({ agentId, cwd, desktop }: { agentId: string; cwd: string;
           {list.entries.map((e) => {
             const p = join(list.path, e.name);
             if (renaming === p) return <NameRow key={e.name} icon={e.dir ? 'folder' : 'files'} initial={e.name} onDone={(v) => void rename(p, v)} onCancel={() => setRenaming(null)} />;
+            const look = fileLook(e), meaning = fileMeaning(e);
             return (
               <div key={e.name} role="listitem" className={`fx-row ${rowMenu === p ? 'menu-open' : ''}`}>
-                <button className={`fx-entry ${file === p ? 'sel' : ''} ${e.dir ? 'dir' : ''}`} onClick={() => (e.dir ? void load(p) : open(p))}>
-                  <Icon name={e.dir ? 'folder' : IMG.test(e.name) ? 'image' : 'files'} size={18} />
-                  <span className="fx-name">{e.name}</span>
+                <button className={`fx-entry ${file === p ? 'sel' : ''} ${e.dir ? 'dir' : ''} ${look.cls}`} onClick={() => (e.dir ? void load(p) : open(p))}
+                  aria-label={meaning ? `${e.name}, ${meaning}` : undefined} title={meaning || undefined}>
+                  <look.icon className="fx-ico" size={18} strokeWidth={1.8} aria-hidden="true" />
+                  <span className="fx-name">{e.name}{look.note ? <span className="fx-link-to"> {look.note}</span> : null}</span>
+                  {look.mark === 'lock' ? <Lock className="fx-mark" size={13} aria-hidden="true" /> : look.mark === 'link' ? <Link2 className="fx-mark" size={13} aria-hidden="true" /> : null}
                   {!e.dir ? <span className="faint small num">{size(e.size)}</span> : null}
                   <span className="faint small num fx-when">{ago(e.mtime)}</span>
                 </button>
@@ -161,12 +167,17 @@ function NameRow({ icon, placeholder, initial = '', onDone, onCancel }: { icon: 
 function Viewer({ agentId, path, onBack }: { agentId: string; path: string; onBack?: () => void }) {
   const [doc, setDoc] = useState<{ text: string; hash: string; type: string; size: number } | null>(null);
   const [err, setErr] = useState('');
-  const [mode, setMode] = useState<'read' | 'preview' | 'edit'>(() => (/\.md$/i.test(path) ? 'preview' : 'read'));
+  const [mode, setMode] = useState<'read' | 'preview' | 'edit'>(() => (/\.(md|json)$/i.test(path) ? 'preview' : 'read'));
   const [draft, setDraft] = useState('');
   const [saving, setSaving] = useState(false);
   const ta = useRef<HTMLTextAreaElement>(null);
   const isImg = IMG.test(path);
   const isMd = /\.(md|markdown)$/i.test(path);
+  const isJson = /\.json$/i.test(path);
+  const lang = langOf(path, true);
+  // Wrap: one choice for every file, kept on this device. Prose wraps by default; code scrolls sideways.
+  const [wrap, setWrapState] = useState(() => { const v = localStorage.getItem('ccc.fwrap'); return v ? v === '1' : !lang || isMd; });
+  const setWrap = (v: boolean) => { setWrapState(v); try { localStorage.setItem('ccc.fwrap', v ? '1' : '0'); } catch { /* ignore */ } };
 
   // Line endings are kept: a CRLF file is shown and edited with plain newlines and saved back as CRLF.
   const eol = useRef('\n');
@@ -185,7 +196,7 @@ function Viewer({ agentId, path, onBack }: { agentId: string; path: string; onBa
       else setDraft(text);
     } catch (e: any) { setErr(e?.message ?? 'Cannot open this file'); }
   };
-  useEffect(() => { setMode(/\.md$/i.test(path) ? 'preview' : 'read'); void read(); }, [path]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { setMode(/\.(md|json)$/i.test(path) ? 'preview' : 'read'); void read(); }, [path]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const dirty = mode === 'edit' && doc && draft !== doc.text;
   const save = async (force = false) => {
@@ -197,7 +208,7 @@ function Viewer({ agentId, path, onBack }: { agentId: string; path: string; onBa
       const r = await api.writeFile(agentId, path, eol.current === '\n' ? draft : draft.split('\n').join(eol.current), hash);
       try { sessionStorage.removeItem(draftKey); } catch { /* ignore */ }
       setDoc({ ...doc, text: draft, hash: r.hash });
-      setMode(isMd ? 'preview' : 'read');
+      setMode(hasPreview ? 'preview' : 'read');
       toast(`Saved ${base(path)}`);
     } catch (e: any) {
       if (e?.status === 409) toast(`${base(path)} changed on disk. Reload to see it, or Save again to overwrite.`, 'warn');
@@ -207,6 +218,9 @@ function Viewer({ agentId, path, onBack }: { agentId: string; path: string; onBa
   const stale = doc?.hash === '__stale__';
   // Binary is decided from the content (the server sends every non-media file as text/plain).
   const binary = !!doc && !isImg && looksBinary(doc.text);
+  // JSON: shown indented (Pretty) when it parses; Source is the file as it is.
+  const pretty = (() => { if (!isJson || !doc) return null; try { return JSON.stringify(JSON.parse(doc.text), null, 2); } catch { return null; } })();
+  const hasPreview = isMd || pretty !== null;
 
   // Unsaved edits survive switching tab, file or agent (this tab only).
   useEffect(() => {
@@ -229,16 +243,19 @@ function Viewer({ agentId, path, onBack }: { agentId: string; path: string; onBa
         <div className="fx-actions">
           {mode === 'edit' ? (
             <>
-              <button className="btn small ghost" onClick={() => { setDraft(doc?.text ?? ''); try { sessionStorage.removeItem(draftKey); } catch { /* ignore */ } setMode(isMd ? 'preview' : 'read'); }}>Cancel</button>
+              <button className="btn small ghost" onClick={() => { setDraft(doc?.text ?? ''); try { sessionStorage.removeItem(draftKey); } catch { /* ignore */ } setMode(hasPreview ? 'preview' : 'read'); }}>Cancel</button>
               <button className="btn small primary" disabled={!dirty || saving} onClick={() => void save(stale)}>{saving ? <span className="spin" /> : null}{stale ? 'Overwrite' : 'Save'}</button>
             </>
           ) : (
             <>
-              {isMd && doc ? (
+              {hasPreview && doc ? (
                 <div className="seg" role="tablist" aria-label="View">
-                  <button role="tab" aria-selected={mode === 'preview'} onClick={() => setMode('preview')}>Preview</button>
+                  <button role="tab" aria-selected={mode === 'preview'} onClick={() => setMode('preview')}>{isMd ? 'Preview' : 'Pretty'}</button>
                   <button role="tab" aria-selected={mode === 'read'} onClick={() => setMode('read')}>Source</button>
                 </div>
+              ) : null}
+              {doc && !isImg && !binary && !(isMd && mode === 'preview') ? (
+                <button className={`btn small ghost fx-wrap${wrap ? ' on' : ''}`} aria-pressed={wrap} onClick={() => setWrap(!wrap)} title="Wrap long lines">Wrap</button>
               ) : null}
               {doc && !isImg && !binary ? <button className="btn small" onClick={() => { setDraft(doc.text); setMode('edit'); }}><Icon name="edit" size={15} />Edit</button> : null}
               {stale ? <button className="btn small ghost" onClick={() => void read()}>Reload</button> : null}
@@ -252,8 +269,9 @@ function Viewer({ agentId, path, onBack }: { agentId: string; path: string; onBa
           : isImg ? <div className="fx-img"><img src={api.fileUrl(agentId, path)} alt={base(path)} /></div>
           : binary ? <div className="fx-none"><p className="muted">Binary file, {size(doc.size)}.</p><a className="btn small" href={api.fileUrl(agentId, path)} download>Download</a></div>
           : mode === 'edit' ? <textarea ref={ta} className="fx-edit" value={draft} onChange={(e) => setDraft(e.target.value)} spellCheck={false} autoCapitalize="off" autoCorrect="off" aria-label={`Edit ${base(path)}`} />
-          : mode === 'preview' ? <div className="fx-md"><Md text={doc.text} fileBase={agentId} /></div>
-          : <pre className="fx-code"><code>{doc.text.split('\n').map((l, i) => <span key={i} className="ln">{l || ' '}{'\n'}</span>)}</code></pre>}
+          : mode === 'preview' && isMd ? <div className="fx-md"><Md text={doc.text} fileBase={agentId} /></div>
+          : mode === 'preview' && pretty !== null ? <CodeView text={pretty} lang="json" wrap={wrap} />
+          : <CodeView text={doc.text} lang={lang} wrap={wrap} />}
       </div>
     </div>
   );
