@@ -267,7 +267,7 @@ textarea:focus, input:not([type="checkbox"]):focus { border-color: var(--border-
 /* Swap 2: the state light, a soft amber pool behind a waiting agent's header (docs/VISUAL.md). It fades out when
    nothing waits, and never shows on a closed agent. */
 .agent-head.v2 { position: relative; isolation: isolate; padding-right: 6px; }
-.agent-head.v2::before { content: ''; position: absolute; z-index: -1; inset: -40px -20px -24px; pointer-events: none; opacity: 0;
+.agent-head.v2::before { content: ''; position: absolute; z-index: -1; inset: -40px 0 -24px; pointer-events: none; opacity: 0;
   background: radial-gradient(60% 70% at 22% 40%, rgba(245, 190, 79, .16), transparent 70%); transition: opacity .6s var(--ease); }
 .agent-head.v2.state-light::before { opacity: 1; }
 @media (prefers-reduced-motion: reduce) { .agent-head.v2::before { transition: none; } }
@@ -1365,3 +1365,15 @@ html.solid-chrome .app.phone .topbar, html.solid-chrome .app.phone .tabbar, html
 .pv-btn { min-height: 44px; min-width: 76px; }
 .pv-x { width: 44px; height: 44px; }
 .pv-add { min-height: 44px; padding: 0 2px; }
+
+/* ---- A stable shell (owner's video, 4 Dec 2026): the page itself never moves. ----
+   The app is pinned to the screen; only its scrollers move, and only up and down. Wide content (code, tables, diffs,
+   the terminal) scrolls sideways inside its own box. The page used to pan 20 px because the agent header's state-light
+   pool reached past the right edge (fixed above); and on phones `.app.phone { position: relative }` (the centred
+   column) silently undid #49's pin, so the document could scroll and pan under the shell. Pinned again here, still
+   centred (fixed, left/right 0, max-width with auto margins), and clipped so nothing can widen the page. */
+html, body { overflow: hidden; overscroll-behavior: none; }
+.app, .app.phone { position: fixed; left: 0; right: 0; top: 0; height: var(--vvh, 100dvh); overflow: hidden; }
+.main, .main.scroll, .chat, .fx-entries { overflow-x: hidden; }
+.main.scroll, .chat, .fx-entries { overscroll-behavior: contain; }
+.signin { height: 100dvh; overflow-y: auto; }
