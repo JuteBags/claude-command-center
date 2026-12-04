@@ -10,6 +10,7 @@ import { HostCard, HostHeader, HostHealth } from './Box.tsx';
 import { HostTiles } from '@/ui/monitor-tiles';
 import { Segmented } from '@/ui/segmented';
 import { TilesSkeleton } from '@/ui/skeleton';
+import { Previews } from './Previews.tsx';
 
 const kb = (k: number) => (k >= 1048576 ? `${(k / 1048576).toFixed(1)} GB` : k >= 1024 ? `${Math.round(k / 1024)} MB` : `${k} KB`);
 const bytes = (b: number) => (b >= 1e9 ? `${(b / 1e9).toFixed(1)} GB` : b >= 1e6 ? `${(b / 1e6).toFixed(1)} MB` : b >= 1e3 ? `${Math.round(b / 1e3)} KB` : `${Math.round(b)} B`);
@@ -94,6 +95,8 @@ export function Monitor() {
       {shownAt ? <p className={`mon-asof faint small${asOf ? '' : ' is-done'}`} role="status" aria-hidden={asOf ? undefined : true}>
         {asOf ? <>{err ? null : <span className="spin" aria-hidden="true" />}{err ? `Couldn’t update. Showing ${clock(asOf)}` : `Updating… showing ${clock(asOf)}`}</> : null}
       </p> : null}
+      {/* Dev sites agents run: first when the box has previews on, since opening one is a reason to come here. */}
+      <Previews />
       <section aria-labelledby="h-host">
         <HostHeader />
         {/* A service that is down is news: its chip sits right under the box name, above the numbers. */}

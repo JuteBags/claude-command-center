@@ -15,6 +15,7 @@ import { reportEvent } from '../report.ts';
 import { Reply } from './Mdx.tsx';
 import { Md } from './Md.tsx';
 import { PingChip } from './Ping.tsx';
+import { AgentPreviews } from './Previews.tsx';
 import { AgentHeader, AgentTabs } from '@/ui/agent-header';
 import { Sheet } from './Sheet.tsx';
 import { Files } from './Files.tsx';
@@ -1062,6 +1063,7 @@ function AgentMenu({ agent, onClose, peers }: { agent: A; onClose: () => void; p
         ) : null}
       </div>
       <div className="menu">
+        {!asleep ? <AgentPreviews agentId={agent.id} onDone={onClose} /> : null}
         {asleep ? <button className="menu-item" onClick={() => void run(() => api.open(agent.id), `${agent.name} is waking`)}><Icon name="power" />Wake</button> : null}
         <button className="menu-item" onClick={() => void run(() => api.prefs(agent.id, { pinned: !agent.pinned }))}><Icon name="pin" />{agent.pinned ? 'Unpin' : 'Pin'}</button>
         <button className="menu-item" onClick={() => void run(() => api.mute(agent.id, agent.notify !== false), agent.notify !== false ? `${agent.name} muted` : `${agent.name} unmuted`)}><Icon name={agent.notify !== false ? 'bellOff' : 'bell'} />{agent.notify !== false ? 'Mute' : 'Unmute'}<span className="faint small push">{agent.notify !== false ? 'no notifications from it' : 'muted now'}</span></button>
