@@ -662,9 +662,13 @@ function Composer({ agent, desktop, onQueued, dropPending }: { agent: A; desktop
   // socket dropped with the answer can't send it twice. Kept with the text a failed send puts back: sending exactly
   // that again is the same message (it may have arrived), anything else is a new one.
   const failed = useRef<{ key: string; text: string } | null>(null);
+  // #57: Send during an upload (tapped, or a voice note's Send) waits for it, then sends text, note and files once.
+  const [afterUpload, setAfterUpload] = useState(false);
   const send = async (override?: string) => {
     const body = (override ?? text).trim();
-    if ((!body && !files.some((f) => f.status === 'done')) || uploading || held) return;
+    if (held) return;
+    if (uploading) { if (body || files.length) setAfterUpload(true); return; }
+    if (!body && !files.some((f) => f.status === 'done')) return;
     // Taken out of the composer and this device's store in one step: they go with this message, once.
     const ready = takeAttachments(agent.id);
     if (!body && !ready.length) return;
@@ -679,6 +683,13 @@ function Composer({ agent, desktop, onQueued, dropPending }: { agent: A; desktop
     try { await api.send(agent.id, t, true, key); if (busy) toast(`Queued for ${agent.name}`); } catch { setText(t); failed.current = { key, text: t }; }
     ta.current?.focus();
   };
+
+  useEffect(() => {
+    if (!afterUpload || uploading) return;
+    setAfterUpload(false);
+    if (held) { toast('An upload failed, so nothing was sent. Retry it or remove it, then Send.', 'warn'); return; }
+    void send();
+  }, [afterUpload, uploading, held]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     const f = (e: Event) => { const d = (e as CustomEvent<{ agentId: string; text: string }>).detail; if (d.agentId === agent.id) { setText(d.text); ta.current?.focus(); } };
@@ -759,7 +770,6 @@ function Composer({ agent, desktop, onQueued, dropPending }: { agent: A; desktop
     } catch { fail('No connection to the box; try again', false); }
   };
   const startVoice = async () => {
-    if (uploading) { toast('Wait for the attachment to finish uploading', 'warn'); return; }
     navigator.vibrate?.(15);
     setStopNote(null);
     setRetry(null);
@@ -847,6 +857,13 @@ function Composer({ agent, desktop, onQueued, dropPending }: { agent: A; desktop
           <button role="menuitem" onClick={() => { setAttachMenu(false); anyInput.current?.click(); }}><Icon name="folder" size={18} /><span>Any file</span><span className="faint small push">video, audio, zip…</span></button>
         </div>
       ) : null}
+      {afterUpload ? (
+        <div className="voice-stopped" role="status">
+          <Icon name="send" size={15} />
+          <span className="vs-why">Sends when the upload finishes</span>
+          <button type="button" className="vs-resume" onClick={() => setAfterUpload(false)}>Cancel</button>
+        </div>
+      ) : null}
       {stopNote ? (
         <div className="voice-stopped" role="status">
           <Icon name="mic" size={15} />
@@ -887,8 +904,8 @@ function Composer({ agent, desktop, onQueued, dropPending }: { agent: A; desktop
           {sending ? <span className="send sending" aria-label="Sending voice note"><span className="spin" /></span>
             : <>
               {/* The mic is always there: a note continues whatever is typed and attached. */}
-              {voiceOn ? <button type="button" className="send mic" onClick={() => void startVoice()} disabled={uploading} aria-label={text.trim() || files.length ? 'Continue by voice' : 'Record a voice note'} title={text.trim() || files.length ? 'Continue by voice: your words are added to this message' : 'Voice note'}><Icon name="mic" size={19} /></button> : null}
-              {!voiceOn || text.trim() || files.length ? <button className="send" disabled={(!text.trim() && !files.some((f) => f.status === 'done')) || uploading || held} aria-label="Send" title={held ? (files.some((f) => f.status === 'lost') ? 'A file is no longer on this device: attach it again or remove it first' : 'An upload failed: retry it or remove it first') : undefined}><Icon name="send" size={18} /></button> : null}
+              {voiceOn ? <button type="button" className="send mic" onClick={() => void startVoice()} aria-label={text.trim() || files.length ? 'Continue by voice' : 'Record a voice note'} title={text.trim() || files.length ? 'Continue by voice: your words are added to this message' : 'Voice note'}><Icon name="mic" size={19} /></button> : null}
+              {!voiceOn || text.trim() || files.length ? <button className="send" disabled={(!text.trim() && !files.length) || held || afterUpload} aria-label="Send" title={held ? (files.some((f) => f.status === 'lost') ? 'A file is no longer on this device: attach it again or remove it first' : 'An upload failed: retry it or remove it first') : undefined}><Icon name="send" size={18} /></button> : null}
             </>}
         </div>
       </form>
