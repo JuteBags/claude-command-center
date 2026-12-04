@@ -600,9 +600,17 @@ html.solid-chrome .toast-glass { -webkit-backdrop-filter: none; backdrop-filter:
 .md-img img { display: block; max-width: 100%; max-height: 420px; object-fit: contain; }
 .md-img-cap { display: block; padding: 7px 12px; font-size: 12.5px; color: var(--muted); }
 .img-missing { color: var(--faint); font-style: italic; }
-.lightbox { position: fixed; inset: 0; z-index: 70; background: rgba(12, 11, 10, .92); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; padding: 24px; cursor: zoom-out; animation: fade .15s ease; }
-.lightbox img { max-width: 100%; max-height: 84vh; object-fit: contain; border-radius: 8px; }
-.lightbox p { color: var(--muted); }
+/* image viewer (ui/image-viewer.tsx): pinch/double-tap zoom stays inside the viewer, the page never zooms */
+.iv { position: fixed; inset: 0; z-index: 70; background: rgba(12, 11, 10, .95); animation: fade .15s ease; touch-action: none; overscroll-behavior: contain; }
+.iv .iv-stage { width: 100vw !important; height: 100dvh !important; touch-action: none; }
+.iv .iv-content { width: 100vw; }
+.iv .iv-content img { display: block; width: 100vw; height: auto; max-width: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+.iv-close { position: absolute; top: max(12px, env(safe-area-inset-top)); right: 12px; width: 44px; height: 44px; border-radius: 999px; display: grid; place-items: center; color: #fff; background: rgba(30, 28, 26, .7); border: 1px solid rgba(255, 255, 255, .14); backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); }
+.iv-cap { position: absolute; left: 50%; bottom: max(14px, env(safe-area-inset-bottom)); transform: translateX(-50%); max-width: calc(100vw - 32px); margin: 0; padding: 6px 12px; border-radius: 999px; font-size: 12.5px; color: #e9e6e1; background: rgba(30, 28, 26, .7); backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; pointer-events: none; }
+/* a tall image (long screenshot/report) previews as its top part at full width instead of a thin strip in a black box */
+.md-img.tall { width: 100%; max-width: 420px; position: relative; }
+.md-img.tall img { width: 100%; height: 300px; max-height: none; object-fit: cover; object-position: top; }
+.md-img.tall img { -webkit-mask-image: linear-gradient(#000 78%, transparent); mask-image: linear-gradient(#000 78%, transparent); }
 .result-text { cursor: pointer; }
 
 /* ---------- files ---------- */

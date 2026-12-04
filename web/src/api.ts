@@ -156,6 +156,9 @@ export const api = {
   /** URL for <img src> and downloads. Same-origin, so the owner cookie goes with it. */
   fileUrl: (id: string, path: string) =>
     getState().demo ? demoFileUrl(path) : `${filesBase(id)}/file?path=${enc(path)}`,
+  /** A small WebP of an image, `w` device pixels wide (the server makes and caches it); for chat previews. */
+  thumbUrl: (id: string, path: string, w: number) =>
+    getState().demo ? demoFileUrl(path) : `${filesBase(id)}/file?path=${enc(path)}&w=${Math.round(w)}`,
   async readText(id: string, path: string): Promise<{ text: string; hash: string; type: string; size: number }> {
     if (getState().demo) return demoApi('GET', `${filesBase(id)}/file?path=${enc(path)}`, undefined) as any;
     const r = await fetch(`${filesBase(id)}/file?path=${enc(path)}`, { credentials: 'same-origin' });

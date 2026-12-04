@@ -5,6 +5,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import type http from 'node:http';
+import { execFile } from 'node:child_process';
+import { CCC_HOME } from './config.ts';
 import { HttpError } from './agents.ts';
 import type { Blobs } from './blobs.ts';
 
@@ -64,7 +66,8 @@ export function list(root: string, p: string | null, all: boolean) {
  * `view` = render an .html/.htm file as a page for the Artifacts preview: text/html, but under a CSP sandbox
  * with scripts and no same-origin, so it runs in an opaque origin (no cookies, no API, no top navigation).
  */
-export function read(root: string, p: string | null, res: http.ServerResponse, view = false) {
+export function read(root: string, p: string | null, res: http.ServerResponse, view = false, req?: http.IncomingMessage, w = 0) {
+  if (w && p && THUMBABLE.test(p)) return thumb(root, p, res, w, req);
   if (view && p && /\.pdf$/i.test(p)) {
     // A PDF for the Artifacts preview: the browser's own viewer, streamed (no 5 MB limit), never as a page of ours.
     const { abs, inside } = resolveIn(root, p);
@@ -95,7 +98,7 @@ export function read(root: string, p: string | null, res: http.ServerResponse, v
     });
     return void res.end(buf);
   }
-  return readRaw(root, p, res);
+  return readRaw(root, p, res, req);
 }
 
 /** What Claude can do with an upload: look at it (image), read it (pdf), or work with the file by path (anything else). */
@@ -157,7 +160,7 @@ export function linkUpload(root: string, name: string, contentType: string, blob
   return { path: at, rel: path.relative(real(root), at).split(path.sep).join('/'), kind: kindOf(ext), bytes: size, sha256 };
 }
 
-function readRaw(root: string, p: string | null, res: http.ServerResponse) {
+function readRaw(root: string, p: string | null, res: http.ServerResponse, req?: http.IncomingMessage) {
   if (!p) throw new HttpError(400, 'path required');
   const { abs, inside } = resolveIn(root, p);
   const ext = path.extname(abs).toLowerCase();
@@ -165,6 +168,9 @@ function readRaw(root: string, p: string | null, res: http.ServerResponse) {
   let st: fs.Stats;
   try { st = fs.statSync(abs); } catch { throw new HttpError(404, 'no such file'); }
   if (!st.isFile()) throw new HttpError(400, 'not a file');
+  // Images: cacheable, revalidated by a cheap tag (size + mtime), so a chat redraw costs a 304, not the whole picture.
+  const etag = IMAGE[ext] ? `"${st.size.toString(36)}-${Math.round(st.mtimeMs).toString(36)}"` : '';
+  if (etag && req?.headers['if-none-match'] === etag) { res.writeHead(304, { etag, 'cache-control': 'private, no-cache' }); return void res.end(); }
   if (st.size > MAX_READ) throw new HttpError(413, `file is ${Math.round(st.size / 1e6)} MB; the limit is 5 MB`);
   const buf = fs.readFileSync(abs);
   // Never let a file run as a page in our origin: no HTML, no scripts. Text goes out as text/plain.
@@ -172,12 +178,55 @@ function readRaw(root: string, p: string | null, res: http.ServerResponse) {
   res.writeHead(200, {
     'content-type': type,
     'content-length': buf.length,
-    'cache-control': 'no-store',
+    'cache-control': etag ? 'private, no-cache' : 'no-store',
+    ...(etag ? { etag } : {}),
     'x-ccc-hash': sha1(buf),
     'x-content-type-options': 'nosniff',
     'content-security-policy': "default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; sandbox",
     'content-disposition': `inline; filename="${path.basename(abs).replace(/[^\w.-]/g, '_')}"`,
   });
+  res.end(buf);
+}
+
+// ---- Previews: chat shows images small, so it asks for ?w=<px> and gets a WebP that size (made once with ffmpeg,
+// kept in $CCC_HOME/thumbs keyed by path, size, mtime and width) instead of the multi-MB original.
+const THUMBABLE = /\.(png|jpe?g|webp|bmp|avif)$/i;
+const MAX_THUMB_SRC = 60 * 1024 * 1024;
+const making = new Map<string, Promise<void>>();
+function thumbFile(abs: string, st: fs.Stats, width: number) {
+  const key = sha1(Buffer.from(`${abs}|${st.size}|${st.mtimeMs}|${width}`)).slice(0, 24);
+  return { key, out: path.join(CCC_HOME, 'thumbs', `${key}.webp`) };
+}
+function makeThumb(abs: string, st: fs.Stats, width: number): Promise<void> {
+  const { key, out } = thumbFile(abs, st, width);
+  if (fs.existsSync(out)) return Promise.resolve();
+  let job = making.get(key);
+  if (!job) {
+    fs.mkdirSync(path.dirname(out), { recursive: true });
+    const tmp = `${out}.${process.pid}.tmp.webp`;
+    job = new Promise<void>((ok, bad) => execFile('ffmpeg', ['-v', 'error', '-y', '-i', abs, '-vf', `scale='min(iw,${width})':-2:flags=lanczos`, '-frames:v', '1', '-c:v', 'libwebp', '-quality', width >= 1600 ? '85' : '74', tmp],
+      { timeout: 30_000 }, (e) => { if (e) { fs.rmSync(tmp, { force: true }); bad(e); } else { fs.renameSync(tmp, out); ok(); } }))
+      .finally(() => making.delete(key));
+    making.set(key, job);
+  }
+  return job;
+}
+const LARGE = 2400; // the viewer's size
+async function thumb(root: string, p: string, res: http.ServerResponse, w: number, req?: http.IncomingMessage) {
+  const { abs } = resolveIn(root, p); // images may come from anywhere, as in readRaw
+  let st: fs.Stats;
+  try { st = fs.statSync(abs); } catch { throw new HttpError(404, 'no such file'); }
+  if (!st.isFile()) throw new HttpError(400, 'not a file');
+  if (st.size > MAX_THUMB_SRC) throw new HttpError(413, 'image too large');
+  const width = Math.min(LARGE, Math.max(160, Math.round(w / 80) * 80));
+  const { key, out } = thumbFile(abs, st, width);
+  // A chat preview was asked for: get the viewer's large copy ready too, so a tap opens it without waiting.
+  if (width < LARGE) setTimeout(() => { makeThumb(abs, st, LARGE).catch(() => {}); }, 50);
+  const etag = `"t${key}"`;
+  if (req?.headers['if-none-match'] === etag) { res.writeHead(304, { etag, 'cache-control': 'private, no-cache' }); return void res.end(); }
+  try { await makeThumb(abs, st, width); } catch { return readRaw(root, p, res, req); } // no ffmpeg / odd file: the original
+  const buf = fs.readFileSync(out);
+  res.writeHead(200, { 'content-type': 'image/webp', 'content-length': buf.length, 'cache-control': 'private, no-cache', etag, 'x-content-type-options': 'nosniff' });
   res.end(buf);
 }
 
