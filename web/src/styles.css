@@ -1404,3 +1404,29 @@ html, body { overflow: hidden; overscroll-behavior: none; }
 .main, .main.scroll, .chat, .fx-entries { overflow-x: hidden; }
 .main.scroll, .chat, .fx-entries { overscroll-behavior: contain; }
 .signin { height: 100dvh; overflow-y: auto; }
+
+/* ---------- Tab slide (phone) ----------
+   Switching tabs slides the page sideways, like a native app: the new tab comes in from the side of the tab you
+   tapped, the old one drifts the other way and fades. Header and tab bar stay put. Uses View Transitions
+   (App.tsx pickTab); without support, or with reduced motion, tabs switch instantly as before. */
+.app.phone .main.scroll { view-transition-name: tabpane; }
+/* The page scrolls under the fixed tab bar and New pill: give them their own layers so the sliding page stays
+   underneath them (named elements later in the page paint on top), and keep them still. */
+.app.phone > .tabbar { view-transition-name: tabbar; }
+.app.phone > .new-pill { view-transition-name: newpill; }
+html[data-tab-dir]::view-transition-group(tabbar), html[data-tab-dir]::view-transition-group(newpill),
+html[data-tab-dir]::view-transition-old(tabbar), html[data-tab-dir]::view-transition-new(tabbar) { animation: none; }
+html[data-tab-dir]::view-transition-old(root), html[data-tab-dir]::view-transition-new(root) { animation: none; }
+html[data-tab-dir]::view-transition-group(tabpane) { animation-duration: 280ms; overflow: clip; }
+html[data-tab-dir]::view-transition-old(tabpane), html[data-tab-dir]::view-transition-new(tabpane) {
+  animation-duration: 280ms; animation-timing-function: cubic-bezier(.22, .8, .24, 1); animation-fill-mode: both;
+  mix-blend-mode: normal; height: 100%; object-fit: none; object-position: top;
+}
+html[data-tab-dir=fwd]::view-transition-old(tabpane) { animation-name: tab-out-left; }
+html[data-tab-dir=fwd]::view-transition-new(tabpane) { animation-name: tab-in-right; }
+html[data-tab-dir=back]::view-transition-old(tabpane) { animation-name: tab-out-right; }
+html[data-tab-dir=back]::view-transition-new(tabpane) { animation-name: tab-in-left; }
+@keyframes tab-out-left { to { transform: translateX(-28%); opacity: 0; } }
+@keyframes tab-out-right { to { transform: translateX(28%); opacity: 0; } }
+@keyframes tab-in-right { from { transform: translateX(100%); } }
+@keyframes tab-in-left { from { transform: translateX(-100%); } }

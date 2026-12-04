@@ -1,3 +1,4 @@
+import { flushSync } from 'react-dom';
 // The shell. Phone: one region at a time, bottom tabs. Desktop: list beside the open agent.
 import { useCallback, useEffect, useState } from 'react';
 import { api } from './api.ts';
@@ -64,7 +65,20 @@ export function App() {
   useEffect(() => { if (!route.agent) setDeskTab(route.tab); }, [route.tab, route.agent]);
   const tab = desktop ? deskTab : route.tab;
   const pickTab = (t: typeof tab) => (e: React.MouseEvent) => {
-    if (desktop && route.agent) { e.preventDefault(); setDeskTab(t); sessionStorage.setItem('ccc.tab', t); }
+    if (desktop && route.agent) { e.preventDefault(); setDeskTab(t); sessionStorage.setItem('ccc.tab', t); return; }
+    // Phone: the page slides sideways to the new tab (left for a tab to the right, right for one to the left),
+    // like a native app. View Transitions snapshot the old page, so nothing old stays mounted. Skipped where
+    // unsupported or when the phone asks for reduced motion: the tab then just switches, as before.
+    if (desktop || route.agent || t === route.tab) return;
+    const doc = document as Document & { startViewTransition?: (cb: () => void) => { finished: Promise<void> } };
+    if (!doc.startViewTransition || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    e.preventDefault();
+    const order = ['inbox', 'agents', 'monitor', 'files', 'settings'];
+    const root = document.documentElement;
+    root.dataset.tabDir = order.indexOf(t) > order.indexOf(route.tab) ? 'fwd' : 'back';
+    doc.startViewTransition(() => {
+      flushSync(() => { history.pushState(null, '', `#/${t}`); window.dispatchEvent(new HashChangeEvent('hashchange')); });
+    }).finished.finally(() => { delete root.dataset.tabDir; });
   };
   const openNew = useCallback(() => setSheet('new'), []);
   // The New pill steps aside (fades, 140ms) while an open Inbox decision sits under it, so it never covers
