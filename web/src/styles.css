@@ -1173,7 +1173,9 @@ html.solid-chrome .sheet-glass { -webkit-backdrop-filter: none; backdrop-filter:
 .peer-msg.out { align-self: flex-end; background: color-mix(in oklab, var(--accent) 7%, var(--surface)); }
 .peer-head { display: flex; align-items: center; gap: 6px; font-size: 13px; }
 .peer-dir { color: var(--muted); }
-.peer-name { display: inline-flex; align-items: center; gap: 5px; font-weight: 600; }
+.peer-head > .faint { white-space: nowrap; flex: none; }
+.peer-head time { white-space: nowrap; flex: none; }
+.peer-name { display: inline-flex; align-items: center; gap: 5px; font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 button.peer-name:hover { text-decoration: underline; }
 .peer-head time { margin-left: auto; }
 .peer-body { text-align: left; color: var(--muted); font-size: 13.5px; }

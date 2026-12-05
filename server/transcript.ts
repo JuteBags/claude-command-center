@@ -183,6 +183,8 @@ export class TranscriptReader {
   /** Keeps a UTF-8 character split across two reads whole. */
   private decoder = new StringDecoder('utf8');
   private tools = new Map<string, Extract<ChatItem, { kind: 'tool' }>>();
+  /** Session addresses ("uds:/run/user/…/cc-socks/<pid>.sock") → agent names, learnt from incoming peer messages. */
+  private addrs = new Map<string, string>();
   private timer: NodeJS.Timeout | null = null;
   private watcher: fs.FSWatcher | null = null;
   private soon = false;
@@ -305,6 +307,13 @@ export class TranscriptReader {
     }
   }
 
+  private learnAddrs(t: string) {
+    if (!t.includes('<cross-session-message')) return;
+    for (const m of t.matchAll(/<cross-session-message\b([^>]*)>/g)) {
+      const from = /\bfrom="([^"]*)"/.exec(m[1])?.[1]; const name = /\bfrom-name="([^"]*)"/.exec(m[1])?.[1];
+      if (from && name && from !== name) this.addrs.set(from, name);
+    }
+  }
   private push(item: ChatItem, added: ChatItem[]) { this.items.push(item); added.push(item); }
 
   private pushPeers(list: { from: string; text: string }[], id: string, ts: string, added: ChatItem[]) {
@@ -340,6 +349,8 @@ export class TranscriptReader {
       content.forEach((c: any, n: number) => {
         if (c.type === 'text' && c.text?.trim()) this.push({ kind: 'assistant', id: `${uuid}:${n}`, ts, text: c.text }, added);
         else if (c.type === 'tool_use') {
+          // A reply goes to the sender's session address, not its name: show the name learnt from its message.
+          if (c.name === 'SendMessage' && typeof c.input?.to === 'string' && this.addrs.has(c.input.to)) c.input = { ...c.input, to: this.addrs.get(c.input.to) };
           const item = { kind: 'tool' as const, id: c.id ?? `${uuid}:${n}`, ts, name: c.name, summary: summarizeTool(c.name, c.input), input: c.input, agentType: c.input?.subagent_type };
           this.tools.set(item.id, item);
           this.push(item, added);
@@ -347,6 +358,7 @@ export class TranscriptReader {
       });
     } else if (rec.type === 'user' && msg) {
       const content = msg.content;
+      this.learnAddrs(rawUserText(content));
       // After a compaction Claude Code writes its summary as a user record. It is not the owner's words:
       // fold it into the compaction row instead of showing it as a giant user message.
       const after = this.compacted;
@@ -405,6 +417,7 @@ export class TranscriptReader {
       const a = rec.attachment;
       const kind = a.origin?.kind;
       const text = userText(a.prompt);
+      this.learnAddrs(text);
       if (kind === 'peer' || (kind !== 'human' && /^\s*<cross-session-message\b/.test(text))) {
         const body = typeof a.origin?.body === 'string' ? a.origin.body.trim() : '';
         const from = String(a.origin?.name ?? '') || peerMessages(text)[0]?.from || 'another agent';
