@@ -372,12 +372,15 @@ function TurnView({ t, agent, running }: { t: Turn; agent: A; running: boolean }
       ) : null}
       {/* What this agent told other agents (its SendMessage calls), visible without opening the steps. */}
       {tools.filter((x) => x.name === 'SendMessage' && x.input && typeof x.input.to === 'string').map((x) => (
-        <PeerBubble key={`${x.id}:out`} dir="out" name={String(x.input.to).replace(/\s*\[[^\]]*\]$/, '')} text={String(x.input.message ?? '')} summary={typeof x.input.summary === 'string' ? x.input.summary : undefined} ts={x.ts} fileBase={fileBase} />
+        <PeerBubble key={`${x.id}:out`} dir="out" name={peerLabel(String(x.input.to))} text={String(x.input.message ?? '')} summary={typeof x.input.summary === 'string' ? x.input.summary : undefined} ts={x.ts} fileBase={fileBase} />
       ))}
       {t.final ? <div className="msg assistant final"><Reply text={t.final.text} fileBase={fileBase} /></div> : null}
     </section>
   );
 }
+
+/** A SendMessage target as a name: drop a "[ref]" suffix; a raw session address the reader couldn't name reads "another agent". */
+const peerLabel = (to: string) => (/^(uds:|\/)/.test(to) ? 'another agent' : to.replace(/\s*\[[^\]]*\]$/, ''));
 
 function WorkSummary({ tools }: { tools: Tool[] }) {
   const diff = tools.reduce((acc, t) => { const d = toolDiff(t.name, t.input); if (d) { const c = diffCount(d); acc.add += c.add; acc.del += c.del; } return acc; }, { add: 0, del: 0 });

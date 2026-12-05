@@ -264,3 +264,14 @@ test('a big transcript (an adopted session) is read from its tail, in chunks, wi
   assert.equal(projectSlug('/home/ubuntu/work/Intelehealth'), '-home-ubuntu-work-Intelehealth');
   assert.equal(projectSlug(String.raw`S:\work\Intelehealth`), 'S--work-Intelehealth');
 });
+
+test('a SendMessage reply addressed to a session socket shows the sender\'s name learnt from its message', () => {
+  const id = 'sreply';
+  const ask = '<cross-session-message from="uds:/run/user/1001/cc-socks/42.sock" from-name="Vm-Manager" from-mode="bypass">\nNeed anything?\n</cross-session-message>';
+  const send = rec({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', id: 'tu1', name: 'SendMessage', input: { to: 'uds:/run/user/1001/cc-socks/42.sock', message: 'Nothing needed.' } }] } });
+  const other = rec({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', id: 'tu2', name: 'SendMessage', input: { to: 'uds:/run/user/1001/cc-socks/99.sock', message: 'hi' } }] } });
+  write(id, [user(ask, { isMeta: true }), send, other]);
+  const tools = read(id).r.items.filter((i) => i.kind === 'tool') as Extract<Item, { kind: 'tool' }>[];
+  assert.equal((tools[0].input as { to: string }).to, 'Vm-Manager');
+  assert.equal((tools[1].input as { to: string }).to, 'uds:/run/user/1001/cc-socks/99.sock', 'unknown address left for the UI ("another agent")');
+});
