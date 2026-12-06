@@ -240,7 +240,7 @@ export function Terminal({ id, running, onWake }: { id: string; running: boolean
   }
   return (
     <div className="term-wrap">
-      <div className="term-scroll"><div ref={host} className="term" /></div>
+      <div className="term-scroll"><div className="term-pad"><div ref={host} className="term" /></div></div>
       <div className="keybar" role="toolbar" aria-label="Terminal keys">
         {coarse ? (
           <button className={`kb-toggle${kb ? ' on' : ''}`} aria-pressed={kb} aria-label={kb ? 'Hide keyboard' : 'Show keyboard'}
