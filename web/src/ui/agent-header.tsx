@@ -4,7 +4,8 @@
 // when the link is slow or down, so an outage is never hidden on this screen.
 // Tabs: Base UI Tabs (line, with an indicator and roving focus) and Badge counts; all five fit down to 360 px.
 import { Tabs } from '@base-ui/react/tabs';
-import { ChevronLeft, Ellipsis, Power } from 'lucide-react';
+import { ChevronLeft, Ellipsis, PanelLeft, Power } from 'lucide-react';
+import { useSideOpen } from '@/ui/side';
 import type { AgentView, ApprovalView } from '../types.ts';
 import { statusLine } from '../util.ts';
 import { Avatar } from '../components/Avatar.tsx';
@@ -18,10 +19,11 @@ export type Pane = 'chat' | 'changes' | 'files' | 'artifacts' | 'terminal';
 
 const icon = 'size-11 rounded-[14px] text-muted-foreground hover:text-foreground';
 
-export function AgentHeader({ agent, mine, approvals, desktop, starting, onBack, onWake, onMenu }: {
+export function AgentHeader({ agent, mine, approvals, desktop, starting, onBack, onWake, onMenu, onSide }: {
   agent: AgentView; mine: ApprovalView[]; approvals: ApprovalView[]; desktop: boolean; starting: boolean;
-  onBack: () => void; onWake: () => void; onMenu: () => void;
+  onBack: () => void; onWake: () => void; onMenu: () => void; onSide?: () => void;
 }) {
+  const sideOpen = useSideOpen();
   const ping = usePing();
   const waiting = mine.length + (agent.dialog && !mine.length ? 1 : 0);
   const state = starting ? 'Starting… this can take a few seconds'
@@ -38,6 +40,11 @@ export function AgentHeader({ agent, mine, approvals, desktop, starting, onBack,
   return (
     <header className={cn('agent-head v2', waiting && 'state-light')}>
       {!desktop ? <Button variant="ghost" size="icon" className={cn(icon, '-mr-1')} onClick={onBack} aria-label="Back"><ChevronLeft className="size-6" /></Button> : null}
+      {/* Desktop: show or hide the sidebar (also Ctrl/⌘+B, or B). */}
+      {desktop && onSide ? (
+        <Button variant="ghost" size="icon" className={cn(icon, 'size-9 -ml-1 rounded-[10px]')} onClick={onSide} aria-pressed={!sideOpen}
+          aria-label={sideOpen ? 'Hide the sidebar' : 'Show the sidebar'} title={`${sideOpen ? 'Hide' : 'Show'} the sidebar  (Ctrl+B)`}><PanelLeft className="size-[19px]" /></Button>
+      ) : null}
       <Avatar agent={agent} size={desktop ? 40 : 44} waiting={!!mine.length} />
       <div className="flex min-w-0 flex-1 flex-col gap-0.5 pl-1">
         <h1 className="m-0 flex min-w-0 items-center gap-1.5 text-[18px] leading-tight font-[680] tracking-[-0.015em] text-foreground">
@@ -66,16 +73,18 @@ export function AgentHeader({ agent, mine, approvals, desktop, starting, onBack,
   );
 }
 
-export function AgentTabs({ active, counts, onPick }: { active: Pane; counts: Partial<Record<Pane, number>>; onPick: (p: Pane) => void }) {
+export function AgentTabs({ active, beside, counts, onPick }: { active: Pane; beside?: Pane; counts: Partial<Record<Pane, number>>; onPick: (p: Pane) => void }) {
   const items: [Pane, string, string?][] = [['chat', 'Chat'], ['changes', 'Changes'], ['files', 'Files'], ['artifacts', 'Artifacts'], ['terminal', 'Terminal', 'Terminal  T']];
   return (
     <Tabs.Root value={active}>
       {/* Each tab acts on click (and Enter/Space after arrow keys), so tapping the open Terminal tab still toggles the split. */}
       <Tabs.List aria-label="View" className="tabs v2 relative flex gap-0.5 px-2">
         {items.map(([p, label, title]) => (
-          <Tabs.Tab key={p} value={p} title={title} onClick={() => onPick(p)}
+          <Tabs.Tab key={p} value={p} title={beside === p ? 'Terminal is open beside the chat: click to close  T' : title} data-beside={beside === p ? '' : undefined} onClick={() => onPick(p)}
             className="flex h-11 min-w-0 flex-auto items-center justify-center gap-1 px-1.5 text-[14px] font-[560] whitespace-nowrap text-muted-foreground outline-none transition-colors duration-150 hover:text-foreground focus-visible:rounded-[10px] focus-visible:ring-2 focus-visible:ring-ring data-active:text-foreground min-[900px]:flex-none min-[900px]:px-3">
             {label}
+            {/* Open beside the main pane (desktop split): a small dot, the tab stays clickable to close it. */}
+            {beside === p ? <span className="tab-beside" aria-label="(open beside)" /> : null}
             {counts[p] ? <Badge className="h-5 min-w-5 rounded-full bg-white/10 px-1.5 text-[12px] font-[680] text-foreground tabular-nums">{counts[p]}</Badge> : null}
           </Tabs.Tab>
         ))}

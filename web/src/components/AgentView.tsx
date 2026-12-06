@@ -17,6 +17,9 @@ import { Md } from './Md.tsx';
 import { PingChip } from './Ping.tsx';
 import { AgentPreviews } from './Previews.tsx';
 import { AgentHeader, AgentTabs } from '@/ui/agent-header';
+import { Group, Panel, Separator } from 'react-resizable-panels';
+import { PanelRightClose } from 'lucide-react';
+import { toggleSide } from '@/ui/side';
 import { Sheet } from './Sheet.tsx';
 import { Files } from './Files.tsx';
 import { Artifacts, useArtifactList } from './Artifacts.tsx';
@@ -27,6 +30,10 @@ const TerminalLazy = lazy(() => import('./Terminal.tsx').then((m) => ({ default:
 const Terminal = (p: { id: string; running: boolean; onWake: () => void }) => <Suspense fallback={<div className="term-wrap" />}><TerminalLazy {...p} /></Suspense>;
 
 type Pane = 'chat' | 'changes' | 'files' | 'artifacts' | 'terminal';
+
+function splitLayout() {
+  try { const l = JSON.parse(localStorage.getItem('ccc.splitLayout') ?? ''); return l && typeof l.main === 'number' && typeof l.term === 'number' ? l : undefined; } catch { return undefined; }
+}
 
 export function AgentView({ id, pane, desktop }: { id: string; pane: Pane; desktop: boolean }) {
   const syncing = useSyncing();
@@ -40,6 +47,7 @@ export function AgentView({ id, pane, desktop }: { id: string; pane: Pane; deskt
   const [menu, setMenu] = useState(false);
   const v = useVerbosity();
   const [split, setSplit] = useState(() => localStorage.getItem('ccc.split') === '1');
+  const setSplitTo = (v: boolean) => { setSplit(v); localStorage.setItem('ccc.split', v ? '1' : '0'); };
 
   useEffect(() => {
     if (!agent) return;
@@ -60,7 +68,10 @@ export function AgentView({ id, pane, desktop }: { id: string; pane: Pane; deskt
 
   useEffect(() => {
     const k = (e: KeyboardEvent) => {
+      // Ctrl/⌘+B toggles the sidebar from anywhere but the terminal (Ctrl+B belongs to the TUI there).
+      if (desktop && (e.metaKey || e.ctrlKey) && !e.altKey && e.key.toLowerCase() === 'b' && !(e.target as HTMLElement)?.closest('.xterm')) { e.preventDefault(); toggleSide(); return; }
       if ((e.target as HTMLElement)?.closest('input, textarea, .xterm') || e.metaKey || e.ctrlKey || e.altKey) return;
+      if (desktop && (e.key === 'b' || e.key === 'B')) { toggleSide(); return; }
       if (e.key === '[') step(-1);
       else if (e.key === ']') step(1);
       else if (e.key === 't' || e.key === 'T') setPaneTo(pane === 'terminal' ? 'chat' : 'terminal');
@@ -105,11 +116,14 @@ export function AgentView({ id, pane, desktop }: { id: string; pane: Pane; deskt
   const dockTotal = docked.length + (agent.dialog && !docked.length ? 1 : 0);
   const files = changes(chat ?? []);
   const setPaneTo = (p: Pane) => {
-    if (p === 'terminal' && wide && desktop) { const v = !split; setSplit(v); localStorage.setItem('ccc.split', v ? '1' : '0'); if (pane === 'terminal') go(`agent/${agent.id}`, true); return; }
+    if (p === 'terminal' && wide && desktop) { setSplitTo(!split); if (pane === 'terminal') go(`agent/${agent.id}`, true); return; }
+    // Chat only (owner, 6 Dec 2026): Chat while the chat is already the main pane closes the terminal beside it.
+    // From Changes or Files, Chat just switches the main pane and the terminal stays.
+    if (p === 'chat' && pane === 'chat' && split) { setSplitTo(false); return; }
     go(`agent/${agent.id}${p === 'chat' ? '' : `/${p}`}`, true);
   };
   const showSplit = split && wide && desktop;
-  const termTabOn = showSplit || pane === 'terminal';
+  // The tab bar shows the main pane; the Terminal tab carries an "open beside" mark while the split is on.
   const starting = !up && (waking || agent.status === 'starting');
   const wake = () => { setWaking(true); navigator.vibrate?.(10); void api.open(agent.id, undefined, agent.name).catch(() => setWaking(false)); };
   const onQueued = (text: string, voice = false) => {
@@ -122,7 +136,7 @@ export function AgentView({ id, pane, desktop }: { id: string; pane: Pane; deskt
 
   return (
     <div className={`agent ${showSplit ? 'split' : ''}`}>
-      <AgentHeader agent={agent} mine={mine} approvals={approvals} desktop={desktop} starting={starting}
+      <AgentHeader agent={agent} onSide={desktop ? toggleSide : undefined} mine={mine} approvals={approvals} desktop={desktop} starting={starting}
         onBack={() => (history.length > 1 ? history.back() : go('inbox'))} onWake={wake} onMenu={() => setMenu(true)} />
 
       {v !== 'minimal' ? <div className="ah-meta">
@@ -134,29 +148,45 @@ export function AgentView({ id, pane, desktop }: { id: string; pane: Pane; deskt
         {agent.background ? <span>{agent.background}</span> : null}
       </div> : null}
 
-      <AgentTabs active={termTabOn ? 'terminal' : pane} counts={{ changes: files.length, artifacts: arts }} onPick={setPaneTo} />
+      <AgentTabs active={pane} beside={showSplit ? 'terminal' : undefined} counts={{ changes: files.length, artifacts: arts }} onPick={setPaneTo} />
 
-      <div className="agent-body">
-        <div className="agent-main">
-          {pane === 'terminal' && !showSplit
-            ? <Terminal id={agent.id} running={agent.running} onWake={wake} />
-            : pane === 'changes' ? <Changes files={files} cwd={agent.cwd} loading={!chat} />
-            : pane === 'files' ? <Files agentId={agent.id} cwd={agent.cwd} desktop={desktop} />
-            : pane === 'artifacts' ? <Artifacts agentId={agent.id} cwd={agent.cwd} items={chat} desktop={desktop} />
-            : <Chat items={chat} agent={agent} pending={pending} starting={starting} onWake={wake} />}
-          {(pane !== 'terminal' || showSplit) && pane !== 'files' && pane !== 'artifacts' ? (
-            <div className="dock">
-              {docked[0] ? (
-                <DockedDecision key={docked[0].id} a={docked[0]} agent={agent} of={dockTotal > 1 ? `1 of ${dockTotal}` : undefined} hotkeys={desktop} timeoutSec={timeout} />
-              ) : null}
-              {agent.dialog && !docked.length ? <DialogCard key={agent.dialog.key} agent={agent} dialog={agent.dialog} /> : null}
-              {!docked.length && !agent.dialog ? <NextUp current={agent.id} /> : null}
-              <Composer agent={agent} desktop={desktop} onQueued={onQueued} dropPending={dropPending} />
-            </div>
-          ) : null}
-        </div>
-        {showSplit ? <aside className="agent-term"><Terminal id={agent.id} running={agent.running} onWake={wake} /></aside> : null}
-      </div>
+      {/* Chat | terminal, with a drag handle between them (shadcn Resizable = react-resizable-panels). One tree either way,
+          so opening or closing the terminal never remounts the chat (its scroll and the composer text stay). The split
+          is remembered, and the terminal keeps at least ~MIN_COLS columns. */}
+      <Group orientation="horizontal" className="agent-body" onLayoutChanged={(l) => { if (showSplit) localStorage.setItem('ccc.splitLayout', JSON.stringify(l)); }}>
+        <Panel id="main" minSize={showSplit ? '420px' : undefined} className="agent-panel">
+          <div className="agent-main">
+            {pane === 'terminal' && !showSplit
+              ? <Terminal id={agent.id} running={agent.running} onWake={wake} />
+              : pane === 'changes' ? <Changes files={files} cwd={agent.cwd} loading={!chat} />
+              : pane === 'files' ? <Files agentId={agent.id} cwd={agent.cwd} desktop={desktop} />
+              : pane === 'artifacts' ? <Artifacts agentId={agent.id} cwd={agent.cwd} items={chat} desktop={desktop} />
+              : <Chat items={chat} agent={agent} pending={pending} starting={starting} onWake={wake} />}
+            {(pane !== 'terminal' || showSplit) && pane !== 'files' && pane !== 'artifacts' ? (
+              <div className="dock">
+                {docked[0] ? (
+                  <DockedDecision key={docked[0].id} a={docked[0]} agent={agent} of={dockTotal > 1 ? `1 of ${dockTotal}` : undefined} hotkeys={desktop} timeoutSec={timeout} />
+                ) : null}
+                {agent.dialog && !docked.length ? <DialogCard key={agent.dialog.key} agent={agent} dialog={agent.dialog} /> : null}
+                {!docked.length && !agent.dialog ? <NextUp current={agent.id} /> : null}
+                <Composer agent={agent} desktop={desktop} onQueued={onQueued} dropPending={dropPending} />
+              </div>
+            ) : null}
+          </div>
+        </Panel>
+        {showSplit ? <Separator className="split-sep" /> : null}
+        {showSplit ? (
+          <Panel id="term" minSize="380px" defaultSize={`${splitLayout()?.term ?? 46}%`} className="agent-panel">
+            <aside className="agent-term">
+              <div className="term-head">
+                <span>Terminal</span>
+                <button className="icon-btn term-close" onClick={() => setSplitTo(false)} title="Close the terminal: chat only  (T)" aria-label="Close the terminal"><PanelRightClose size={17} /></button>
+              </div>
+              <Terminal id={agent.id} running={agent.running} onWake={wake} />
+            </aside>
+          </Panel>
+        ) : null}
+      </Group>
 
       {menu ? <AgentMenu agent={agent} onClose={() => setMenu(false)} peers={peers.length > 1 ? { at: idx + 1, of: peers.length, step } : null} /> : null}
     </div>
