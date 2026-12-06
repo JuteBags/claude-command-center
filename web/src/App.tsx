@@ -16,6 +16,7 @@ import { PingChip } from './components/Ping.tsx';
 import { Icon } from './components/Icon.tsx';
 import { Inbox } from './components/Inbox.tsx';
 import { NewAgent } from '@/ui/new-agent';
+import { useSideOpen } from '@/ui/side';
 import { AdoptSession } from '@/ui/adopt-session';
 import { Palette } from './components/Palette.tsx';
 import { plain } from './components/Md.tsx';
@@ -35,6 +36,7 @@ const TAB_ORDER = ['inbox', 'agents', 'monitor', 'files', 'settings'] as const;
 export function App() {
   const route = useRoute();
   const desktop = useMedia('(min-width: 900px)');
+  const sideOpen = useSideOpen();
   const conn = useStore((s) => s.conn);
   const updateReady = useStore((s) => s.updateReady);
   const demo = useStore((s) => s.demo);
@@ -232,10 +234,10 @@ export function App() {
   }
 
   return (
-    <div className={`app ${desktop ? 'desk' : 'phone'} ${route.agent ? 'has-agent' : ''}`}>
+    <div className={`app ${desktop ? 'desk' : 'phone'} ${route.agent ? 'has-agent' : ''} ${desktop && route.agent && !sideOpen ? 'side-closed' : ''}`}>
       {desktop ? (
         <>
-          <aside className="side">
+          <aside className="side" inert={desktop && route.agent && !sideOpen ? true : undefined}>
             {topbar}
             {tabs}
             <div className="side-scroll">{listPane}</div>

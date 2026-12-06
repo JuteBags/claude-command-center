@@ -297,7 +297,21 @@ textarea:focus, input:not([type="checkbox"]):focus { border-color: var(--border-
 
 .agent-body { flex: 1; min-height: 0; display: flex; }
 .agent-main { flex: 1; min-width: 0; display: flex; flex-direction: column; min-height: 0; }
-.agent-term { width: min(46%, 720px); border-left: 1px solid var(--border); display: flex; flex-direction: column; min-height: 0; }
+.agent-panel { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+.agent-term { flex: 1; display: flex; flex-direction: column; min-height: 0; background: var(--term-bg); }
+.term-head { display: flex; align-items: center; justify-content: space-between; height: 34px; padding: 0 6px 0 14px; flex: none;
+  font-size: 12.5px; font-weight: 560; color: var(--muted); border-bottom: 1px solid var(--border); background: var(--side); }
+.term-head .icon-btn { width: 30px; height: 30px; border-radius: 8px; }
+/* The drag handle between chat and terminal: a hairline that lights up on hover and while dragging. */
+.split-sep { position: relative; flex: none; width: 1px; background: var(--border); outline: none; transition: background-color .15s; }
+.split-sep::after { content: ''; position: absolute; inset: 0 -4px; }
+.split-sep:hover, .split-sep[data-separator='hover'], .split-sep[data-separator='active'], .split-sep:focus-visible { background: var(--accent); }
+.tab-beside { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); margin-left: 2px; }
+/* Desktop sidebar hidden: the agent gets the whole width. */
+.app.desk { transition: grid-template-columns .2s var(--ease-ccc, ease); }
+.app.desk.side-closed { grid-template-columns: 0 1fr; }
+.app.desk.side-closed .side { overflow: hidden; border-right: 0; }
+@media (prefers-reduced-motion: reduce) { .app.desk { transition: none; } }
 
 .chat { flex: 1; overflow-y: auto; min-height: 0; position: relative; scrollbar-width: thin; }
 .chat-inner { max-width: 820px; margin: 0 auto; padding: 18px 18px 12px; display: flex; flex-direction: column; gap: 14px; }
