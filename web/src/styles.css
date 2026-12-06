@@ -387,8 +387,13 @@ textarea:focus, input:not([type="checkbox"]):focus { border-color: var(--border-
 .term-wrap { flex: 1; display: flex; flex-direction: column; min-height: 0; background: var(--term-bg); }
 /* Vertical swipes are ours (they scroll Claude's history), sideways ones pan a terminal wider than the screen;
    the page behind never moves. */
-.term-scroll { flex: 1; min-height: 0; overflow: auto; touch-action: pan-x; overscroll-behavior: contain; }
-.term { height: 100%; width: 100%; padding: 10px 12px 0; -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
+/* The terminal never scrolls up and down here (Claude scrolls its own history), only sideways at MIN_COLS on a phone.
+   The padding sits on .term-pad, not on the host xterm opens in: FitAddon sizes rows from the host's own height and
+   ignores the host's padding, so padding there made the screen a few px taller than its box. On Windows that showed
+   a scrollbar, which narrowed the box, which refitted the columns, which hid the scrollbar again: the jitter (6 Dec 2026). */
+.term-scroll { flex: 1; min-height: 0; overflow-x: auto; overflow-y: hidden; touch-action: pan-x; overscroll-behavior: contain; }
+.term-pad { height: 100%; box-sizing: border-box; padding: 10px 12px 0; }
+.term { height: 100%; width: 100%; -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
 .app.desk .term { width: auto; }
 .keybar { display: flex; gap: 6px; padding: 8px 34px calc(8px + var(--safe-b)) 10px; overflow-x: auto; scrollbar-width: none; background: var(--side);
   /* #12: more keys past the edge fade out instead of being cut; the end padding lets the last key scroll clear of the fade */
