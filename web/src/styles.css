@@ -1460,3 +1460,16 @@ html[data-tab-dir=back]::view-transition-new(tabpane) { animation-name: tab-in-l
 @keyframes tab-out-right { to { transform: translateX(28%); opacity: 0; } }
 @keyframes tab-in-right { from { transform: translateX(100%); } }
 @keyframes tab-in-left { from { transform: translateX(-100%); } }
+
+/* Desktop sidebar top bar (380px): the usage rings never shrink below their content (they overlapped: "wk 6%" with
+   the ring over the number, owner 6 Dec 2026). The room comes from the New button (icon only here, "New agent  N" on
+   hover) and the ping's unit instead. */
+.topbar .limits.compact .limit.lim-ring { flex: none; min-width: max-content; }
+.topbar .limits.compact { flex: none; gap: 8px; }
+.app.desk .side .topbar { gap: 8px; }
+.app.desk .side .topbar .ping-unit { display: none; }
+.app.desk .side .topbar .new-btn { width: 34px; padding: 0; justify-content: center; }
+.app.desk .side .topbar .new-word { display: none; }
+/* No room for the host name here (it showed as a clipped sliver); the ping chip already shows the link. Offline and
+   "updating…" still show. */
+.app.desk .side .topbar .conn.c-live:not(.syncing) { display: none; }
