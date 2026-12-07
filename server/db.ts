@@ -63,6 +63,8 @@ export interface SessionRow {
   reauth_at: number;
 }
 
+export interface NoteRow { id: string; agent_id: string; text: string; created_at: number; asleep: number; delivered_at: number | null }
+
 export class Store {
   db: DatabaseSync;
   constructor(file = path.join(CCC_HOME, 'ccc.db')) {
@@ -93,6 +95,11 @@ export class Store {
       CREATE TABLE IF NOT EXISTS passkeys (
         id TEXT PRIMARY KEY, name TEXT NOT NULL, public_key TEXT NOT NULL, counter INTEGER NOT NULL DEFAULT 0,
         transports TEXT, backed_up INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, last_used INTEGER
+      );
+      CREATE TABLE IF NOT EXISTS procs (id TEXT PRIMARY KEY, json TEXT NOT NULL, updated_at INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS notes (
+        id TEXT PRIMARY KEY, agent_id TEXT NOT NULL, text TEXT NOT NULL, created_at INTEGER NOT NULL,
+        asleep INTEGER NOT NULL DEFAULT 0, delivered_at INTEGER
       );
       CREATE TABLE IF NOT EXISTS sessions (
         id_hash TEXT PRIMARY KEY, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL,
@@ -226,6 +233,23 @@ export class Store {
   artifact(url: string): ArtifactRow | undefined {
     return this.db.prepare('SELECT * FROM artifacts WHERE url = ?').get(url.replace(/[?#].*$/, '')) as unknown as ArtifactRow | undefined;
   }
+
+  // ---- process registry (procs.ts): one JSON row per recorded process ----
+  procRows(): unknown[] { return (this.db.prepare('SELECT json FROM procs ORDER BY updated_at DESC').all() as { json: string }[]).map((r) => JSON.parse(r.json)); }
+  saveProc(id: string, value: unknown) {
+    this.db.prepare('INSERT INTO procs (id, json, updated_at) VALUES (?, ?, ?) ON CONFLICT(id) DO UPDATE SET json = excluded.json, updated_at = excluded.updated_at').run(id, JSON.stringify(value), Date.now());
+  }
+  deleteProc(id: string) { this.db.prepare('DELETE FROM procs WHERE id = ?').run(id); }
+
+  // ---- notes for an agent, delivered with its next message, never waking it (procs.ts) ----
+  addNote(n: NoteRow) { this.db.prepare('INSERT INTO notes (id, agent_id, text, created_at, asleep, delivered_at) VALUES (?, ?, ?, ?, ?, NULL)').run(n.id, n.agent_id, n.text, n.created_at, n.asleep); }
+  notes(agentId: string | null, pendingOnly = false): NoteRow[] {
+    const where = [agentId ? 'agent_id = ?' : '1=1', pendingOnly ? 'delivered_at IS NULL' : '1=1'].join(' AND ');
+    const args = agentId ? [agentId] : [];
+    return this.db.prepare(`SELECT * FROM notes WHERE ${where} ORDER BY created_at ASC LIMIT 500`).all(...args) as unknown as NoteRow[];
+  }
+  markNotesDelivered(ids: string[], at = Date.now()) { const st = this.db.prepare('UPDATE notes SET delivered_at = ? WHERE id = ?'); for (const id of ids) st.run(at, id); }
+  pruneNotes(before: number) { this.db.prepare('DELETE FROM notes WHERE delivered_at IS NOT NULL AND delivered_at < ?').run(before); }
 
   /** Small owner settings shared by every device (notification kinds…). */
   setting<T>(key: string, fallback: T): T {

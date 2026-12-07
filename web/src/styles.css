@@ -1473,3 +1473,55 @@ html[data-tab-dir=back]::view-transition-new(tabpane) { animation-name: tab-in-l
 /* No room for the host name here (it showed as a clipped sliver); the ping chip already shows the link. Offline and
    "updating…" still show. */
 .app.desk .side .topbar .conn.c-live:not(.syncing) { display: none; }
+
+/* ---- Processes and previews (Procs.tsx; layout by UI-UX, 7 Dec 2026). Narrow: ⋯ opens a strip. Wide: all inline. ---- */
+.procs { container-type: inline-size; padding: 4px 0; }
+.pr-row { border-top: 1px solid var(--border); }
+.pr-row:first-child { border-top: 0; }
+.pr-main { display: flex; align-items: center; gap: 8px; min-height: 60px; padding: 6px 6px 6px 14px; }
+.pr-text { display: flex; flex-direction: column; gap: 2px; cursor: pointer; }
+.pr-text b { font-weight: 650; }
+.pr-dot { width: 9px; height: 9px; border-radius: 50%; flex: none; background: var(--faint); }
+.pr-dot.s-running { background: var(--done); }
+.pr-dot.s-exited, .pr-dot.s-killed { background: transparent; box-shadow: inset 0 0 0 1.5px var(--faint); }
+.pr-row.is-stopped .pr-text b { color: var(--muted); font-weight: 560; }
+.pr-cmd { display: none; font-size: 12px; color: var(--faint); }
+.pr-inline { display: none; align-items: center; gap: 6px; }
+.pr-pin { color: var(--faint); }
+.pr-pin.on { color: var(--text); fill: currentColor; }
+.pr-pin.inline { margin-left: 6px; vertical-align: -1px; }
+.pr-strip { padding: 2px 14px 14px 31px; display: flex; flex-direction: column; gap: 8px; animation: pr-in .2s cubic-bezier(.2,.8,.2,1); }
+.pr-strip[hidden] { display: none; }
+@keyframes pr-in { from { opacity: 0; transform: translateY(-4px); } }
+.pr-full { margin: 0; font-size: 13px; line-height: 1.45; color: var(--text); overflow-wrap: anywhere; white-space: pre-wrap; }
+.pr-strip p { margin: 0; }
+.pr-acts { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.pr-acts .pr-kill { margin-left: auto; } /* ≥16 px from Close link, at the far end */
+.pr-kill { min-height: 44px; color: #FF9F97; background: transparent; box-shadow: inset 0 0 0 1px rgba(255, 122, 112, .45); }
+.pr-kill > span[aria-hidden] { background: linear-gradient(90deg, rgba(255,122,112,.18), rgba(255,122,112,.42) 92%, rgba(255,190,184,.8)) !important; }
+.pr-err { margin: 0; color: #FF9F97; }
+.pr-group { display: flex; align-items: center; gap: 6px; width: 100%; min-height: 44px; padding: 0 14px; color: var(--muted); font-size: 13px; font-weight: 560; border-top: 1px solid var(--border); }
+.procs .pv-btn[aria-pressed="true"] { color: var(--text); }
+@container (min-width: 560px) {
+  .pr-more { display: none; }
+  .pr-inline { display: inline-flex; }
+  .pr-cmd { display: block; }
+  .pr-text .faint.small.trunc { order: 3; }
+  .pr-inline .pr-kill { margin-left: 10px; }
+}
+@media (prefers-reduced-motion: reduce) { .pr-strip { animation: none; } }
+.arts-procs { width: 100%; text-align: left; margin-bottom: 10px; }
+.arts-procs .sec-h { margin: 4px 4px 8px; }
+.arts-list > div[role="list"] { display: flex; flex-direction: column; gap: 4px; }
+/* Chat: a note for the agent (queued until its next message). Ink-3 chip, hairline; never amber (amber = waiting on you). */
+.note-row { align-self: center; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; justify-content: center; max-width: 92%; padding: 6px 12px; color: var(--muted); font-size: 13px; text-align: center; }
+.note-row svg { color: var(--faint); vertical-align: -2px; margin-right: 6px; }
+.note-chip { font-size: 12px; color: #96979C; padding: 1px 8px; border-radius: 999px; box-shadow: inset 0 0 0 1px var(--border-strong); }
+.note-row.is-delivered { color: #96979C; }
+.note-row.is-delivered .note-chip { box-shadow: none; padding: 0; }
+/* An agent with processes but no artifacts: the list at the top, the empty note below it. */
+.arts.empty-state:has(.arts-procs) { justify-content: flex-start; padding-top: 16px; }
+.arts.empty-state .arts-procs { max-width: 820px; margin-bottom: 28px; }
+
+/* The empty line lines up with the row names (the strip's left inset). */
+.procs > p.pad { padding: 12px 14px 12px 31px; }

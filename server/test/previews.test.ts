@@ -143,7 +143,7 @@ test('signed out: the preview cookie stops working', async () => {
   alive = true;
 });
 
-test('lifecycle: closes when the listener is gone twice, or the agent closes; persisted', async () => {
+test('lifecycle: closes when the listener is gone twice, but not when its agent sleeps (it follows the process); persisted', async () => {
   const p2 = await pv.create({ agent: 'ag-hx', port: devPort });
   assert.equal(p2.slot, 1, 'the same port is the same preview');
   assert.ok((settings.get('previews') as any).list.length === 1);
@@ -157,7 +157,8 @@ test('lifecycle: closes when the listener is gone twice, or the agent closes; pe
   await pv.create({ agent: 'ag-hx', port: devPort });
   running = false;
   await pv.sweep();
-  assert.equal(pv.view().previews.length, 0);
+  assert.equal(pv.view().previews.length, 1, 'the agent sleeping no longer closes it');
+  running = true;
   assert.ok(audit.includes('preview-open') && audit.includes('preview-enter') && audit.includes('preview-close'));
 });
 

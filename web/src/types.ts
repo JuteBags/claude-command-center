@@ -101,7 +101,17 @@ export interface PreviewInfo {
   tree: boolean; by: string; createdAt: number; lastUsed: number;
   /** p<slot>.<box name>: the preview's own origin. */
   host?: string | null;
+  /** The recorded process it follows (procs), and Pin (never idle-closes). */
+  procId?: string | null; pinned?: boolean;
 }
+/** A process an agent started (a dev server…), recorded by CCC so it stays visible after the agent sleeps. */
+export interface ProcInfo {
+  id: string; agentId: string | null; agentName: string | null; pid: number; command: string; cwd: string | null; ports: number[];
+  name: string; startedAt: number; status: 'running' | 'exited' | 'killed'; endedAt: number | null; endedBy: string | null;
+  rssKb: number; uptimeSec: number | null;
+  preview: { id: string; slot: number; pinned: boolean; port: number; lastUsed?: number } | null;
+}
+export interface AgentNote { id: string; text: string; at: number; deliveredAt: number | null }
 export interface PreviewsView {
   available: boolean; why: string | null; slots: number;
   previews: PreviewInfo[];

@@ -14,6 +14,9 @@ const HELP = `ccc: Claude Command Center
   ccc preview [list]                 dev sites agents run, opened on the phone (box with --data-channel --previews)
   ccc preview <agent> <port> [name]  add one (a port the agent's processes listen on)
   ccc preview close <id|port>        close one;  ccc preview link <id|port>: a one-time sign-in link (60 s)
+  ccc preview add <port> [name] [--pin]  one that is yours (no agent); --pin: never idle-closes;  ccc preview pin|unpin <id|port>
+  ccc proc [list] [--agent NAME]     processes agents started (dev servers…), recorded even after the agent sleeps
+  ccc proc kill <id|port>            stop one (SIGTERM, then SIGKILL after 5 s); its agent gets a note with its next message
   ccc open <name> [--mode M]         wake an agent (claude --resume <session>)
   ccc set <name> [--mode M] [--model M]
                                      change an asleep agent's mode or model without waking it (--model default: Claude's own)
@@ -141,7 +144,7 @@ function args(argv: string[]) {
     if (a.startsWith('--')) {
       const k = a.slice(2);
       const next = argv[i + 1];
-      if (next !== undefined && !next.startsWith('--') && !['mkdir', 'kill', 'always', 'dev', 'revoke', 'ci', 'run', 'reset'].includes(k)) { flags[k] = next; i++; } else flags[k] = true;
+      if (next !== undefined && !next.startsWith('--') && !['mkdir', 'kill', 'always', 'dev', 'revoke', 'ci', 'run', 'reset', 'pin'].includes(k)) { flags[k] = next; i++; } else flags[k] = true;
     } else if (a === '-n') { flags.n = argv[++i]; } else pos.push(a);
   }
   return { pos, flags };
@@ -153,7 +156,8 @@ async function call(method: string, path: string, body?: unknown) {
   if (!s) throw new Error('no secrets yet: run `ccc serve` once first');
   const host = cfg.bind === '0.0.0.0' || cfg.bind === '::' ? '127.0.0.1' : cfg.bind;
   const r = await fetch(`http://${host}:${cfg.port}${path}`, {
-    method, headers: { authorization: `Bearer ${s.token}`, 'content-type': 'application/json' },
+    // An agent running the CLI says who it is (CCC sets CCC_AGENT in its terminal): it may only stop its own processes.
+    method, headers: { authorization: `Bearer ${s.token}`, 'content-type': 'application/json', ...(process.env.CCC_AGENT ? { 'x-ccc-agent': process.env.CCC_AGENT } : {}) },
     body: body === undefined ? undefined : JSON.stringify(body),
   }).catch(() => { throw new Error(`cannot reach the daemon on ${host}:${cfg.port}. Is \`ccc serve\` running?`); });
   const j = await r.json().catch(() => ({}));
@@ -199,11 +203,36 @@ export async function cli(argv: string[]) {
         if (!v.previews.length && !v.suggested.length) console.log('no previews');
         return;
       }
+      if (sub === 'add') {
+        // Owner-owned (no agent): `ccc preview add 8790 "HX panel" --pin`.
+        if (!pos[1]) throw new Error('usage: ccc preview add <port> [name] [--pin]');
+        const p = await call('POST', '/api/previews', { port: Number(pos[1]), name: pos.slice(2).join(' ') || undefined, pinned: !!flags.pin });
+        return console.log(`preview ${p.id}: port ${p.port} in slot p${p.slot}${p.pinned ? ', pinned (never idle-closes)' : ''}; open it from the app, or: ccc preview link ${p.id}`);
+      }
+      if (sub === 'pin' || sub === 'unpin') { await call('POST', `/api/previews/${encodeURIComponent(pos[1] ?? '')}/pin`, { pinned: sub === 'pin' }); return console.log(sub === 'pin' ? 'pinned' : 'unpinned'); }
       if (sub === 'close') { await call('POST', `/api/previews/${encodeURIComponent(pos[1] ?? '')}/close`, {}); return console.log('closed'); }
       if (sub === 'link') return console.log((await call('POST', `/api/previews/${encodeURIComponent(pos[1] ?? '')}/enter`, {})).url);
       if (!pos[1]) throw new Error('usage: ccc preview <agent> <port> [name]');
       const p = await call('POST', '/api/previews', { agent: sub, port: Number(pos[1]), name: pos.slice(2).join(' ') || undefined });
       return console.log(`preview ${p.id}: port ${p.port} in slot p${p.slot}${p.tree ? '' : " (not in the agent's processes: added as yours)"}; open it from the app, or: ccc preview link ${p.id}`);
+    }
+    case 'proc': case 'procs': {
+      const sub = pos[0];
+      if (!sub || sub === 'list' || sub === 'ls') {
+        const v = await call('GET', `/api/procs${flags.agent ? `?agent=${encodeURIComponent(String(flags.agent))}` : ''}`);
+        if (!v.procs.length) return console.log('no recorded processes (an agent\'s dev server shows up here once it listens on a port)');
+        for (const r of v.procs) {
+          const state = r.status === 'running' ? `running ${ago(r.startedAt)}` : `${r.status} ${ago(r.endedAt)} ago`;
+          console.log(`${r.id}  ${String(r.ports.join(',') || '-').padEnd(7)} ${state.padEnd(16)} pid ${String(r.pid).padEnd(8)} ${(r.agentName ?? '-').padEnd(14)} ${r.name}${r.preview ? `  · preview p${r.preview.slot}${r.preview.pinned ? ' (pinned)' : ''}` : ''}`);
+        }
+        return;
+      }
+      if (sub === 'kill' || sub === 'stop') {
+        if (!pos[1]) throw new Error('usage: ccc proc kill <id|port>');
+        const out = await call('POST', `/api/procs/${encodeURIComponent(pos[1])}/kill`, { from: 'the CLI' });
+        return console.log(`stopped ${out.proc.name} (pid ${out.proc.pid}, ${out.signal}); ${out.proc.agentName ?? 'its agent'} gets a note with its next message`);
+      }
+      throw new Error('usage: ccc proc list [--agent NAME] | ccc proc kill <id|port>');
     }
     case 'set': {
       if (!pos[0] || (flags.mode === undefined && flags.model === undefined)) throw new Error('usage: ccc set <name> [--mode M] [--model M]');
