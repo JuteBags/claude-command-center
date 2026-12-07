@@ -88,7 +88,7 @@ export function ShareControl({ previewId, name, share, ensurePreview }: {
       {pending === 'on' && !sh ? <span className="faint small">Making public…</span> : null}
       {sh ? (
         <>
-          <span className="sh-exp num" id={expId}>Public · expires {istDate(sh.expiresAt)}</span>
+          <span className="sh-exp num" id={expId}>Public · expires {istDate(sh.expiresAt)} IST</span>
           <span className="faint small num">{sh.visits.ips} visitor{sh.visits.ips === 1 ? '' : 's'} · {sh.visits.requests} request{sh.visits.requests === 1 ? '' : 's'} in 24 h</span>
           <span className="sh-btns">
             <button className="btn small ghost pv-btn" onClick={copy}>Copy link</button>
