@@ -11,6 +11,8 @@ import { Icon } from './Icon.tsx';
 import { Md } from './Md.tsx';
 import { enablePush, pushStatus, type PushStatus } from '../push.ts';
 import { useEffect } from 'react';
+import { usePreviews } from './Previews.tsx';
+import { ShareAskCard } from './Share.tsx';
 
 export function Inbox({ desktop, onNew, current }: { desktop: boolean; onNew: () => void; current?: string | null }) {
   useTick();
@@ -25,7 +27,10 @@ export function Inbox({ desktop, onNew, current }: { desktop: boolean; onNew: ()
   const working = agents.filter((a) => a.status === 'working' || a.status === 'starting').sort(byAttention);
   const idle = agents.filter((a) => a.status === 'idle' && !a.unread).length;
   const asleep = agents.filter((a) => a.status === 'closed').length;
-  const needCount = waiting.length + dialogs.length;
+  // An agent's request to make its preview public is a decision too (VISUAL rule 2): it waits here, with a push.
+  const [pv] = usePreviews();
+  const asks = pv?.asks ?? [];
+  const needCount = waiting.length + dialogs.length + asks.length;
   const v = useVerbosity();
   const syncing = useSyncing();
   // Answers confirmed a moment ago stay visible as Done, even when nothing else waits.
@@ -36,9 +41,10 @@ export function Inbox({ desktop, onNew, current }: { desktop: boolean; onNew: ()
   if (syncing && !agents.length) return <div className="inbox"><Skeleton /></div>;
   return (
     <div className="inbox">
-      {needCount || shown ? (
+      {needCount || shown || asks.length ? (
         <section aria-labelledby="h-needs">
           <h2 id="h-needs" className="sec-h">Needs you {needCount ? <span className="count num">{needCount}</span> : null}</h2>
+          {asks.length ? <div className="needs-asks">{asks.map((a) => <ShareAskCard key={a.previewId} ask={a} />)}</div> : null}
           <NeedsList agents={agents} verbosity={v} hotkeysOn={desktop && !approvals.some((p) => p.agentId === current)} timeoutSec={timeout} />
         </section>
       ) : null}

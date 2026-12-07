@@ -246,12 +246,13 @@ export class Procs extends EventEmitter {
   }
 
   /** Leave a note for the agent that started it (never wakes it). */
-  private note(r: ProcRec, text: string) {
-    if (!r.agentId) return;
-    const asleep = !this.deps.agents().find((a) => a.id === r.agentId)?.running;
-    const n: NoteRow = { id: crypto.randomBytes(6).toString('hex'), agent_id: r.agentId, text, created_at: this.now(), asleep: asleep ? 1 : 0, delivered_at: null };
+  private note(r: ProcRec, text: string) { if (r.agentId) this.noteFor(r.agentId, text); }
+  /** A note for an agent (also: the owner's answer to its request to make a preview public). */
+  noteFor(agentId: string, text: string) {
+    const asleep = !this.deps.agents().find((a) => a.id === agentId)?.running;
+    const n: NoteRow = { id: crypto.randomBytes(6).toString('hex'), agent_id: agentId, text, created_at: this.now(), asleep: asleep ? 1 : 0, delivered_at: null };
     this.store.addNote(n);
-    this.emit('note', r.agentId);
+    this.emit('note', agentId);
   }
 
   /** For the API and the UI: records with their agent's name and current uptime. */

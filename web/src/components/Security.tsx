@@ -166,7 +166,7 @@ function RenameRow({ initial, onSave, onCancel }: { initial: string; onSave: (n:
 }
 
 /** "Confirm it's you": a fingerprint, or the code from the authenticator app. */
-function ReauthSheet({ hasPasskeys, onDone, onCancel }: { hasPasskeys: boolean; onDone: () => void; onCancel: () => void }) {
+export function ReauthSheet({ hasPasskeys, onDone, onCancel }: { hasPasskeys: boolean; onDone: () => void; onCancel: () => void }) {
   const [code, setCode] = useState('');
   const [err, setErr] = useState('');
   const [busy, setBusy] = useState(false);

@@ -333,7 +333,7 @@ export function startServer(cfg: Config, secrets: Secrets, store: Store, mgr: Ag
         previewsAvailable: pv.available,
         procs: procs.view(id).map((r) => {
           const prev = pv.previews.find((x) => x.procId === r.id) ?? (r.status === 'running' ? pv.previews.find((x) => !x.procId && r.ports.includes(x.port)) : undefined);
-          return { ...r, preview: prev ? { id: prev.id, slot: prev.slot, pinned: !!prev.pinned, port: prev.port, lastUsed: prev.lastUsed } : null };
+          return { ...r, preview: prev ? { id: prev.id, slot: prev.slot, pinned: !!prev.pinned, port: prev.port, lastUsed: prev.lastUsed, name: prev.name, share: prev.share, ask: pv.asks.find((a) => a.previewId === prev.id) ?? null } : null };
         }),
       });
     }
@@ -352,6 +352,44 @@ export function startServer(cfg: Config, secrets: Secrets, store: Store, mgr: Ag
       if (!id) throw new HttpError(404, 'no such agent');
       const day = Date.now() - 86400_000;
       return json(res, 200, store.notes(id).filter((n) => n.delivered_at === null || n.delivered_at > day).map((n) => ({ id: n.id, text: n.text, at: n.created_at, deliveredAt: n.delivered_at })));
+    }
+    // Public share links (proposal §6). Making one public, extending it and reading its link: only the owner, from the
+    // app (a signed-in session that proved itself in the last 5 minutes on the public side; the browser app, not the
+    // CLI, on the private side). Agents can only ask, and anyone can turn one off.
+    const ps = /^\/api\/previews\/([^/]+)\/(share|unshare|share-link|ask-public|dismiss-ask)$/.exec(p);
+    if (ps && m === 'POST') {
+      const id = decodeURIComponent(ps[1]);
+      const pub = !!onPublic.get(req);
+      const asAgent = !pub && typeof req.headers['x-ccc-agent'] === 'string' ? String(req.headers['x-ccc-agent']).slice(0, 60) : null;
+      // The app always sends Origin (also over the direct channel, which replays with the grant's origin); the CLI
+      // never does, and says which agent it is. Advisory on the private side: every agent holds the token.
+      const fromApp = pub || (!asAgent && !!req.headers.origin);
+      const actor = pub ? 'public' : asAgent ?? 'owner';
+      const ownerOnly = (what: string) => { if (!fromApp) throw new HttpError(403, `only the owner can ${what}, from the CCC app. An agent can ask: ccc preview ask-public <port> --days N --why "…"`); };
+      if (ps[2] === 'share') {
+        ownerOnly('make a preview public');
+        if (pub && !fresh(req)) return json(res, 403, { error: 'confirm it is you first (fingerprint or code)', reauth: true });
+        const b = await readBody(req, 1024);
+        res.setHeader('cache-control', 'no-store');
+        return json(res, 200, previews.share(id, { days: Number(b.days), password: typeof b.password === 'string' ? b.password : null }, actor));
+      }
+      if (ps[2] === 'share-link') { ownerOnly('copy a public link'); res.setHeader('cache-control', 'no-store'); return json(res, 200, { url: previews.shareUrl(id) }); }
+      if (ps[2] === 'unshare') { if (!previews.unshare(id, actor)) throw new HttpError(404, 'this preview is not public'); return json(res, 200, { ok: true }); }
+      if (ps[2] === 'ask-public') {
+        const ag = asAgent ? mgr.views().find((v) => v.name === asAgent || v.id === asAgent) : undefined;
+        if (!ag) throw new HttpError(400, 'ask from an agent (its CCC_AGENT); the owner makes it public from the app');
+        const b = await readBody(req, 2048);
+        const a = previews.ask(id, { days: Number(b.days), why: typeof b.why === 'string' ? b.why : '' }, ag.id);
+        return json(res, 200, { ok: true, ask: a, note: 'The owner sees a card. You get a note with the answer; it stays private until then.' });
+      }
+      if (ps[2] === 'dismiss-ask') {
+        ownerOnly('answer a request');
+        const a = previews.dismissAsk(id, actor);
+        if (!a) throw new HttpError(404, 'no request for this preview');
+        const prev = previews.find(id);
+        procs.noteFor(a.by, `The owner didn't make ${prev?.name ?? 'your preview'} public. It stays private.`);
+        return json(res, 200, { ok: true });
+      }
     }
     const pv = /^\/api\/previews\/([^/]+)\/(close|enter|pin|kill)$/.exec(p);
     if (pv && m === 'POST') {
@@ -884,6 +922,11 @@ export function startServer(cfg: Config, secrets: Secrets, store: Store, mgr: Ag
   mgr.on('limits', (limits) => broadcast('control', { type: 'limits', limits }));
   mgr.on('artifacts', (agentId) => broadcast('control', { type: 'artifacts', agentId }));
   previews.on('changed', () => broadcast('control', { type: 'previews' }));
+  // An agent asks to make its preview public: a decision for the owner (Inbox, and a push).
+  previews.on('ask', (a: { by: string; days: number; why: string; name: string }) => {
+    const who = mgr.views().find((v) => v.id === a.by)?.name ?? 'An agent';
+    void pusher.send({ title: `${who} asks to make ${a.name} public`, body: `For ${a.days} day${a.days === 1 ? '' : 's'}${a.why ? `: ${a.why}` : ''}`, tag: `ccc-share-${a.name}`, url: '/#/' });
+  });
   procs.on('changed', () => broadcast('control', { type: 'procs' }));
   procs.on('killed', (r: { id: string; ports: number[] }) => previews.closeForProc(r.id, 'its process was stopped', r.ports));
   procs.on('note', (agentId: string) => broadcast('control', { type: 'notes', agentId }));

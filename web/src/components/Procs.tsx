@@ -10,8 +10,9 @@ import { useEffect, useId, useState } from 'react';
 import { Check, Clock, Ellipsis, Pin } from 'lucide-react';
 import { api } from '../api.ts';
 import { getState, toast } from '../store.ts';
-import type { AgentNote, ProcInfo } from '../types.ts';
+import type { AgentNote, PreviewInfo, ProcInfo, ShareAsk } from '../types.ts';
 import { HoldButton } from '@/ui/hold-button';
+import { istClock, PublicMark, ShareAskCard, ShareControl } from './Share.tsx';
 import { Icon } from './Icon.tsx';
 import { openIn, usePreviews } from './Previews.tsx';
 
@@ -40,6 +41,9 @@ const mb = (kb: number) => (kb >= 1048576 ? `${(kb / 1048576).toFixed(1)} GB` : 
 const when = (t: number) => new Date(t).toLocaleString(undefined, { weekday: 'short', hour: '2-digit', minute: '2-digit' });
 const home = (p: string | null) => (p ? p.replace(/^\/home\/[^/]+/, '~') : '');
 
+/** Pinned first, then public, then the rest. */
+const rank = (r: ProcInfo) => (r.preview?.pinned ? 2 : 0) + (r.preview?.share ? 1 : 0);
+
 /** The list. `agentId`: one agent's (Artifacts tab); none: everyone's (Monitor). */
 export function ProcList({ agentId, from, children, hideEmpty }: { agentId?: string; from: string; children?: React.ReactNode; hideEmpty?: boolean }) {
   const [v, setV] = useProcs(agentId);
@@ -48,7 +52,7 @@ export function ProcList({ agentId, from, children, hideEmpty }: { agentId?: str
   // A row just killed here stays in place, greyed ("stopped just now · note left for …"), instead of jumping away.
   const [justKilled, setJustKilled] = useState<Set<string>>(() => new Set());
   if (!v) return null;
-  const live = v.procs.filter((r) => r.status === 'running' || justKilled.has(r.id)).sort((a, b) => Number(!!b.preview?.pinned) - Number(!!a.preview?.pinned));
+  const live = v.procs.filter((r) => r.status === 'running' || justKilled.has(r.id)).sort((a, b) => rank(b) - rank(a));
   const stopped = v.procs.filter((r) => r.status !== 'running' && !justKilled.has(r.id));
   if (hideEmpty && !v.procs.length) return null;
   const row = (r: ProcInfo) => (
@@ -84,7 +88,8 @@ function ProcRow({ r, own, previews, open, onToggle, from, onKilled, onKilledDat
   const agent = r.agentName ?? 'its agent';
   const meta = running
     // Monitor (all agents) leads with the agent, so a narrow row never cuts it; its own Artifacts tab leaves it out.
-    ? [own ? null : r.agentName, `running ${dur(r.uptimeSec ?? 0)}`, mb(r.rssKb), r.preview?.pinned && r.preview.lastUsed ? `last opened ${ago(r.preview.lastUsed)}` : null].filter(Boolean).join(' · ')
+    // RAM is its own span: below a 360 px list it is dropped (CSS), never cut mid-number.
+    ? <>{[own ? null : r.agentName, `running ${dur(r.uptimeSec ?? 0)}`].filter(Boolean).join(' · ')}<span className="pr-ram"> · {mb(r.rssKb)}</span>{r.preview?.pinned && r.preview.lastUsed ? ` · last opened ${ago(r.preview.lastUsed)}` : ''}</>
     : r.status === 'killed'
       ? `stopped ${ago(r.endedAt)} · note left for ${agent}`
       : `exited ${ago(r.endedAt)} · note left for ${agent}`;
@@ -130,8 +135,8 @@ function ProcRow({ r, own, previews, open, onToggle, from, onKilled, onKilledDat
       <div className="pr-main">
         <span className={`pr-dot s-${r.status}`} aria-hidden="true" />
         <span className="grow min0 pr-text" onClick={onToggle}>
-          <span className="trunc"><b>{r.name.replace(/ :\d+$/, '')}</b>{port ? <span className="faint small num"> :{port}</span> : null}{pinned ? <Pin size={12} className="pr-pin on inline" aria-label="pinned" /> : null}</span>
-          <span className="faint small trunc num">{busy === 'kill' ? 'Killing…' : meta}</span>
+          <span className="pr-title"><b title={r.name}>{r.name.replace(/ :\d+$/, '')}</b>{port ? <span className="pr-port faint small num">:{port}</span> : null}{pinned ? <Pin size={12} className="pr-pin on inline" aria-label="pinned" /> : null}</span>
+          <span className="faint small trunc num">{busy === 'kill' ? 'Killing…' : <>{running && r.preview?.share ? <PublicMark share={r.preview.share} /> : null}{meta}</>}</span>
           <span className="pr-cmd mono trunc" title={r.command}>{r.command}</span>
         </span>
         {canOpen ? (
@@ -140,13 +145,18 @@ function ProcRow({ r, own, previews, open, onToggle, from, onKilled, onKilledDat
         <span className="pr-inline">{actions(true)}</span>
         <button className="icon-btn pv-x pr-more" aria-expanded={open} aria-controls={strip} aria-label={`More for ${r.name}`} onClick={onToggle}><Ellipsis size={20} strokeWidth={2.25} aria-hidden /></button>
       </div>
+      {running && r.preview?.ask ? <ShareAskCard ask={r.preview.ask} /> : null}
       <div className="pr-strip" id={strip} hidden={!open}>
         <p className="pr-full mono">{r.command}</p>
         <p className="faint small num">pid {r.pid} · started {when(r.startedAt)}{r.cwd ? ` · ${home(r.cwd)}` : ''}</p>
         {running ? (
           <>
+            {canOpen ? (
+              <ShareControl previewId={r.preview?.id ?? null} name={r.name} share={r.preview?.share}
+                ensurePreview={async () => (await api.addPreview({ agent: r.agentId, port })).id} />
+            ) : null}
             <div className="pr-acts">{actions(false)}</div>
-            <p className="faint small">Kill stops it. {agent} gets a note the next time it's messaged.</p>
+            <p className="faint small">Kill stops it{r.preview?.share ? ' and turns its public link off' : ''}. {agent} gets a note the next time it's messaged.</p>
           </>
         ) : r.endedBy ? <p className="faint small">Stopped by {r.endedBy}.</p> : <p className="faint small">It exited by itself: first seen gone at {r.endedAt ? new Date(r.endedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : 'the last check'} (CCC didn't stop it).</p>}
         {err ? <p className="pr-err small" role="alert">{err} <button className="link-btn" onClick={() => void doKill()}>Try again</button></p> : null}
@@ -162,37 +172,55 @@ function ago(t: number | null): string {
   return s < 45 ? 'just now' : `${dur(s)} ago`;
 }
 
-/** Owner-added previews that follow no recorded process ("Preview another port"): Open, Pin, Close link. */
+/** Owner-added previews that follow no recorded process ("Preview another port"): the same row as a process
+ *  (name and subtitle full width, Open plus ⋯), with Public, Pin and Close link in the strip. No Kill: CCC has no pid. */
 export function OwnerPreviews({ procIds, attached }: { procIds: Set<string>; attached: Set<string> }) {
   const [v] = usePreviews();
+  const [open, setOpen] = useState<string | null>(null);
   if (!v?.available) return null;
   const mine = v.previews.filter((p) => !attached.has(p.id) && (!p.procId || !procIds.has(p.procId)));
   if (!mine.length) return null;
+  return <>{mine.map((p) => <OwnerRow key={p.id} p={p} ask={v.asks?.find((a) => a.previewId === p.id) ?? null} open={open === p.id} onToggle={() => setOpen(open === p.id ? null : p.id)} />)}</>;
+}
+
+function OwnerRow({ p, ask, open, onToggle }: { p: PreviewInfo; ask: ShareAsk | null; open: boolean; onToggle: () => void }) {
+  const strip = useId();
+  const title = p.agentName ?? (p.name.startsWith('port ') ? 'Port' : p.name);
+  const pin = () => void api.pinPreview(p.id, !p.pinned).catch(() => {});
+  const close = () => void api.closePreview(p.id).catch(() => {});
   return (
-    <>
-      {mine.map((p) => (
-        <div key={p.id} className="pr-row">
-          <div className="pr-main">
-            <span className="pr-dot s-running" aria-hidden="true" />
-            <span className="grow min0 pr-text">
-              <span className="trunc"><b>{p.agentName ?? (p.name.startsWith('port ') ? 'Port' : p.name)}</b><span className="faint small num"> :{p.port}</span>{p.pinned ? <Pin size={12} className="pr-pin on inline" aria-label="pinned" /> : null}</span>
-              <span className="faint small trunc">Added by hand · its process isn't recorded</span>
-            </span>
-            <button className="btn small pv-btn" onClick={() => void openIn(async () => p.id)}>Open</button>
-            <button className="btn small ghost pv-btn" aria-pressed={!!p.pinned} onClick={() => void api.pinPreview(p.id, !p.pinned).catch(() => {})} title={p.pinned ? 'Unpin' : 'Pin: never idle-closes'}><Pin size={15} className={p.pinned ? 'pr-pin on' : 'pr-pin'} aria-hidden="true" /></button>
-            <button className="btn small ghost pv-btn" onClick={() => void api.closePreview(p.id).catch(() => {})}>Close link</button>
-          </div>
+    <div className={`pr-row${open ? ' is-open' : ''}`}>
+      <div className="pr-main">
+        <span className="pr-dot s-running" aria-hidden="true" />
+        <span className="grow min0 pr-text" onClick={onToggle}>
+          <span className="pr-title"><b title={p.name}>{title}</b><span className="pr-port faint small num">:{p.port}</span>{p.pinned ? <Pin size={12} className="pr-pin on inline" aria-label="pinned" /> : null}</span>
+          <span className="faint small trunc">{p.share ? <PublicMark share={p.share} /> : null}added by you{p.lastUsed ? ` · last opened ${ago(p.lastUsed)}` : ''}</span>
+        </span>
+        <button className="btn small pv-btn" onClick={() => void openIn(async () => p.id)} aria-label={`Open ${p.name}`}>Open</button>
+        <span className="pr-inline">
+          <button className="btn small pv-btn" aria-pressed={!!p.pinned} onClick={pin} title={p.pinned ? 'Pinned: never idle-closes. Tap to unpin.' : 'Pin: the link never idle-closes'}><Pin size={15} className={p.pinned ? 'pr-pin on' : 'pr-pin'} aria-hidden="true" /></button>
+          <button className="btn small ghost pv-btn" onClick={close}>Close link</button>
+        </span>
+        <button className="icon-btn pv-x pr-more" aria-expanded={open} aria-controls={strip} aria-label={`More for ${p.name}`} onClick={onToggle}><Ellipsis size={20} strokeWidth={2.25} aria-hidden /></button>
+      </div>
+      {ask ? <ShareAskCard ask={ask} /> : null}
+      <div className="pr-strip" id={strip} hidden={!open}>
+        <p className="faint small">Added by hand: CCC didn't record the process behind port {p.port}, so it can't stop it. Closing the link leaves the process running.</p>
+        <ShareControl previewId={p.id} name={p.name} share={p.share} ensurePreview={async () => p.id} />
+        <div className="pr-acts">
+          <button className="btn small ghost pv-btn" aria-pressed={!!p.pinned} onClick={pin}><Pin size={15} className={p.pinned ? 'pr-pin on' : 'pr-pin'} aria-hidden="true" />{p.pinned ? 'Pinned' : 'Pin'}</button>
+          <button className="btn small ghost pv-btn" onClick={close}>Close link</button>
         </div>
-      ))}
-    </>
+      </div>
+    </div>
   );
 }
 
 function demoProcs(agentId?: string): { previewsAvailable: boolean; procs: ProcInfo[] } {
   const now = Date.now();
   const all: ProcInfo[] = [
-    { id: 'd1', agentId: 'a1', agentName: 'ludo-web', pid: 41822, command: 'node /home/demo/ludo/node_modules/vite/bin/vite.js --port 5173', cwd: '/home/demo/ludo', ports: [5173], name: 'vite :5173', startedAt: now - 3 * 86400_000, status: 'running', endedAt: null, endedBy: null, rssKb: 412_000, uptimeSec: 3 * 86400, preview: { id: 'demo', slot: 1, pinned: true, port: 5173 } },
-    { id: 'd2', agentId: 'a2', agentName: 'kernels', pid: 6230, command: 'python3 -m http.server 8080 --directory out', cwd: '/home/demo/kernels', ports: [8080], name: 'python -m http.server :8080', startedAt: now - 4 * 3600_000, status: 'running', endedAt: null, endedBy: null, rssKb: 21_000, uptimeSec: 4 * 3600, preview: null },
+    { id: 'd1', agentId: 'a1', agentName: 'ludo-web', pid: 41822, command: 'node /home/demo/ludo/node_modules/vite/bin/vite.js --port 5173', cwd: '/home/demo/ludo', ports: [5173], name: 'vite :5173', startedAt: now - 3 * 86400_000, status: 'running', endedAt: null, endedBy: null, rssKb: 412_000, uptimeSec: 3 * 86400, preview: { id: 'demo', slot: 1, pinned: true, port: 5173, lastUsed: now - 7200_000, share: { days: 7, createdAt: now - 86400_000, expiresAt: now + 6 * 86400_000 + 3600_000, password: false, visits: { requests: 412, ips: 3 } } } },
+    { id: 'd2', agentId: 'a2', agentName: 'kernels', pid: 6230, command: 'python3 -m http.server 8080 --directory out', cwd: '/home/demo/kernels', ports: [8080], name: 'python -m http.server :8080', startedAt: now - 4 * 3600_000, status: 'running', endedAt: null, endedBy: null, rssKb: 21_000, uptimeSec: 4 * 3600, preview: { id: 'demo2', slot: 2, pinned: false, port: 8080, ask: { previewId: 'demo2', by: 'a2', agentName: 'kernels', days: 3, why: 'Show the client the new benchmark charts before Friday’s call, without giving them a CCC login.', at: now - 600_000, name: 'python -m http.server :8080' } } },
     { id: 'd3', agentId: 'a1', agentName: 'ludo-web', pid: 39001, command: 'node server.js --port 8790', cwd: '/home/demo/ludo', ports: [8790], name: 'server :8790', startedAt: now - 9 * 3600_000, status: 'killed', endedAt: now - 2 * 3600_000, endedBy: 'the owner from Monitor', rssKb: 0, uptimeSec: null, preview: null },
   ];
   return { previewsAvailable: true, procs: all.filter((r) => !agentId || r.agentId === agentId) };
@@ -226,13 +254,12 @@ export function useNotes(agentId: string) {
 
 /** A centred event line in the chat (UI-UX): "Note for ag-hx: … · queued", or "· delivered 18:40". Never amber. */
 export function NoteRow({ n, agent }: { n: AgentNote; agent: string }) {
-  const t = (x: number) => new Date(x).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
   // The agent gets the whole text (command, pid); the owner sees the short form: "vite :5173 stopped by you from Monitor at 18:05 IST".
   const text = n.text.replace(/ \(`[^`]*`, pid \d+\)/, '').replace(/^(.*?) was stopped by the owner/, '$1 stopped by you').replace(/\.$/, '');
   return (
     <div className={`note-row${n.deliveredAt ? ' is-delivered' : ''}`} role="note" title={n.text}>
       <span className="note-text">{n.deliveredAt ? <Check size={14} aria-hidden="true" /> : <Clock size={14} aria-hidden="true" />}Note for {agent}: {text}</span>
-      <span className="note-chip">{n.deliveredAt ? `delivered ${t(n.deliveredAt)}` : 'queued · goes with its next message'}</span>
+      <span className="note-chip">{n.deliveredAt ? `delivered ${istClock(n.deliveredAt)}` : 'queued · goes with its next message'}</span>
     </div>
   );
 }
