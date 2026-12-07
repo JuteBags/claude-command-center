@@ -105,7 +105,12 @@ export function Previews() {
 function demoPreviews(): PreviewsView {
   return {
     available: true, why: null, slots: 4,
-    previews: [{ id: 'demo', slot: 1, port: 5173, name: 'ludo-web', agentId: 'a1', agentName: 'ludo-web', tree: true, by: 'owner', createdAt: Date.now(), lastUsed: Date.now(), host: 'p1.203-0-113-7.sslip.io' }],
-    suggested: [{ agentId: 'a2', agentName: 'kernels', port: 8080, pid: 6230 }],
+    previews: [
+      { id: 'demo', slot: 1, port: 5173, name: 'ludo-web', agentId: 'a1', agentName: 'ludo-web', tree: true, by: 'owner', createdAt: Date.now(), lastUsed: Date.now(), host: 'p1.203-0-113-7.sslip.io', procId: 'd1', pinned: true },
+      { id: 'demo2', slot: 2, port: 8080, name: 'kernels:8080', agentId: 'a2', agentName: 'kernels', tree: true, by: 'owner', createdAt: Date.now(), lastUsed: Date.now(), host: 'p2.203-0-113-7.sslip.io', procId: 'd2' },
+      { id: 'demo3', slot: 3, port: 8790, name: 'HX panel (ag-hx)', agentId: null, agentName: null, tree: false, by: 'owner', createdAt: Date.now(), lastUsed: Date.now() - 2 * 3600_000, host: 'p3.203-0-113-7.sslip.io', pinned: true },
+    ],
+    suggested: [],
+    asks: [{ previewId: 'demo2', by: 'a2', agentName: 'kernels', days: 3, why: 'Show the client the new benchmark charts before Friday’s call, without giving them a CCC login.', at: Date.now() - 600_000, name: 'python -m http.server :8080' }],
   };
 }

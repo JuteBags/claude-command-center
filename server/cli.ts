@@ -15,6 +15,8 @@ const HELP = `ccc: Claude Command Center
   ccc preview <agent> <port> [name]  add one (a port the agent's processes listen on)
   ccc preview close <id|port>        close one;  ccc preview link <id|port>: a one-time sign-in link (60 s)
   ccc preview add <port> [name] [--pin]  one that is yours (no agent); --pin: never idle-closes;  ccc preview pin|unpin <id|port>
+  ccc preview ask-public <id|port> [--days 1|3|7|30] [--why "…"]  ask the owner to share it publicly (only the owner can, from the app)
+  ccc preview unshare <id|port>          turn its public link off
   ccc proc [list] [--agent NAME]     processes agents started (dev servers…), recorded even after the agent sleeps
   ccc proc kill <id|port>            stop one (SIGTERM, then SIGKILL after 5 s); its agent gets a note with its next message
   ccc open <name> [--mode M]         wake an agent (claude --resume <session>)
@@ -198,7 +200,7 @@ export async function cli(argv: string[]) {
       if (!sub || sub === 'list') {
         const v = await call('GET', '/api/previews');
         if (!v.available) console.log(`previews not available: ${v.why}`);
-        for (const p of v.previews) console.log(`${p.id}  ${String(p.port).padEnd(6)} ${p.name.padEnd(24)} https://${p.host}  ${p.agentName ?? '(owner)'}`);
+        for (const p of v.previews) console.log(`${p.id}  ${String(p.port).padEnd(6)} ${p.name.padEnd(24)} https://${p.host}  ${p.agentName ?? '(owner)'}${p.share ? `  PUBLIC until ${new Date(p.share.expiresAt).toLocaleString()}` : ''}`);
         for (const s of v.suggested) console.log(`suggested: ${s.agentName} listens on ${s.port}  (ccc preview ${s.agentName} ${s.port})`);
         if (!v.previews.length && !v.suggested.length) console.log('no previews');
         return;
@@ -210,6 +212,13 @@ export async function cli(argv: string[]) {
         return console.log(`preview ${p.id}: port ${p.port} in slot p${p.slot}${p.pinned ? ', pinned (never idle-closes)' : ''}; open it from the app, or: ccc preview link ${p.id}`);
       }
       if (sub === 'pin' || sub === 'unpin') { await call('POST', `/api/previews/${encodeURIComponent(pos[1] ?? '')}/pin`, { pinned: sub === 'pin' }); return console.log(sub === 'pin' ? 'pinned' : 'unpinned'); }
+      if (sub === 'ask-public') {
+        // An agent can only ask: the owner sees a card (and a push) and decides in the app.
+        if (!pos[1]) throw new Error('usage: ccc preview ask-public <id|port> [--days 1|3|7|30] [--why "what it is for"]');
+        await call('POST', `/api/previews/${encodeURIComponent(pos[1])}/ask-public`, { days: Number(flags.days ?? 1), why: typeof flags.why === 'string' ? flags.why : '' });
+        return console.log('asked: the owner decides in the app. You get a note with the answer.');
+      }
+      if (sub === 'unshare' || sub === 'private') { await call('POST', `/api/previews/${encodeURIComponent(pos[1] ?? '')}/unshare`, {}); return console.log('the public link is off'); }
       if (sub === 'close') { await call('POST', `/api/previews/${encodeURIComponent(pos[1] ?? '')}/close`, {}); return console.log('closed'); }
       if (sub === 'link') return console.log((await call('POST', `/api/previews/${encodeURIComponent(pos[1] ?? '')}/enter`, {})).url);
       if (!pos[1]) throw new Error('usage: ccc preview <agent> <port> [name]');

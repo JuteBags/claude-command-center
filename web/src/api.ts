@@ -2,7 +2,7 @@
 import { getState, setState, toast, upsertAgent, mergeChat, markKept, RECENT_MS, type Decision, type DecisionKind, type Recent, type State } from './store.ts';
 import { readChat } from './chatdb.ts';
 import { reconcile, prepend } from './sync.ts';
-import type { AgentView, ApprovalView, AuditRow, ChatItem, PermissionMode, PreviewInfo, PreviewsView, ProcInfo, AgentNote } from './types.ts';
+import type { AgentView, ApprovalView, AuditRow, ChatItem, PermissionMode, PreviewInfo, PreviewsView, ProcInfo, AgentNote, ShareInfo } from './types.ts';
 import { demoApi, demoFileUrl, startDemo } from './demo.ts';
 import { isOutdated } from './update.ts';
 
@@ -123,6 +123,12 @@ export const api = {
   procs: (agent?: string) => call<{ previewsAvailable: boolean; procs: ProcInfo[] }>('GET', `/api/procs${agent ? `?agent=${enc(agent)}` : ''}`),
   /** Stop a recorded process (SIGTERM, then SIGKILL after 5 s); its agent gets a note. No act(): the row shows the failure. */
   killProc: (id: string, from: string) => call<{ ok: true; signal: string }>('POST', `/api/procs/${enc(id)}/kill`, { from }),
+  /** Make it public, or extend its link (counted from now). Owner only; may answer 403 + "confirm it is you". */
+  sharePreview: (id: string, days: number, password?: string) => call<{ url: string; share: ShareInfo }>('POST', `/api/previews/${enc(id)}/share`, { days, password: password || undefined }),
+  unsharePreview: (id: string) => act(call('POST', `/api/previews/${enc(id)}/unshare`, {})),
+  shareLink: (id: string) => call<{ url: string }>('POST', `/api/previews/${enc(id)}/share-link`, {}),
+  /** "Not now" to an agent's request: it gets a note. */
+  dismissShareAsk: (id: string) => act(call('POST', `/api/previews/${enc(id)}/dismiss-ask`, {})),
   pinPreview: (id: string, pinned: boolean) => act(call('POST', `/api/previews/${enc(id)}/pin`, { pinned })),
   notes: (agent: string) => call<AgentNote[]>('GET', `/api/notes?agent=${enc(agent)}`),
   addPreview: (b: { agent?: string | null; port: number; name?: string; pinned?: boolean }) => act(call<PreviewInfo>('POST', '/api/previews', b)),

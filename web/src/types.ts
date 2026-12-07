@@ -103,13 +103,19 @@ export interface PreviewInfo {
   host?: string | null;
   /** The recorded process it follows (procs), and Pin (never idle-closes). */
   procId?: string | null; pinned?: boolean;
+  /** Its public link, when it has one (§6). The link itself comes from shareLink (owner only). */
+  share?: ShareInfo | null;
 }
+export type ShareDays = 1 | 3 | 7 | 30;
+export interface ShareInfo { days: ShareDays; createdAt: number; expiresAt: number; password: boolean; visits: { requests: number; ips: number } }
+/** An agent asked the owner to make its preview public. */
+export interface ShareAsk { previewId: string; by: string; agentName: string; days: ShareDays; why: string; at: number; name: string | null }
 /** A process an agent started (a dev server…), recorded by CCC so it stays visible after the agent sleeps. */
 export interface ProcInfo {
   id: string; agentId: string | null; agentName: string | null; pid: number; command: string; cwd: string | null; ports: number[];
   name: string; startedAt: number; status: 'running' | 'exited' | 'killed'; endedAt: number | null; endedBy: string | null;
   rssKb: number; uptimeSec: number | null;
-  preview: { id: string; slot: number; pinned: boolean; port: number; lastUsed?: number } | null;
+  preview: { id: string; slot: number; pinned: boolean; port: number; lastUsed?: number; name?: string; share?: ShareInfo | null; ask?: ShareAsk | null } | null;
 }
 export interface AgentNote { id: string; text: string; at: number; deliveredAt: number | null }
 export interface PreviewsView {
@@ -117,4 +123,5 @@ export interface PreviewsView {
   previews: PreviewInfo[];
   /** Ports an agent's processes listen on that aren't previewed yet: offer "Open preview". */
   suggested: { agentId: string; agentName: string | null; port: number; pid: number | null }[];
+  asks?: ShareAsk[];
 }
