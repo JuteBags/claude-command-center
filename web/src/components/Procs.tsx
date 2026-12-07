@@ -7,7 +7,7 @@
 // - Kill is honest (VISUAL.md rule 5): "Killing…", then the row turns grey with "note left for <agent>"; on failure
 //   it says so and the strip stays open.
 import { useEffect, useId, useState } from 'react';
-import { Check, Clock, Pin } from 'lucide-react';
+import { Check, Clock, Ellipsis, Pin } from 'lucide-react';
 import { api } from '../api.ts';
 import { getState, toast } from '../store.ts';
 import type { AgentNote, ProcInfo } from '../types.ts';
@@ -52,7 +52,7 @@ export function ProcList({ agentId, from, children, hideEmpty }: { agentId?: str
   const stopped = v.procs.filter((r) => r.status !== 'running' && !justKilled.has(r.id));
   if (hideEmpty && !v.procs.length) return null;
   const row = (r: ProcInfo) => (
-    <ProcRow key={r.id} r={r} previews={v.previewsAvailable} open={open === r.id} onToggle={() => setOpen(open === r.id ? null : r.id)} from={from}
+    <ProcRow key={r.id} r={r} own={!!agentId} previews={v.previewsAvailable} open={open === r.id} onToggle={() => setOpen(open === r.id ? null : r.id)} from={from}
       onKilled={(id) => setJustKilled((k) => new Set(k).add(id))} onKilledData={(id) => setV((s) => s && { ...s, procs: s.procs.map((x) => (x.id === id ? { ...x, status: 'killed', endedAt: Date.now(), endedBy: `the owner from ${from}`, preview: null } : x)) })} />
   );
   return (
@@ -73,8 +73,8 @@ export function ProcList({ agentId, from, children, hideEmpty }: { agentId?: str
   );
 }
 
-function ProcRow({ r, previews, open, onToggle, from, onKilled, onKilledData }: {
-  r: ProcInfo; previews: boolean; open: boolean; onToggle: () => void; from: string; onKilled: (id: string) => void; onKilledData: (id: string) => void;
+function ProcRow({ r, own, previews, open, onToggle, from, onKilled, onKilledData }: {
+  r: ProcInfo; own: boolean; previews: boolean; open: boolean; onToggle: () => void; from: string; onKilled: (id: string) => void; onKilledData: (id: string) => void;
 }) {
   const strip = useId();
   const [busy, setBusy] = useState<'' | 'open' | 'pin' | 'close' | 'kill'>('');
@@ -83,7 +83,8 @@ function ProcRow({ r, previews, open, onToggle, from, onKilled, onKilledData }: 
   const port = r.preview?.port ?? r.ports[0];
   const agent = r.agentName ?? 'its agent';
   const meta = running
-    ? [`running ${dur(r.uptimeSec ?? 0)}`, mb(r.rssKb), r.agentName, r.preview?.pinned && r.preview.lastUsed ? `last opened ${ago(r.preview.lastUsed)}` : null].filter(Boolean).join(' · ')
+    // Monitor (all agents) leads with the agent, so a narrow row never cuts it; its own Artifacts tab leaves it out.
+    ? [own ? null : r.agentName, `running ${dur(r.uptimeSec ?? 0)}`, mb(r.rssKb), r.preview?.pinned && r.preview.lastUsed ? `last opened ${ago(r.preview.lastUsed)}` : null].filter(Boolean).join(' · ')
     : r.status === 'killed'
       ? `stopped ${ago(r.endedAt)} · note left for ${agent}`
       : `exited ${ago(r.endedAt)} · note left for ${agent}`;
@@ -137,7 +138,7 @@ function ProcRow({ r, previews, open, onToggle, from, onKilled, onKilledData }: 
           <button className="btn small pv-btn" disabled={busy === 'open'} onClick={doOpen} aria-label={`Open ${r.name}`}>{busy === 'open' ? <span className="spin" /> : 'Open'}</button>
         ) : null}
         <span className="pr-inline">{actions(true)}</span>
-        <button className="icon-btn pv-x pr-more" aria-expanded={open} aria-controls={strip} aria-label={`More for ${r.name}`} onClick={onToggle}><Icon name="more" size={18} /></button>
+        <button className="icon-btn pv-x pr-more" aria-expanded={open} aria-controls={strip} aria-label={`More for ${r.name}`} onClick={onToggle}><Ellipsis size={20} strokeWidth={2.25} aria-hidden /></button>
       </div>
       <div className="pr-strip" id={strip} hidden={!open}>
         <p className="pr-full mono">{r.command}</p>
@@ -147,7 +148,7 @@ function ProcRow({ r, previews, open, onToggle, from, onKilled, onKilledData }: 
             <div className="pr-acts">{actions(false)}</div>
             <p className="faint small">Kill stops it. {agent} gets a note the next time it's messaged.</p>
           </>
-        ) : r.endedBy ? <p className="faint small">Stopped by {r.endedBy}.</p> : <p className="faint small">It exited by itself (CCC didn't stop it).</p>}
+        ) : r.endedBy ? <p className="faint small">Stopped by {r.endedBy}.</p> : <p className="faint small">It exited by itself: first seen gone at {r.endedAt ? new Date(r.endedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : 'the last check'} (CCC didn't stop it).</p>}
         {err ? <p className="pr-err small" role="alert">{err} <button className="link-btn" onClick={() => void doKill()}>Try again</button></p> : null}
       </div>
       {err && !open ? <p className="pr-err small pad" role="alert">{err}</p> : null}

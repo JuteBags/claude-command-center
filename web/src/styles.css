@@ -1517,8 +1517,11 @@ html[data-tab-dir=back]::view-transition-new(tabpane) { animation-name: tab-in-l
 .note-row { align-self: center; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; justify-content: center; max-width: 92%; padding: 6px 12px; color: var(--muted); font-size: 13px; text-align: center; }
 .note-row svg { color: var(--faint); vertical-align: -2px; margin-right: 6px; }
 .note-chip { font-size: 12px; color: #96979C; padding: 1px 8px; border-radius: 999px; box-shadow: inset 0 0 0 1px var(--border-strong); }
-.note-row.is-delivered { opacity: .7; }
+.note-row.is-delivered { color: #96979C; }
 .note-row.is-delivered .note-chip { box-shadow: none; padding: 0; }
 /* An agent with processes but no artifacts: the list at the top, the empty note below it. */
 .arts.empty-state:has(.arts-procs) { justify-content: flex-start; padding-top: 16px; }
 .arts.empty-state .arts-procs { max-width: 820px; margin-bottom: 28px; }
+
+/* The empty line lines up with the row names (the strip's left inset). */
+.procs > p.pad { padding: 12px 14px 12px 31px; }
