@@ -29,6 +29,10 @@ export interface Preview {
   agentId: string | null;
   /** Found in that agent's process tree (checked again at each connection); false: added by the owner. */
   tree: boolean;
+  /** The recorded process (procs.ts) it was opened for: the preview follows it, awake agent or not. */
+  procId?: string | null;
+  /** Never idle-closes (still behind CCC's sign-in). */
+  pinned?: boolean;
   by: string;
   createdAt: number;
   lastUsed: number;
@@ -113,6 +117,13 @@ export interface PreviewDeps {
   sessionAlive: (hash: string) => boolean;
   /** Scanning hooks (tests replace them). */
   listeners?: () => Listener[];
+  /** The process registry: a preview follows its process, not its agent. */
+  procs?: {
+    byPort: (port: number) => { id: string; pid: number; agentId: string | null; status: string; ports: number[] } | undefined;
+    get: (id: string) => { id: string; pid: number; agentId: string | null; status: string; ports: number[] } | undefined;
+    all: () => { id: string; pid: number; agentId: string | null; status: string; ports: number[] }[];
+    sweep: () => Promise<void>;
+  };
 }
 
 export class Previews extends EventEmitter {
@@ -175,7 +186,7 @@ export class Previews extends EventEmitter {
 
   private save() { this.store.setSetting('previews', { list: this.list }); this.emit('changed'); }
 
-  async create(o: { agent?: string | null; port: number; name?: string }, by = 'owner'): Promise<Preview> {
+  async create(o: { agent?: string | null; port: number; name?: string; pinned?: boolean }, by = 'owner'): Promise<Preview> {
     if (!this.slots()) throw new HttpError(409, 'previews are off on this box (box-install --previews)');
     const port = Number(o.port);
     const why = this.denied(port);
@@ -187,14 +198,17 @@ export class Previews extends EventEmitter {
     const tree = agent ? ((await this.deps.trees()).get(agent.id) ?? new Set()) : new Set<number>();
     const inTree = l.some((x) => x.pid !== null && tree.has(x.pid));
     const same = this.list.find((p) => p.port === port);
-    if (same) return same;
+    if (same) { if (o.pinned && !same.pinned) { same.pinned = true; this.save(); } return same; }
+    // The process behind the port, when CCC recorded it (an agent's dev server): the preview follows it.
+    let rec = this.deps.procs?.byPort(port);
+    if (!rec && this.deps.procs) { await this.deps.procs.sweep(); rec = this.deps.procs.byPort(port); }
     const used = new Set(this.list.map((p) => p.slot));
     const slot = Array.from({ length: this.slots() }, (_, i) => i + 1).find((s) => !used.has(s));
     if (!slot) throw new HttpError(409, `all ${this.slots()} preview slots are in use: close one first`);
     const now = Date.now();
     const p: Preview = {
       id: crypto.randomBytes(5).toString('hex'), slot, port, name: (o.name?.trim() || (agent ? `${agent.name}:${port}` : `port ${port}`)).slice(0, 60),
-      agentId: agent?.id ?? null, tree: inTree, by, createdAt: now, lastUsed: now,
+      agentId: agent?.id ?? null, tree: inTree, by, createdAt: now, lastUsed: now, procId: rec?.id ?? null, pinned: !!o.pinned,
     };
     this.list.push(p);
     this.suggested = this.suggested.filter((s) => s.port !== port);
@@ -213,6 +227,18 @@ export class Previews extends EventEmitter {
     this.save();
     return true;
   }
+
+  /** Pin: a pinned preview never idle-closes. */
+  pin(idOrName: string, pinned: boolean, actor = 'owner'): Preview {
+    const p = this.list.find((x) => x.id === idOrName || x.name === idOrName || String(x.port) === idOrName);
+    if (!p) throw new HttpError(404, 'no such preview');
+    p.pinned = pinned; this.deps.audit(actor, pinned ? 'preview-pin' : 'preview-unpin', p.agentId, { id: p.id, port: p.port });
+    this.save();
+    return p;
+  }
+  find(idOrName: string): Preview | undefined { return this.list.find((x) => x.id === idOrName || x.name === idOrName || String(x.port) === idOrName); }
+  /** Close every preview of a process that was stopped (Kill). */
+  closeForProc(procId: string, why: string) { for (const p of this.list.filter((x) => x.procId === procId)) this.close(p.id, why, 'system'); }
 
   /** A single-use link that signs this browser into one preview. */
   enterUrl(id: string, sessionHash: string | null): string {
@@ -236,8 +262,11 @@ export class Previews extends EventEmitter {
     const running = new Set(agents.filter((a) => a.running).map((a) => a.id));
     const idleMs = Math.max(1, this.cfg.previewIdleHours) * 3600_000, now = Date.now();
     for (const p of [...this.list]) {
-      if (p.agentId && !running.has(p.agentId)) { this.close(p.id, 'its agent closed', 'system'); continue; }
-      if (now - p.lastUsed > idleMs) { this.close(p.id, 'idle', 'system'); continue; }
+      // No "its agent closed": a preview follows its process (procs.ts), which outlives the agent's sleep.
+      if (!p.procId && this.deps.procs) { const r = this.deps.procs.byPort(p.port); if (r) { p.procId = r.id; this.store.setSetting('previews', { list: this.list }); } }
+      const rec = p.procId ? this.deps.procs?.get(p.procId) : undefined;
+      if (rec && rec.status !== 'running') { this.close(p.id, rec.status === 'killed' ? 'its process was stopped' : 'its process exited', 'system'); continue; }
+      if (!p.pinned && now - p.lastUsed > idleMs) { this.close(p.id, 'idle', 'system'); continue; }
       if (!ls.some((l) => l.port === p.port)) {
         const n = (this.missing.get(p.id) ?? 0) + 1;
         this.missing.set(p.id, n);
@@ -248,6 +277,11 @@ export class Previews extends EventEmitter {
     try { trees = await this.deps.trees(); } catch { trees = new Map(); }
     const sug: Suggestion[] = [];
     const taken = new Set(this.list.map((p) => p.port));
+    // Recorded processes first: they stay suggested while their agent sleeps.
+    for (const r of this.deps.procs?.all() ?? []) {
+      if (r.status !== 'running' || !r.agentId) continue;
+      for (const port of r.ports) if (!taken.has(port) && !this.denied(port) && !sug.some((s) => s.port === port) && ls.some((l) => l.port === port)) sug.push({ agentId: r.agentId, port, pid: r.pid });
+    }
     for (const l of ls) {
       if (l.pid === null || taken.has(l.port) || this.denied(l.port) || sug.some((s) => s.port === l.port) || isClaude(l.pid)) continue;
       for (const [agentId, pids] of trees) if (running.has(agentId) && pids.has(l.pid)) sug.push({ agentId, port: l.port, pid: l.pid });
@@ -262,7 +296,12 @@ export class Previews extends EventEmitter {
     const ls = (this.deps.listeners ?? listeners)().filter((l) => l.port === p.port);
     if (!ls.length) return { error: `nothing is listening on port ${p.port} right now` };
     let pick = ls;
-    if (p.tree && p.agentId) {
+    const rec = p.procId ? this.deps.procs?.get(p.procId) : undefined;
+    if (rec) {
+      // Only the very process it was opened for (a port re-bound by anything else is refused), asleep agent or not.
+      pick = ls.filter((l) => l.pid === rec.pid);
+      if (rec.status !== 'running' || !pick.length) return { error: `port ${p.port} is no longer served by the process it was opened for` };
+    } else if (p.tree && p.agentId) {
       const pids = (await this.deps.trees()).get(p.agentId) ?? new Set<number>();
       pick = ls.filter((l) => l.pid !== null && pids.has(l.pid));
       if (!pick.length) return { error: `port ${p.port} is no longer served by this agent's processes` };

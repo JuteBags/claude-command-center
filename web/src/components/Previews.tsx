@@ -6,8 +6,9 @@ import { api } from '../api.ts';
 import { getState, toast, useStore } from '../store.ts';
 import type { PreviewsView } from '../types.ts';
 import { Icon } from './Icon.tsx';
+import { ProcList } from './Procs.tsx';
 
-function usePreviews() {
+export function usePreviews() {
   const [v, setV] = useState<PreviewsView | null>(null);
   useEffect(() => {
     let alive = true, timer: ReturnType<typeof setTimeout> | null = null;
@@ -26,7 +27,7 @@ function usePreviews() {
 }
 
 /** Open a tab inside the tap (iOS blocks tabs opened after an await), then point it at a fresh one-time link. */
-async function openIn(getId: () => Promise<string>) {
+export async function openIn(getId: () => Promise<string>) {
   const w = window.open('about:blank', '_blank');
   try {
     const id = await getId();
@@ -71,56 +72,22 @@ export function AgentPreviews({ agentId, onDone }: { agentId: string; onDone: ()
   );
 }
 
+/** Monitor: every agent's processes and previews (Procs.tsx), then "Preview another port". */
 export function Previews() {
   const [v] = usePreviews();
-  const agents = useStore((s) => s.agents);
-  const [busy, setBusy] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
   const [port, setPort] = useState('');
-  if (!v?.available) return null;
-  const nameOf = (id: string | null, fallback?: string | null) => fallback ?? agents.find((a) => a.id === id)?.name ?? null;
-  const run = async (key: string, f: () => Promise<void>) => { setBusy(key); try { await f(); } finally { setBusy(null); } };
-
-  const openNew = (agent: string | null, p: number) => run(`s${p}`, () => openPort(agent, p));
   const add = () => {
     const p = Number(port);
     if (!Number.isInteger(p) || p < 1 || p > 65535) { toast('Type a port number, like 5173', 'warn'); return; }
     setAdding(false); setPort('');
-    void openNew(null, p);
+    void openPort(null, p);
   };
-
   return (
     <section aria-labelledby="h-mon-pv">
-      <h2 id="h-mon-pv" className="sec-h">Previews <span className="count num">{v.previews.length || ''}</span></h2>
-      <div className="card mon-table">
-        {v.previews.map((p) => (
-          <div key={p.id} className="mon-line">
-            <span className="grow min0">
-              <span className="trunc"><b>{titleOf(p, nameOf(p.agentId, p.agentName))}</b> <span className="faint small num">:{p.port}</span></span>
-              <span className="faint small trunc">{p.agentId ? 'Open, from its agent' : 'Open, added by hand'}</span>
-            </span>
-            <button className="btn small pv-btn" disabled={busy === p.id} onClick={() => void run(p.id, () => openIn(async () => p.id))} aria-label={`Open ${p.name || `port ${p.port}`}`}>
-              {busy === p.id ? <span className="spin" /> : 'Open'}
-            </button>
-            <button className="icon-btn pv-x" disabled={busy === `x${p.id}`} aria-label={`Close preview of port ${p.port}`}
-              onClick={() => void run(`x${p.id}`, async () => { if (!getState().demo) await api.closePreview(p.id); })}>
-              <Icon name="x" size={16} />
-            </button>
-          </div>
-        ))}
-        {v.suggested.map((s) => (
-          <div key={`${s.agentId}:${s.port}`} className="mon-line">
-            <span className="grow min0">
-              <span className="trunc"><b>{nameOf(s.agentId, s.agentName) ?? 'An agent'}</b> <span className="faint small num">:{s.port}</span></span>
-              <span className="faint small trunc">Running, not open yet</span>
-            </span>
-            <button className="btn small pv-btn" disabled={busy === `s${s.port}`} onClick={() => void openNew(s.agentId, s.port)} aria-label={`Preview port ${s.port}`}>
-              {busy === `s${s.port}` ? <span className="spin" /> : 'Preview'}
-            </button>
-          </div>
-        ))}
-        {!v.previews.length && !v.suggested.length ? <p className="faint small pad">No dev site running. When an agent starts one (npm run dev, python -m http.server…), it shows here.</p> : null}
-        {adding ? (
+      <h2 id="h-mon-pv" className="sec-h">Processes and previews</h2>
+      <ProcList from="Monitor">
+        {v?.available ? (adding ? (
           <form className="mon-line" onSubmit={(e) => { e.preventDefault(); add(); }}>
             <label className="search grow"><input inputMode="numeric" pattern="[0-9]*" autoFocus value={port} onChange={(e) => setPort(e.target.value.replace(/\D/g, '').slice(0, 5))} placeholder="Port, like 5173" aria-label="Port to preview" /></label>
             <button className="btn small pv-btn" type="submit">Open</button>
@@ -128,9 +95,9 @@ export function Previews() {
           </form>
         ) : (
           <button className="link-btn pv-add" onClick={() => setAdding(true)}><Icon name="plus" size={15} /> Preview another port</button>
-        )}
-      </div>
-      <p className="faint small pad">{v.previews.length} of {v.slots} open. Each opens in its own tab, signed in on this device; it closes when its agent sleeps or the site stops.</p>
+        )) : null}
+      </ProcList>
+      {v?.available ? <p className="faint small pad">{v.previews.length} of {v.slots} preview links open. Each opens in its own tab, signed in on this device. A link stays while its process runs, even after its agent sleeps.</p> : null}
     </section>
   );
 }

@@ -1,6 +1,6 @@
 // Depth 1: one agent. Header (who, what it's doing), panes Chat · Changes · Terminal, then what waits on
 // you docked above the composer so your thumb finds it in the same place every time.
-import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useAttachments, loadDraft, saveDraft, attach as attachFiles, take as takeAttachments, remove as removeAttachment, retry as retryAttachment } from '../attachments.ts';
 import { api, attachmentText, loadChat, loadOlder, setFocus, type Upload } from '../api.ts';
 import { getState, pendingApprovals, toast, useStore } from '../store.ts';
@@ -15,6 +15,7 @@ import { reportEvent } from '../report.ts';
 import { Reply } from './Mdx.tsx';
 import { Md } from './Md.tsx';
 import { PingChip } from './Ping.tsx';
+import { NoteRow, useNotes } from './Procs.tsx';
 import { AgentPreviews } from './Previews.tsx';
 import { AgentHeader, AgentTabs } from '@/ui/agent-header';
 import { Group, Panel, Separator } from 'react-resizable-panels';
@@ -276,6 +277,7 @@ function Chat({ items, agent, pending = [], starting, onWake }: { items: ChatIte
     anchor.current = node ? { node, y: node.getBoundingClientRect().top, win: w } : null;
   };
   const shown = ts.length > win ? ts.slice(-win) : ts;
+  const notes = useNotes(agent.id);
 
   // "New" shows only for something new at the bottom, not for older items put in at the top.
   const tail = `${items?.[items.length - 1]?.id ?? ''}|${pending.length}`;
@@ -333,7 +335,13 @@ function Chat({ items, agent, pending = [], starting, onWake }: { items: ChatIte
           </div>
         ) : null}
         {items?.length && (ts.length > win || more) ? <button className="chat-older faint small" onClick={earlier} disabled={older}>{older ? <><span className="spin" /> Loading earlier messages…</> : 'Earlier messages'}</button> : null}
-        {shown.map((t, i) => <TurnView key={t.id} t={t} agent={agent} running={live && i === shown.length - 1 && !t.done} />)}
+        {shown.map((t, i) => {
+          // Notes for this agent (a process of its stopped) sit in time order: before the turn that came after them.
+          const from = i ? Date.parse(shown[i - 1].ask?.ts ?? '') || 0 : 0, to = Date.parse(t.ask?.ts ?? '') || Infinity;
+          const before = notes.filter((n) => n.at > from && n.at <= to);
+          return <Fragment key={t.id}>{before.map((n) => <NoteRow key={n.id} n={n} agent={agent.name} />)}<TurnView t={t} agent={agent} running={live && i === shown.length - 1 && !t.done} /></Fragment>;
+        })}
+        {notes.filter((n) => !shown.length || n.at > (Date.parse(shown[shown.length - 1]?.ask?.ts ?? '') || 0)).map((n) => <NoteRow key={n.id} n={n} agent={agent.name} />)}
         {pending.map((p) => (
           <div key={p.at} className="msg user pending"><div className="bubble">{p.voice ? <span className="voice-pending"><Icon name="mic" size={15} />{p.text}</span> : <Md text={p.text} fileBase={agent.id} />}</div>
             <span className="faint small pending-note"><span className="spin" />{starting || agent.status === 'closed' ? 'Will send when it’s awake'

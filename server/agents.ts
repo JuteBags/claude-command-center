@@ -11,6 +11,7 @@ import { PERMISSION_MODES, awayMessage } from './config.ts';
 import type { AgentRow, Store } from './db.ts';
 import type { Backend, SessionHandle } from './backend/types.ts';
 import { Screen, expandPastes, type Dialog } from './screen.ts';
+import { withNotesText } from './procs.ts';
 import { TranscriptReader, expectedTranscript, findTranscript, summarizeTool, type ChatItem, type ChatDelta, type ChatSince, type Usage } from './transcript.ts';
 import type { Pusher, PushPayload } from './push.ts';
 import { plainText, DEFAULT_NOTIFY, type NotifyPrefs } from './push.ts';
@@ -279,6 +280,8 @@ export class AgentManager extends EventEmitter {
   /** Set by shutdown(): terminal clients ending now are not agents exiting. */
   private stopping = false;
   private reattaches = new Map<string, number[]>();
+  /** Notes being typed right now (procs.ts): not offered to a second message meanwhile. */
+  private notesInFlight = new Set<string>();
   /** The audio of each agent's last note that Claude didn't write down in time (see VoiceResult.pending). */
   private keptVoice = new Map<string, { pcm: Buffer; at: number }>();
   private approvals = new Map<string, Approval>();
@@ -919,12 +922,20 @@ export class AgentManager extends EventEmitter {
   private async typeText(id: string, text: string, replace = false) {
     const l = this.live.get(id);
     if (!l) return;
+    // Notes queued for this agent (a process of its was stopped, or exited) go in front of its next message: never a
+    // turn of their own, never a wake. Delivered only once the text is really typed; until then they stay queued.
+    const pending = this.store.notes(id, true).filter((n) => !this.notesInFlight.has(n.id));
+    const { text: full, used } = withNotesText(text, pending);
+    for (const n of used) this.notesInFlight.add(n.id);
     // Our own keystrokes must not come back to the composer as "typed in the box".
     l.syncHold = Date.now() + 60_000;
-    const typing = this.typeInto(l, id, text, replace);
+    const typing = this.typeInto(l, id, full, replace);
     const mine = typing.catch(() => {});
     l.typing = mine;
-    try { await typing; } finally {
+    let typed = false;
+    try { await typing; typed = true; } finally {
+      for (const n of used) this.notesInFlight.delete(n.id);
+      if (typed && used.length) { this.store.markNotesDelivered(used.map((n) => n.id)); this.emit('notes', id); }
       if (l.typing === mine) l.typing = null;
       l.syncHold = Date.now() + 1500; l.input = '';
       setTimeout(() => this.scheduleAnalyze(id), 1600); // look again once the hold is over, output or not

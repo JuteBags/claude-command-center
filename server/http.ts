@@ -29,6 +29,7 @@ import { findTranscript } from './transcript.ts';
 import type { Duplex } from 'node:stream';
 import { passkeyHandler } from './passkeys.ts';
 import { Previews } from './previews.ts';
+import { Procs } from './procs.ts';
 import { readAuth, writeAuth, matchTotp, useRecoveryCode, Guard, SESSION_COOKIE, sessionHash, newSessionId } from './auth.ts';
 import { claudeConfigDir, CCC_HOME } from './config.ts';
 
@@ -158,8 +159,20 @@ export function startServer(cfg: Config, secrets: Secrets, store: Store, mgr: Ag
   const hostOf = (req: http.IncomingMessage) => (req.headers.host ?? '').toLowerCase().replace(/:\d+$/, '');
   const hostOk = (req: http.IncomingMessage, pub: boolean) => (pub ? publicHosts : allowedHosts).has(hostOf(req));
   const sessionIdle = cfg.sessionIdleHours * 3600_000;
+  // The process registry: dev servers agents start, recorded so they (and their previews) outlive the agent's sleep.
+  const treesAndPanes = async () => {
+    const u = await monitor.agentUsage(await monitor.processes());
+    return { trees: new Map(u.map((x) => [x.agentId, new Set(x.procs.map((p) => p.pid))])), panes: new Set(u.map((x) => x.panePid)) };
+  };
+  const procs = new Procs(store, {
+    agents: () => mgr.views().map((v) => ({ id: v.id, name: v.name, running: v.running })),
+    trees: treesAndPanes,
+    ownPorts: () => [cfg.port, cfg.publicPort, cfg.dataPort, cfg.dataPublicPort].filter((x): x is number => typeof x === 'number'),
+    audit: (actor, action, target, detail) => store.audit(actor, action, target, detail),
+  });
   // Preview links (#30): dev sites agents run, each on its own origin on the direct data channel.
   const previews = new Previews(cfg, store, {
+    procs,
     agents: () => mgr.views().map((v) => ({ id: v.id, name: v.name, running: v.running })),
     trees: async () => new Map((await monitor.agentUsage(await monitor.processes())).map((u) => [u.agentId, new Set(u.procs.map((x) => x.pid))])),
     audit: (actor, action, target, detail) => store.audit(actor, action, target, detail),
@@ -309,11 +322,52 @@ export function startServer(cfg: Config, secrets: Secrets, store: Store, mgr: Ag
     if (p === '/api/previews' && m === 'GET') return json(res, 200, previews.view());
     if (p === '/api/previews' && m === 'POST') {
       const b = await readBody(req);
-      return json(res, 201, await previews.create({ agent: b.agent ?? null, port: Number(b.port), name: b.name }, onPublic.get(req) ? 'public' : 'owner'));
+      return json(res, 201, await previews.create({ agent: b.agent ?? null, port: Number(b.port), name: b.name, pinned: b.pinned === true }, onPublic.get(req) ? 'public' : 'owner'));
     }
-    const pv = /^\/api\/previews\/([^/]+)\/(close|enter)$/.exec(p);
+    // Processes agents started (procs.ts): list, and Kill (owner, or the agent that started it, via the CLI).
+    if (p === '/api/procs' && m === 'GET') {
+      const agent = url.searchParams.get('agent');
+      const id = agent ? mgr.views().find((v) => v.id === agent || v.name === agent)?.id ?? '-' : null;
+      const pv = previews.view();
+      return json(res, 200, {
+        previewsAvailable: pv.available,
+        procs: procs.view(id).map((r) => {
+          const prev = pv.previews.find((x) => x.procId === r.id) ?? (r.status === 'running' ? pv.previews.find((x) => !x.procId && r.ports.includes(x.port)) : undefined);
+          return { ...r, preview: prev ? { id: prev.id, slot: prev.slot, pinned: !!prev.pinned, port: prev.port, lastUsed: prev.lastUsed } : null };
+        }),
+      });
+    }
+    const pk = /^\/api\/procs\/([^/]+)\/kill$/.exec(p);
+    if (pk && m === 'POST') {
+      const b = await readBody(req, 1024);
+      // The CLI says which agent is asking (CCC_AGENT); the app is the owner. Advisory: every agent holds the token.
+      const asAgent = !onPublic.get(req) && typeof req.headers['x-ccc-agent'] === 'string' ? String(req.headers['x-ccc-agent']).slice(0, 60) : null;
+      const out = await procs.kill(decodeURIComponent(pk[1]), asAgent ?? 'owner', String(b.from ?? (asAgent ? 'the CLI' : 'CCC')).slice(0, 40));
+      return json(res, 200, { ok: true, signal: out.signal, proc: out.rec });
+    }
+    if (p === '/api/notes' && m === 'GET') {
+      // An agent's notes: queued ones, and those delivered in the last day (the chat shows them as event rows).
+      const agent = url.searchParams.get('agent');
+      const id = agent ? mgr.views().find((v) => v.id === agent || v.name === agent)?.id : undefined;
+      if (!id) throw new HttpError(404, 'no such agent');
+      const day = Date.now() - 86400_000;
+      return json(res, 200, store.notes(id).filter((n) => n.delivered_at === null || n.delivered_at > day).map((n) => ({ id: n.id, text: n.text, at: n.created_at, deliveredAt: n.delivered_at })));
+    }
+    const pv = /^\/api\/previews\/([^/]+)\/(close|enter|pin|kill)$/.exec(p);
     if (pv && m === 'POST') {
       const id = decodeURIComponent(pv[1]);
+      if (pv[2] === 'pin') { const b = await readBody(req, 256); return json(res, 200, previews.pin(id, b.pinned !== false, onPublic.get(req) ? 'public' : 'owner')); }
+      if (pv[2] === 'kill') {
+        // Kill the process behind a preview (Monitor → Previews), then the link closes with it.
+        const b = await readBody(req, 256);
+        const prev = previews.find(id);
+        if (!prev) throw new HttpError(404, 'no such preview');
+        const rec = (prev.procId ? procs.get(prev.procId) : undefined) ?? procs.byPort(prev.port);
+        if (!rec) throw new HttpError(409, "CCC didn't record the process behind this port (it wasn't started by an agent), so it won't stop it. Close the link, and stop the process where it runs.");
+        const out = await procs.kill(rec.id, 'owner', String(b.from ?? 'Monitor').slice(0, 40));
+        previews.close(prev.id, 'its process was stopped', onPublic.get(req) ? 'public' : 'owner');
+        return json(res, 200, { ok: true, signal: out.signal, proc: out.rec });
+      }
       if (pv[2] === 'close') {
         if (!previews.close(id, 'closed by the owner', onPublic.get(req) ? 'public' : 'owner')) throw new HttpError(404, 'no such preview');
         return json(res, 200, { ok: true });
@@ -830,6 +884,10 @@ export function startServer(cfg: Config, secrets: Secrets, store: Store, mgr: Ag
   mgr.on('limits', (limits) => broadcast('control', { type: 'limits', limits }));
   mgr.on('artifacts', (agentId) => broadcast('control', { type: 'artifacts', agentId }));
   previews.on('changed', () => broadcast('control', { type: 'previews' }));
+  procs.on('changed', () => broadcast('control', { type: 'procs' }));
+  procs.on('killed', (r: { id: string }) => previews.closeForProc(r.id, 'its process was stopped'));
+  procs.on('note', (agentId: string) => broadcast('control', { type: 'notes', agentId }));
+  mgr.on('notes', (agentId: string) => broadcast('control', { type: 'notes', agentId }));
   mgr.on('notify', (p) => broadcast('control', { type: 'notify', payload: p }));
   mgr.on('term', (id: string, data: string) => {
     for (const c of clients) if (c.term === id) send(c, { type: 'term', id, data });
@@ -973,6 +1031,7 @@ export function startServer(cfg: Config, secrets: Secrets, store: Store, mgr: Ag
     dataChannel.start();
     server.on('close', () => dataChannel.stop());
     if (cfg.previewSlots > 0) { previews.start(); server.on('close', () => previews.stop()); }
+    if (process.platform === 'linux') { procs.start(); server.on('close', () => procs.stop()); }
   }
 
   server.listen(cfg.port, cfg.bind);

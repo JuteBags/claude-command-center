@@ -2,7 +2,7 @@
 import { getState, setState, toast, upsertAgent, mergeChat, markKept, RECENT_MS, type Decision, type DecisionKind, type Recent, type State } from './store.ts';
 import { readChat } from './chatdb.ts';
 import { reconcile, prepend } from './sync.ts';
-import type { AgentView, ApprovalView, AuditRow, ChatItem, PermissionMode, PreviewInfo, PreviewsView } from './types.ts';
+import type { AgentView, ApprovalView, AuditRow, ChatItem, PermissionMode, PreviewInfo, PreviewsView, ProcInfo, AgentNote } from './types.ts';
 import { demoApi, demoFileUrl, startDemo } from './demo.ts';
 import { isOutdated } from './update.ts';
 
@@ -120,7 +120,12 @@ export const api = {
     act(call<AgentView>('POST', '/api/agents', b)),
   /** Preview links (#30): dev sites agents run on the box, each on its own https origin. */
   previews: () => call<PreviewsView>('GET', '/api/previews'),
-  addPreview: (b: { agent?: string | null; port: number; name?: string }) => act(call<PreviewInfo>('POST', '/api/previews', b)),
+  procs: (agent?: string) => call<{ previewsAvailable: boolean; procs: ProcInfo[] }>('GET', `/api/procs${agent ? `?agent=${enc(agent)}` : ''}`),
+  /** Stop a recorded process (SIGTERM, then SIGKILL after 5 s); its agent gets a note. No act(): the row shows the failure. */
+  killProc: (id: string, from: string) => call<{ ok: true; signal: string }>('POST', `/api/procs/${enc(id)}/kill`, { from }),
+  pinPreview: (id: string, pinned: boolean) => act(call('POST', `/api/previews/${enc(id)}/pin`, { pinned })),
+  notes: (agent: string) => call<AgentNote[]>('GET', `/api/notes?agent=${enc(agent)}`),
+  addPreview: (b: { agent?: string | null; port: number; name?: string; pinned?: boolean }) => act(call<PreviewInfo>('POST', '/api/previews', b)),
   closePreview: (id: string) => act(call('POST', `/api/previews/${enc(id)}/close`, {})),
   /** A one-time sign-in link (60 s) for this browser: open it as a top-level tab, not in an iframe. */
   previewLink: (id: string) => call<{ url: string }>('POST', `/api/previews/${enc(id)}/enter`, {}),
@@ -943,7 +948,9 @@ function onControl(m: any) {
     case 'host': setState({ host: m.host }); break;
     case 'limits': setState({ limits: m.limits ?? null }); break;
     case 'artifacts': window.dispatchEvent(new CustomEvent('ccc:artifacts', { detail: m.agentId })); break;
-    case 'previews': window.dispatchEvent(new CustomEvent('ccc:previews')); break;
+    case 'previews': window.dispatchEvent(new CustomEvent('ccc:previews')); window.dispatchEvent(new CustomEvent('ccc:procs')); break;
+    case 'procs': window.dispatchEvent(new CustomEvent('ccc:procs')); break;
+    case 'notes': window.dispatchEvent(new CustomEvent('ccc:notes', { detail: m.agentId })); break;
     case 'toast': toast(m.text, m.level === 'warn' ? 'warn' : m.level === 'error' ? 'error' : 'info'); break;
     case 'notify': void localNotify(m.payload); break;
   }

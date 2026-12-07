@@ -10,6 +10,7 @@ import { api, WORKSPACE, type LocalArtifact, type PublishedArtifact } from '../a
 import { toast } from '../store.ts';
 import type { ChatItem } from '../types.ts';
 import { ago, base, shortPath } from '../util.ts';
+import { AgentProcs } from './Procs.tsx';
 import { Icon } from './Icon.tsx';
 import { Md } from './Md.tsx';
 import { Sheet } from './Sheet.tsx';
@@ -106,6 +107,7 @@ export function Artifacts({ agentId, cwd, items, desktop }: { agentId: string; c
   if (!list.length) {
     return (
       <div className="arts empty-state">
+        <AgentProcs agentId={agentId} />
         <Icon name="image" size={30} />
         <p className="quiet-big">Nothing to preview yet</p>
         <p className="muted">Artifacts, web pages, documents and images this agent makes show up here.</p>
@@ -113,7 +115,9 @@ export function Artifacts({ agentId, cwd, items, desktop }: { agentId: string; c
     );
   }
   const listView = (
-    <div className="arts-list" role="list">
+    <div className="arts-list">
+      <AgentProcs agentId={agentId} />
+      <div role="list">
       {list.map((a) => (
         <button key={a.key} role="listitem" className={`art-row ${cur?.key === a.key ? 'sel' : ''}`} onClick={() => pick(a.key)}>
           <span className={`art-icon k-${a.kind}`}><Icon name={ICON[a.kind]} size={18} /></span>
@@ -121,6 +125,7 @@ export function Artifacts({ agentId, cwd, items, desktop }: { agentId: string; c
           <span className="faint small">{ago(tsOf(a.ts))}</span>
         </button>
       ))}
+      </div>
     </div>
   );
   if (!desktop && cur) return <div className="arts"><Preview a={cur} agentId={agentId} onBack={() => pick(null)} onReload={reload} /></div>;
