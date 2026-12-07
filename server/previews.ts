@@ -126,7 +126,7 @@ export interface PreviewDeps {
   /** The process registry: a preview follows its process, not its agent. */
   procs?: {
     byPort: (port: number) => { id: string; pid: number; agentId: string | null; status: string; ports: number[] } | undefined;
-    get: (id: string) => { id: string; pid: number; agentId: string | null; status: string; ports: number[] } | undefined;
+    get: (id: string) => { id: string; pid: number; agentId: string | null; status: string; ports: number[]; name?: string } | undefined;
     all: () => { id: string; pid: number; agentId: string | null; status: string; ports: number[] }[];
     sweep: () => Promise<void>;
   };
@@ -214,7 +214,7 @@ export class Previews extends EventEmitter {
       why: !this.slots() ? 'previews are off on this box (box-install --previews)' : h.ready ? null : h.why,
       slots: this.slots(),
       previews: this.list.map((p) => ({ ...p, agentName: p.agentId ? agents.get(p.agentId) ?? null : null, host: this.slotHost(p.slot), share: this.shareView(p.id) })),
-      asks: this.asks.map((a) => ({ ...a, agentName: agents.get(a.by) ?? a.by, name: this.list.find((p) => p.id === a.previewId)?.name ?? null })),
+      asks: this.asks.map((a) => ({ ...a, agentName: agents.get(a.by) ?? a.by, name: ((p) => (p ? this.label(p) : null))(this.list.find((p) => p.id === a.previewId)) })),
       suggested: this.suggested.map((s) => ({ ...s, agentName: agents.get(s.agentId) ?? null })),
     };
   }
@@ -266,7 +266,7 @@ export class Previews extends EventEmitter {
     this.missing.delete(p.id);
     if (this.shareOf(p.id)) this.dropShare(p.id, 'revoked', actor, `preview closed: ${why}`);
     const asked = this.asks.find((a) => a.previewId === p.id);
-    if (asked) this.emit('ask-answered', { by: asked.by, name: p.name, text: `Your request to make ${p.name} public was dropped: its preview closed (${why}).` });
+    if (asked) this.emit('ask-answered', { by: asked.by, name: this.label(p), text: `Your request to make ${this.label(p)} public was dropped: its preview closed (${why}).` });
     this.asks = this.asks.filter((a) => a.previewId !== p.id);
     this.hits.forget(p.id);
     this.deps.audit(actor, 'preview-close', p.agentId, { id: p.id, port: p.port, why });
@@ -288,6 +288,8 @@ export class Previews extends EventEmitter {
 
   // ---------- public share links (proposal §6) ----------
 
+  /** What the owner sees as the row's title: the process's name ("vite :5173") when it follows one. */
+  private label(p: Preview): string { return (p.procId ? this.deps.procs?.get(p.procId)?.name : undefined) ?? p.name; }
   private shareOf(previewId: string): Share | undefined { return this.shares.find((x) => x.previewId === previewId); }
   private shareView(previewId: string): ShareView | null {
     const s = this.shareOf(previewId);
@@ -323,7 +325,7 @@ export class Previews extends EventEmitter {
     s.days = days; s.expiresAt = now + days * 86400_000; s.passHash = passHash;
     const asked = this.asks.find((a) => a.previewId === p.id);
     this.asks = this.asks.filter((a) => a.previewId !== p.id);
-    if (asked) this.emit('ask-answered', { by: asked.by, name: p.name, text: `The owner made ${p.name} public for ${days} day${days === 1 ? '' : 's'}${passHash ? ' (with a password)' : ''}. The owner has the link.` });
+    if (asked) this.emit('ask-answered', { by: asked.by, name: this.label(p), text: `The owner made ${this.label(p)} public for ${days} day${days === 1 ? '' : 's'}${passHash ? ' (with a password)' : ''}. The owner has the link.` });
     this.deps.audit(actor, old ? 'preview-share-extend' : 'preview-share', p.agentId, { id: p.id, port: p.port, days, password: !!passHash, expiresAt: s.expiresAt });
     this.save();
     return { url: this.shareUrlOf(p, s), share: this.shareView(p.id)! };
@@ -371,7 +373,7 @@ export class Previews extends EventEmitter {
     this.asks = [...this.asks.filter((x) => x.previewId !== p.id), a];
     this.deps.audit(by, 'preview-share-ask', p.agentId, { id: p.id, port: p.port, days });
     this.save();
-    this.emit('ask', { ...a, name: p.name });
+    this.emit('ask', { ...a, name: this.label(p) });
     return a;
   }
   dismissAsk(idOrName: string, actor = 'owner'): ShareAsk | null {

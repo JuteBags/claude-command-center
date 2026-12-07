@@ -387,7 +387,8 @@ export function startServer(cfg: Config, secrets: Secrets, store: Store, mgr: Ag
         const a = previews.dismissAsk(id, actor);
         if (!a) throw new HttpError(404, 'no request for this preview');
         const prev = previews.find(id);
-        procs.noteFor(a.by, `The owner didn't make ${prev?.name ?? 'your preview'} public. It stays private.`);
+        const label = (prev?.procId ? procs.get(prev.procId)?.name : undefined) ?? prev?.name ?? 'your preview';
+        procs.noteFor(a.by, `The owner didn't make ${label} public. It stays private.`);
         return json(res, 200, { ok: true });
       }
     }

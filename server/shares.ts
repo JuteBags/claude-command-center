@@ -153,11 +153,11 @@ export function gatePage(o: { name: string; action: string; error?: string; bloc
 <meta name="robots" content="noindex"><title>${esc(o.name)}</title><style>${PAGE_CSS}</style></head><body><main>
 <h1>${esc(o.name)}</h1><p class="c">Shared privately · enter the password you were given</p>
 <form method="post" action="${esc(o.action)}"><label for="pw">Password</label>
-<div class="pw"><input id="pw" name="password" type="password" autocomplete="current-password" required ${o.blocked ? 'disabled' : 'autofocus'}${o.error ? ' aria-invalid="true" aria-describedby="e"' : ''}>
+<div class="pw"><input id="pw" name="password" type="password" autocomplete="current-password" enterkeyhint="go" required ${o.blocked ? 'disabled' : 'autofocus'}${o.error ? ' aria-invalid="true" aria-describedby="e"' : ''}>
 <button class="eye" type="button" aria-controls="pw" aria-pressed="false" ${o.blocked ? 'disabled' : ''}>Show</button></div>
 ${o.blocked ? `<p class="err" id="e" role="alert">Too many tries. Try again in 15 minutes.</p>` : o.error ? `<p class="err" id="e" role="alert">${esc(o.error)}</p>` : ''}
 <button class="go" type="submit" ${o.blocked ? 'disabled' : ''}>Open</button></form>
-<p class="c" style="margin:16px 0 0">You'll stay signed in on this browser until ${esc(o.until)}.</p>
+<p class="c" style="margin:16px 0 0">Once you're in, this browser stays signed in until ${esc(o.until)}.</p>
 </main><script nonce="${o.nonce}">document.querySelector('.eye').onclick=function(){var i=document.getElementById('pw'),s=i.type==='password';i.type=s?'text':'password';this.textContent=s?'Hide':'Show';this.setAttribute('aria-pressed',String(s));i.focus()}</script></body></html>`;
 }
 

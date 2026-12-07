@@ -80,7 +80,7 @@ export function ShareControl({ previewId, name, share, ensurePreview }: {
       <label className="sh-switch">
         <span>Public link</span>
         <Switch.Root className="sh-sw" checked={!!sh} disabled={!!pending}
-          aria-describedby={sh ? expId : undefined}
+          aria-describedby={expId}
           onCheckedChange={(on: boolean) => { if (on) { setPending('on'); setSheet({ extend: false }); } else void off(); }}>
           <Switch.Thumb className="sh-thumb" />
         </Switch.Root>
@@ -95,9 +95,10 @@ export function ShareControl({ previewId, name, share, ensurePreview }: {
             <button className="btn small ghost pv-btn" onClick={() => { setDays(sh.days); setSheet({ extend: true }); }}>Extend</button>
           </span>
         </>
-      ) : pending !== 'on' ? (
+      ) : pending !== 'on' ? (<>
+        <span className="sr-only" id={expId}>Public for {days === 1 ? '1 day' : `${days} days`} when on{days > PASSWORD_ABOVE ? ', with a password' : ''}</span>
         <Segmented value={days} onChange={setDays} options={DAYS} label="How long the link works" className="sh-days w-auto" itemClassName="flex-none px-3" />
-      ) : null}
+      </>) : null}
       {sheet ? (
         <ShareSheet name={name} days={days} extend={sheet.extend} hasPassword={!!sh?.password}
           run={async (d, pw) => { const id = previewId ?? (await ensurePreview()); return getState().demo ? demoShare(d) : api.sharePreview(id, d, pw); }}
@@ -158,7 +159,7 @@ export function ShareSheet({ name, days: d0, extend, hasPassword, run, onDone, o
           <div className="sh-pw">
             <label htmlFor={pwId}>{hasPassword ? 'New password (leave empty to keep the current one)' : 'Password'}</label>
             <div className="sh-pw-field">
-              <input id={pwId} type={show ? 'text' : 'password'} autoComplete="new-password" minLength={8} value={pw}
+              <input id={pwId} type={show ? 'text' : 'password'} autoComplete="new-password" enterKeyHint="go" minLength={8} value={pw}
                 aria-invalid={!!err || undefined} aria-describedby={err ? `${pwId}-e` : `${pwId}-h`}
                 onChange={(e) => { setPw(e.target.value); setErr(''); }} onKeyDown={(e) => { if (e.key === 'Enter') void go(); }} />
               <button type="button" className="icon-btn" aria-label={show ? 'Hide password' : 'Show password'} aria-pressed={show} onClick={() => setShow(!show)}>

@@ -111,6 +111,6 @@ function demoPreviews(): PreviewsView {
       { id: 'demo3', slot: 3, port: 8790, name: 'HX panel (ag-hx)', agentId: null, agentName: null, tree: false, by: 'owner', createdAt: Date.now(), lastUsed: Date.now() - 2 * 3600_000, host: 'p3.203-0-113-7.sslip.io', pinned: true },
     ],
     suggested: [],
-    asks: [{ previewId: 'demo2', by: 'a2', agentName: 'kernels', days: 3, why: 'Show the client the new benchmark charts before Friday’s call, without giving them a CCC login.', at: Date.now() - 600_000, name: 'kernels:8080' }],
+    asks: [{ previewId: 'demo2', by: 'a2', agentName: 'kernels', days: 3, why: 'Show the client the new benchmark charts before Friday’s call, without giving them a CCC login.', at: Date.now() - 600_000, name: 'python -m http.server :8080' }],
   };
 }
