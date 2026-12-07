@@ -167,7 +167,10 @@ test('expiry: checked on every request, then the sweep ends it ("expired" page);
   assert.equal(pv.view().previews.find((p) => p.id === p1.id)?.share ?? null, null);
   assert.ok(audit.some((x) => x.action === 'preview-share-expired'));
   assert.match((await get(pathOf(url))).body, /has expired/, 'the gone link still says why');
-  assert.ok(!pv.find(p1.id), 'once private again, the idle rule applies');
+  assert.ok(pv.find(p1.id), 'not closed the moment it is private again: the idle clock starts now');
+  clock += 13 * 3600_000;
+  await pv.sweep();
+  assert.ok(!pv.find(p1.id), 'then the idle rule applies');
 });
 
 test('30 days: a password gate (CCC-free page), wrong tries counted, remembered on that browser; a new password signs everyone out', async () => {
@@ -226,8 +229,14 @@ test('an agent can only ask: the request is a card until the owner answers', asy
   assert.equal(pv.view().previews.find((x) => x.id === p.id)!.share, null, 'asking shares nothing');
   assert.ok(pv.dismissAsk(p.id));
   assert.equal(pv.view().asks.length, 0);
+  const answered: string[] = [];
+  pv.on('ask-answered', (x: { text: string }) => answered.push(x.text));
   pv.ask(p.id, { days: 7 }, 'a1');
   pv.share(p.id, { days: 7 });
   assert.equal(pv.view().asks.length, 0, 'making it public answers the request');
+  assert.match(answered[0], /made .* public for 7 days\. The owner has the link\./);
+  assert.ok(!answered[0].includes('/__ccc/share/'), 'the note never carries the link');
+  pv.ask(p.id, { days: 1 }, 'a1');
   pv.close(p.id, 'test');
+  assert.match(answered[1], /was dropped: its preview closed/);
 });

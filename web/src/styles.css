@@ -1503,7 +1503,8 @@ html[data-tab-dir=back]::view-transition-new(tabpane) { animation-name: tab-in-l
 .pr-group { display: flex; align-items: center; gap: 6px; width: 100%; min-height: 44px; padding: 0 14px; color: var(--muted); font-size: 13px; font-weight: 560; border-top: 1px solid var(--border); }
 .procs .pv-btn[aria-pressed="true"] { color: var(--text); }
 @container (min-width: 560px) {
-  .pr-more { display: none; }
+  /* ⋯ stays: the strip holds the details and the Public control; its action row is inline here instead. */
+  .pr-strip .pr-acts { display: none; }
   .pr-inline { display: inline-flex; }
   .pr-cmd { display: block; }
   .pr-text .faint.small.trunc { order: 3; }

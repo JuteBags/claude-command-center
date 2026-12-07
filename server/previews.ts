@@ -156,6 +156,7 @@ export class Previews extends EventEmitter {
   private shareKey: Buffer;
   private bucket: Bucket;
   private tries: Tries;
+  private shareTries: Tries;
   /** Open responses and sockets of share visitors, per preview: revoking ends them at once. */
   private live = new Map<string, Set<{ destroy: () => void }>>();
 
@@ -174,6 +175,7 @@ export class Previews extends EventEmitter {
     this.shareKey = Buffer.from(key, 'hex');
     this.bucket = new Bucket(300, 30, () => this.now());
     this.tries = new Tries(8, 15 * 60_000, () => this.now());
+    this.shareTries = new Tries(60, 15 * 60_000, () => this.now());
   }
 
   private now() { return (this.deps.now ?? Date.now)(); }
@@ -263,6 +265,8 @@ export class Previews extends EventEmitter {
     for (const [k, v] of this.cookies) if (v.previewId === p.id) this.cookies.delete(k);
     this.missing.delete(p.id);
     if (this.shareOf(p.id)) this.dropShare(p.id, 'revoked', actor, `preview closed: ${why}`);
+    const asked = this.asks.find((a) => a.previewId === p.id);
+    if (asked) this.emit('ask-answered', { by: asked.by, name: p.name, text: `Your request to make ${p.name} public was dropped: its preview closed (${why}).` });
     this.asks = this.asks.filter((a) => a.previewId !== p.id);
     this.hits.forget(p.id);
     this.deps.audit(actor, 'preview-close', p.agentId, { id: p.id, port: p.port, why });
@@ -317,7 +321,9 @@ export class Previews extends EventEmitter {
     const s: Share = old ?? { id: crypto.randomBytes(6).toString('hex'), previewId: p.id, token: '', tokenHash: '', days, createdAt: now, expiresAt: now, passHash: null, by: actor };
     if (!old) { s.token = newToken(); s.tokenHash = sha(s.token); this.shares.push(s); }
     s.days = days; s.expiresAt = now + days * 86400_000; s.passHash = passHash;
+    const asked = this.asks.find((a) => a.previewId === p.id);
     this.asks = this.asks.filter((a) => a.previewId !== p.id);
+    if (asked) this.emit('ask-answered', { by: asked.by, name: p.name, text: `The owner made ${p.name} public for ${days} day${days === 1 ? '' : 's'}${passHash ? ' (with a password)' : ''}. The owner has the link.` });
     this.deps.audit(actor, old ? 'preview-share-extend' : 'preview-share', p.agentId, { id: p.id, port: p.port, days, password: !!passHash, expiresAt: s.expiresAt });
     this.save();
     return { url: this.shareUrlOf(p, s), share: this.shareView(p.id)! };
@@ -340,6 +346,8 @@ export class Previews extends EventEmitter {
     for (const c of this.live.get(previewId) ?? []) c.destroy();
     this.live.delete(previewId);
     const p = this.list.find((x) => x.id === previewId);
+    // Visitors don't count as use: start the owner's idle clock now, so the preview isn't closed the moment it's private.
+    if (p) p.lastUsed = this.now();
     this.deps.audit(actor, why === 'expired' ? 'preview-share-expired' : 'preview-share-revoke', p?.agentId ?? null, { id: previewId, port: p?.port, detail });
     this.emit('share-ended', { previewId, why });
     if (why === 'expired') this.save();
@@ -587,14 +595,15 @@ export class Previews extends EventEmitter {
       res.writeHead(status, pageHeaders(nonce));
       res.end(gatePage({ name: p.name, action: url.pathname, until: expiryText(s.expiresAt), nonce, ...o }));
     };
-    if (this.tries.blocked(key)) return gate(429, { blocked: true });
+    // Per visitor IP (8 in 15 min), and per link from everyone together (60 in 15 min).
+    if (this.tries.blocked(key) || this.shareTries.blocked(s.id)) return gate(429, { blocked: true });
     if (req.method !== 'POST') return gate(200);
     const body = await readSmall(req, 2048).catch(() => '');
     const pw = new URLSearchParams(body).get('password') ?? '';
     if (pw && checkPassword(pw, s.passHash)) { this.tries.ok(key); return pass(); }
-    this.tries.fail(key);
+    this.tries.fail(key); this.shareTries.fail(s.id);
     this.deps.audit('visitor', 'preview-share-password-failed', p.agentId, { id: p.id, ip });
-    return this.tries.blocked(key) ? gate(429, { blocked: true }) : gate(401, { error: "That password didn't work." });
+    return this.tries.blocked(key) || this.shareTries.blocked(s.id) ? gate(429, { blocked: true }) : gate(401, { error: "That password didn't work." });
   }
 
   /** /__ccc/enter?t=…: trade a ticket for this slot's cookie, then go to the app. */

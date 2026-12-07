@@ -922,6 +922,8 @@ export function startServer(cfg: Config, secrets: Secrets, store: Store, mgr: Ag
   mgr.on('limits', (limits) => broadcast('control', { type: 'limits', limits }));
   mgr.on('artifacts', (agentId) => broadcast('control', { type: 'artifacts', agentId }));
   previews.on('changed', () => broadcast('control', { type: 'previews' }));
+  // The owner answered an agent's request (made it public, or its preview closed): the agent gets a note.
+  previews.on('ask-answered', (a: { by: string; text: string }) => procs.noteFor(a.by, a.text));
   // An agent asks to make its preview public: a decision for the owner (Inbox, and a push).
   previews.on('ask', (a: { by: string; days: number; why: string; name: string }) => {
     const who = mgr.views().find((v) => v.id === a.by)?.name ?? 'An agent';
