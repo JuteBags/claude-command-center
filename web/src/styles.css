@@ -1549,6 +1549,7 @@ html[data-tab-dir=back]::view-transition-new(tabpane) { animation-name: tab-in-l
 .sh-exp { color: var(--need); font-size: 14px; font-weight: 600; }
 .sh-line.is-on .faint.small { flex-basis: 100%; margin-top: -4px; }
 .sh-btns { display: flex; gap: 8px; }
+.sh-fail { display: flex; align-items: center; gap: 10px; flex-basis: 100%; color: var(--bad); }
 .sh-days { flex: none; }
 @media (prefers-reduced-motion: reduce) { .sh-sw, .sh-thumb { transition: none; } }
 
