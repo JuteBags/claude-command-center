@@ -238,7 +238,7 @@ export class Previews extends EventEmitter {
   }
   find(idOrName: string): Preview | undefined { return this.list.find((x) => x.id === idOrName || x.name === idOrName || String(x.port) === idOrName); }
   /** Close every preview of a process that was stopped (Kill). */
-  closeForProc(procId: string, why: string) { for (const p of this.list.filter((x) => x.procId === procId)) this.close(p.id, why, 'system'); }
+  closeForProc(procId: string, why: string, ports: number[] = []) { for (const p of this.list.filter((x) => x.procId === procId || (!x.procId && ports.includes(x.port)))) this.close(p.id, why, 'system'); }
 
   /** A single-use link that signs this browser into one preview. */
   enterUrl(id: string, sessionHash: string | null): string {

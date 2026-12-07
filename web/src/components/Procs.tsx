@@ -45,18 +45,20 @@ export function ProcList({ agentId, from, children, hideEmpty }: { agentId?: str
   const [v, setV] = useProcs(agentId);
   const [open, setOpen] = useState<string | null>(null);
   const [showStopped, setShowStopped] = useState(false);
+  // A row just killed here stays in place, greyed ("stopped just now · note left for …"), instead of jumping away.
+  const [justKilled, setJustKilled] = useState<Set<string>>(() => new Set());
   if (!v) return null;
-  const live = v.procs.filter((r) => r.status === 'running').sort((a, b) => Number(!!b.preview?.pinned) - Number(!!a.preview?.pinned));
-  const stopped = v.procs.filter((r) => r.status !== 'running');
+  const live = v.procs.filter((r) => r.status === 'running' || justKilled.has(r.id)).sort((a, b) => Number(!!b.preview?.pinned) - Number(!!a.preview?.pinned));
+  const stopped = v.procs.filter((r) => r.status !== 'running' && !justKilled.has(r.id));
   if (hideEmpty && !v.procs.length) return null;
   const row = (r: ProcInfo) => (
     <ProcRow key={r.id} r={r} previews={v.previewsAvailable} open={open === r.id} onToggle={() => setOpen(open === r.id ? null : r.id)} from={from}
-      onKilled={(id) => setV((s) => s && { ...s, procs: s.procs.map((x) => (x.id === id ? { ...x, status: 'killed', endedAt: Date.now(), endedBy: `the owner from ${from}`, preview: null } : x)) })} />
+      onKilled={(id) => setJustKilled((k) => new Set(k).add(id))} onKilledData={(id) => setV((s) => s && { ...s, procs: s.procs.map((x) => (x.id === id ? { ...x, status: 'killed', endedAt: Date.now(), endedBy: `the owner from ${from}`, preview: null } : x)) })} />
   );
   return (
     <div className="card mon-table procs">
       {live.map(row)}
-      {!agentId ? <OwnerPreviews procIds={new Set(v.procs.map((r) => r.id))} /> : null}
+      {!agentId ? <OwnerPreviews attached={new Set(v.procs.map((r) => r.preview?.id).filter((x): x is string => !!x))} procIds={new Set(v.procs.map((r) => r.id))} /> : null}
       {!live.length ? <p className="faint small pad">Nothing running. Start a dev server (npm run dev, python -m http.server…) and it shows up here, even after its agent sleeps.</p> : null}
       {stopped.length ? (
         <>
@@ -71,8 +73,8 @@ export function ProcList({ agentId, from, children, hideEmpty }: { agentId?: str
   );
 }
 
-function ProcRow({ r, previews, open, onToggle, from, onKilled }: {
-  r: ProcInfo; previews: boolean; open: boolean; onToggle: () => void; from: string; onKilled: (id: string) => void;
+function ProcRow({ r, previews, open, onToggle, from, onKilled, onKilledData }: {
+  r: ProcInfo; previews: boolean; open: boolean; onToggle: () => void; from: string; onKilled: (id: string) => void; onKilledData: (id: string) => void;
 }) {
   const strip = useId();
   const [busy, setBusy] = useState<'' | 'open' | 'pin' | 'close' | 'kill'>('');
@@ -99,7 +101,7 @@ function ProcRow({ r, previews, open, onToggle, from, onKilled }: {
     setBusy('kill'); setErr('');
     try {
       if (!getState().demo) await api.killProc(r.id, from);
-      onKilled(r.id);
+      onKilled(r.id); onKilledData(r.id);
       toast(`Killed ${r.name}`);
     } catch (e: any) {
       setErr(e?.status === 409 && /already/.test(e?.message ?? '') ? `${e.message}.` : `Kill didn't reach the box. It's still running.${e?.message ? ` (${e.message})` : ''}`);
@@ -160,10 +162,10 @@ function ago(t: number | null): string {
 }
 
 /** Owner-added previews that follow no recorded process ("Preview another port"): Open, Pin, Close link. */
-export function OwnerPreviews({ procIds }: { procIds: Set<string> }) {
+export function OwnerPreviews({ procIds, attached }: { procIds: Set<string>; attached: Set<string> }) {
   const [v] = usePreviews();
   if (!v?.available) return null;
-  const mine = v.previews.filter((p) => !p.procId || !procIds.has(p.procId));
+  const mine = v.previews.filter((p) => !attached.has(p.id) && (!p.procId || !procIds.has(p.procId)));
   if (!mine.length) return null;
   return (
     <>
@@ -232,4 +234,10 @@ export function NoteRow({ n, agent }: { n: AgentNote; agent: string }) {
       <span className="note-chip">{n.deliveredAt ? `delivered ${t(n.deliveredAt)}` : 'queued · goes with its next message'}</span>
     </div>
   );
+}
+
+/** The owner's message without the notes CCC typed in front of it (they show as their own "delivered" rows). */
+export function stripNotes(text: string): string {
+  const m = /^(While you were asleep|Since your last message):\n(- .*\n)+\n/.exec(text);
+  return m ? text.slice(m[0].length) : text;
 }

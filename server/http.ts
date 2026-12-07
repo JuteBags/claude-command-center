@@ -885,7 +885,7 @@ export function startServer(cfg: Config, secrets: Secrets, store: Store, mgr: Ag
   mgr.on('artifacts', (agentId) => broadcast('control', { type: 'artifacts', agentId }));
   previews.on('changed', () => broadcast('control', { type: 'previews' }));
   procs.on('changed', () => broadcast('control', { type: 'procs' }));
-  procs.on('killed', (r: { id: string }) => previews.closeForProc(r.id, 'its process was stopped'));
+  procs.on('killed', (r: { id: string; ports: number[] }) => previews.closeForProc(r.id, 'its process was stopped', r.ports));
   procs.on('note', (agentId: string) => broadcast('control', { type: 'notes', agentId }));
   mgr.on('notes', (agentId: string) => broadcast('control', { type: 'notes', agentId }));
   mgr.on('notify', (p) => broadcast('control', { type: 'notify', payload: p }));
