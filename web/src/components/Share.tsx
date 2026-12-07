@@ -14,6 +14,7 @@ import { api } from '../api.ts';
 import { getState, toast } from '../store.ts';
 import type { ShareAsk, ShareDays, ShareInfo } from '../types.ts';
 import { Segmented } from '@/ui/segmented';
+import { shareSwitch, type SharePending, type ShareSwitchEvent } from '@/ui/share-switch';
 import { Sheet } from './Sheet.tsx';
 import { ReauthSheet } from './Security.tsx';
 import { listPasskeys } from '../auth.ts';
@@ -46,9 +47,11 @@ export function ShareControl({ previewId, name, share, ensurePreview }: {
 }) {
   const [days, setDays] = useState<ShareDays>(share?.days ?? 1);
   const [sheet, setSheet] = useState<null | { extend: boolean }>(null);
-  const [pending, setPending] = useState<'' | 'on' | 'off'>('');
+  const [pending, setPendingRaw] = useState<SharePending>('');
+  const step = (e: ShareSwitchEvent) => setPendingRaw((p) => shareSwitch(p, e));
   const [local, setLocal] = useState<ShareInfo | null | undefined>(undefined);
   const [url, setUrl] = useState('');
+  const [failed, setFailed] = useState('');
   const sh = local === undefined ? share : local;
   const expId = useId();
   useEffect(() => { setLocal(undefined); }, [share?.expiresAt, share === null]);
@@ -67,11 +70,11 @@ export function ShareControl({ previewId, name, share, ensurePreview }: {
   };
   const off = async () => {
     if (!previewId) return;
-    setPending('off');
-    try { if (!getState().demo) await api.unsharePreview(previewId); setLocal(null); toast('Link revoked'); } catch { /* toasted */ } finally { setPending(''); }
+    step('revoke');
+    try { if (!getState().demo) await api.unsharePreview(previewId); setLocal(null); toast('Link revoked'); } catch { /* toasted */ } finally { step('revoked'); }
   };
   const done = (r: { url: string; share: ShareInfo }) => {
-    setLocal(r.share); setUrl(r.url); setSheet(null);
+    setLocal(r.share); setUrl(r.url); setSheet(null); step('made');
     sonner(`Public until ${istDate(r.share.expiresAt).replace(/,.*$/, '')}`, { id: 'share', duration: 6000, action: { label: 'Copy link', onClick: () => { void navigator.clipboard?.writeText(r.url).then(() => toast('Link copied')); } } });
   };
 
@@ -81,11 +84,17 @@ export function ShareControl({ previewId, name, share, ensurePreview }: {
         <span>Public link</span>
         <Switch.Root className="sh-sw" checked={!!sh} disabled={!!pending}
           aria-describedby={expId}
-          onCheckedChange={(on: boolean) => { if (on) { setPending('on'); setSheet({ extend: false }); } else void off(); }}>
+          onCheckedChange={(on: boolean) => { if (on) { setFailed(''); setSheet({ extend: false }); } else void off(); }}>
           <Switch.Thumb className="sh-thumb" />
         </Switch.Root>
       </label>
       {pending === 'on' && !sh ? <span className="faint small">Making public…</span> : null}
+      {failed && !pending ? (
+        <span className="sh-fail" role="alert">
+          <span className="small">{failed}</span>
+          <button className="btn small ghost pv-btn" onClick={() => { const ext = !!sh; setFailed(''); setSheet({ extend: ext }); }}>Try again</button>
+        </span>
+      ) : null}
       {sh ? (
         <>
           <span className="sh-exp num" id={expId}>Public · expires {istDate(sh.expiresAt)} IST</span>
@@ -102,17 +111,21 @@ export function ShareControl({ previewId, name, share, ensurePreview }: {
       {sheet ? (
         <ShareSheet name={name} days={days} extend={sheet.extend} hasPassword={!!sh?.password}
           run={async (d, pw) => { const id = previewId ?? (await ensurePreview()); return getState().demo ? demoShare(d) : api.sharePreview(id, d, pw); }}
-          onDone={done} onClose={() => { setSheet(null); setPending(''); }} />
+          onStart={() => { setFailed(''); step('submit'); }}
+          onFail={() => { setSheet(null); step('failed'); setFailed(sheet.extend ? `Couldn't extend the link. It still ends ${sh ? istDate(sh.expiresAt) : ''} IST.` : "Couldn't make it public. Nothing was shared."); }}
+          onDone={done} onClose={() => { setSheet(null); step('cancel'); }} />
       ) : null}
     </div>
   );
 }
 
 /** The confirmation. Nothing is public until "Make public"; Esc, the scrim or a swipe cancels. */
-export function ShareSheet({ name, days: d0, extend, hasPassword, run, onDone, onClose }: {
+export function ShareSheet({ name, days: d0, extend, hasPassword, run, onDone, onClose, onStart, onFail }: {
   name: string; days: ShareDays; extend: boolean; hasPassword: boolean;
   run: (days: ShareDays, password?: string) => Promise<{ url: string; share: ShareInfo }>;
   onDone: (r: { url: string; share: ShareInfo }) => void; onClose: () => void;
+  /** The request is going out (the row may show "Making public…"), and it failed: the row shows why. Without onFail the sheet shows it. */
+  onStart?: () => void; onFail?: (message: string) => void;
 }) {
   const [days, setDays] = useState<ShareDays>(d0);
   const [pw, setPw] = useState('');
@@ -129,8 +142,9 @@ export function ShareSheet({ name, days: d0, extend, hasPassword, run, onDone, o
     if (busy) return;
     if (needPw && pw.length < 8) { setErr('The password needs at least 8 characters.'); return; }
     setBusy(true); setErr('');
+    let started = false;
     try {
-      const attempt = () => run(days, askPw && pw ? pw : undefined);
+      const attempt = () => { if (!started) { started = true; onStart?.(); } return run(days, askPw && pw ? pw : undefined); };
       let r: { url: string; share: ShareInfo };
       try { r = await attempt(); }
       catch (e: any) {
@@ -142,7 +156,8 @@ export function ShareSheet({ name, days: d0, extend, hasPassword, run, onDone, o
       }
       onDone(r);
     } catch (e: any) {
-      if (e) setErr(e?.message ?? "That didn't work. It is still private.");
+      if (!e) { if (started) onClose(); return; }      // reauth dismissed: same as Cancel
+      if (onFail) onFail(e?.message ?? ''); else setErr(e?.message ?? "That didn't work. It is still private.");
     } finally { setBusy(false); }
   };
 
@@ -211,5 +226,7 @@ export function ShareAskCard({ ask, onAnswered }: { ask: ShareAsk; onAnswered?: 
 
 function demoShare(days: ShareDays): Promise<{ url: string; share: ShareInfo }> {
   const now = Date.now();
+  // Demo only: a test can set window.__cccDemoShareFail to see the failure state.
+  if ((globalThis as { __cccDemoShareFail?: boolean }).__cccDemoShareFail) return new Promise((_r, j) => setTimeout(() => j(new Error('demo failure')), 400));
   return new Promise((r) => setTimeout(() => r({ url: 'https://p1.demo.example/__ccc/share/demo-token', share: { days, createdAt: now, expiresAt: now + days * 86400_000, password: days > PASSWORD_ABOVE, visits: { requests: 0, ips: 0 } } }), 400));
 }
