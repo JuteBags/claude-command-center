@@ -71,6 +71,26 @@ test('registry: the agent sleeps, the process keeps running and stays "running";
   assert.equal(notes[0].asleep, 1);
 });
 
+test('registry: Monitor keeps only each agent\'s last 6 stopped records; running ones are never dropped', async () => {
+  const h = harness();
+  // A dev server that restarts its child 10 times: each restart is a new pid on the same port.
+  for (let i = 0; i < 10; i++) {
+    const pid = 600 + i;
+    h.st.set(pid, S(2000 + i, 'python panel_app2.py --port 8790'));
+    if (i > 0) h.st.delete(pid - 1);
+    h.set({ tree: [pid], ls: [{ port: 8790, addr: '127.0.0.1', pid }] });
+    await h.procs.sweep();
+  }
+  await h.procs.sweep();
+  const all = h.procs.all();
+  assert.equal(all.filter((r) => r.status === 'running').length, 1, 'the live one stays');
+  const stopped = all.filter((r) => r.status !== 'running');
+  assert.equal(stopped.length, 6, 'only the last 6 stopped are kept');
+  assert.deepEqual(stopped.map((r) => r.pid).sort(), [603, 604, 605, 606, 607, 608], 'the newest ones');
+  // Persisted the same way.
+  assert.equal(new Procs(h.store, { agents: () => [], trees: async () => ({ trees: new Map(), panes: new Set() }), ownPorts: () => [], audit: () => {} }).all().length, 7);
+});
+
 test('kill: refuses a reused pid, another agent, Claude; owner kill sends SIGTERM to the exact pid and queues a note', async () => {
   const h = harness();
   h.st.set(500, S(1234));

@@ -61,6 +61,8 @@ export interface ProcDeps {
 }
 
 const TICKS = 100; // USER_HZ on Linux
+/** Stopped records kept per agent in Monitor (newest first); older ones are forgotten. */
+export const STOPPED_PER_AGENT = 6;
 let bootMs: number | null = null;
 function bootTime(): number {
   if (bootMs !== null) return bootMs;
@@ -184,9 +186,15 @@ export class Procs extends EventEmitter {
       this.note(r, `${this.describe(r)} exited at ${clock(now)} (CCC didn't stop it).`);
       this.deps.audit('system', 'proc-exited', r.agentId, { id: r.id, pid: r.pid });
     }
-    // 3. Forget stopped ones after a week, and keep the list short.
+    // 3. Forget stopped ones after a week, keep only each agent's last few, and keep the list short.
     const weekAgo = now - 7 * 86400_000;
-    const keep = this.list.filter((r, i) => (r.status === 'running' || (r.endedAt ?? now) > weekAgo) && i < 300);
+    const recent = new Set<ProcRec>(), seen = new Map<string, number>();
+    for (const r of this.list.filter((x) => x.status !== 'running').sort((a, b) => (b.endedAt ?? now) - (a.endedAt ?? now))) {
+      const k = r.agentId ?? '', n = seen.get(k) ?? 0;
+      if (n < STOPPED_PER_AGENT) recent.add(r);
+      seen.set(k, n + 1);
+    }
+    const keep = this.list.filter((r, i) => (r.status === 'running' || ((r.endedAt ?? now) > weekAgo && recent.has(r))) && i < 300);
     if (keep.length !== this.list.length) { for (const r of this.list) if (!keep.includes(r)) this.store.deleteProc(r.id); this.list = keep; changed = true; }
     this.store.pruneNotes(now - 7 * 86400_000);
     if (changed) this.emit('changed');
