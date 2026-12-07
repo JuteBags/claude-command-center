@@ -653,7 +653,9 @@ function cookieOf(req: http.IncomingMessage, name: string): string | undefined {
   return undefined;
 }
 
-/** Request headers for the dev server: it sees itself asked as localhost:<port>; CCC's cookies are never passed on. */
+/** Request headers for the dev server: it sees itself asked as localhost:<port>; CCC's cookies are never passed on.
+ *  Incoming X-Forwarded-* and X-Real-IP are dropped (a visitor could forge them); X-Real-IP and X-Forwarded-For are then
+ *  set to the one address CCC trusts (peerIp: what nginx put there on loopback), so the app can log who visited. */
 export function forwardHeaders(req: http.IncomingMessage, port: number, upgrade: boolean): Record<string, string | string[]> {
   const out: Record<string, string | string[]> = {};
   for (const [k, v] of Object.entries(req.headers)) {
@@ -673,6 +675,8 @@ export function forwardHeaders(req: http.IncomingMessage, port: number, upgrade:
     try { const r = new URL(String(req.headers.referer)); out.referer = `http://localhost:${port}${r.pathname}${r.search}`; } catch { /* drop it */ }
   }
   out['x-forwarded-proto'] = 'https';
+  const ip = req.socket ? peerIp(req).replace(/^::ffff:(?=\d+\.)/, '') : '';
+  if (ip) { out['x-real-ip'] = ip; out['x-forwarded-for'] = ip; }
   return out;
 }
 

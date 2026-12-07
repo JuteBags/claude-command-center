@@ -64,7 +64,15 @@ test('helpers: loopback target, own-address redirects, forwarded headers', () =>
   assert.equal(h.host, 'localhost:5173');
   assert.equal(h.cookie, 'a=1');
   assert.equal(h.origin, 'http://localhost:5173');
-  assert.equal(h['x-forwarded-for'], undefined);
+  assert.equal(h['x-forwarded-for'], undefined, 'no socket: nothing trusted to pass on');
+  // nginx on loopback: its X-Real-IP is the one entry passed on; a forged X-Forwarded-For chain is dropped.
+  const viaNginx = forwardHeaders({ socket: { remoteAddress: '127.0.0.1' }, headers: { host: 'p1.x', 'x-real-ip': '203.0.113.5', 'x-forwarded-for': '1.2.3.4, 203.0.113.5' } } as any, 5173, false);
+  assert.equal(viaNginx['x-real-ip'], '203.0.113.5');
+  assert.equal(viaNginx['x-forwarded-for'], '203.0.113.5');
+  // A peer that isn't loopback: its own headers are ignored, its address is what the app sees.
+  const direct = forwardHeaders({ socket: { remoteAddress: '::ffff:192.0.2.44' }, headers: { host: 'p1.x', 'x-real-ip': '1.2.3.4', 'x-forwarded-for': '1.2.3.4' } } as any, 5173, true);
+  assert.equal(direct['x-real-ip'], '192.0.2.44');
+  assert.equal(direct['x-forwarded-for'], '192.0.2.44');
 });
 
 test('ports: CCC\'s own, < 1024 and the box\'s services are refused; nothing listening is refused', async () => {
