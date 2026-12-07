@@ -12,14 +12,15 @@ const HOST = '203-0-113-9.sslip.io';
 const P1 = `p1.${HOST}`, P2 = `p2.${HOST}`;
 const DAY = 86400_000;
 
-const seen: { cookie: string | null }[] = [];
+const seen: { cookie: string | null; ip?: string; xff?: string }[] = [];
 const dev = http.createServer((req, res) => {
-  seen.push({ cookie: req.headers.cookie ?? null });
+  seen.push({ cookie: req.headers.cookie ?? null, ip: req.headers['x-real-ip'] as string, xff: req.headers['x-forwarded-for'] as string });
   res.writeHead(200, { 'content-type': 'text/plain', 'set-cookie': ['app=1; Path=/', `${SHARE_COOKIE}=evil; Path=/; Secure`] });
   res.end(`hello ${req.url}`);
 });
 const wss = new WebSocketServer({ server: dev });
-wss.on('connection', (ws) => { ws.send('hi'); ws.on('message', (m) => ws.send(`echo:${m}`)); });
+const wsSeen: { ip?: string; xff?: string }[] = [];
+wss.on('connection', (ws, rq) => { wsSeen.push({ ip: rq.headers['x-real-ip'] as string, xff: rq.headers['x-forwarded-for'] as string }); ws.send('hi'); ws.on('message', (m) => ws.send(`echo:${m}`)); });
 await new Promise<void>((r) => dev.listen(0, '127.0.0.1', r));
 const devPort = (dev.address() as AddressInfo).port;
 const dev2 = http.createServer((_q, s) => { s.end('two'); });
@@ -239,4 +240,22 @@ test('an agent can only ask: the request is a card until the owner answers', asy
   pv.ask(p.id, { days: 1 }, 'a1');
   pv.close(p.id, 'test');
   assert.match(answered[1], /was dropped: its preview closed/);
+});
+
+test('the dev site sees the visitor\'s real IP (one trusted entry), never a forged X-Forwarded-For; WebSocket too', async () => {
+  const p = await pv.create({ agent: 'ag-hx', port: devPort });
+  const H = `p${p.slot}.${HOST}`;
+  const { url } = pv.share(p.id, { days: 1 });
+  const c = cookieFrom(await get(pathOf(url), H, { ip: '198.51.100.21' }))!;
+  const r = await new Promise<number>((resolve, reject) => {
+    const q = http.request({ host: '127.0.0.1', port: fport, path: '/who', headers: { host: H, cookie: c, 'x-real-ip': '198.51.100.21', 'x-forwarded-for': '1.2.3.4' } }, (res) => { res.resume(); res.on('end', () => resolve(res.statusCode!)); });
+    q.on('error', reject); q.end();
+  });
+  assert.equal(r, 200);
+  assert.deepEqual({ ip: seen.at(-1)!.ip, xff: seen.at(-1)!.xff }, { ip: '198.51.100.21', xff: '198.51.100.21' });
+  const ws = new WebSocket(`ws://127.0.0.1:${fport}/hmr`, { headers: { host: H, cookie: c, 'x-real-ip': '198.51.100.22', 'x-forwarded-for': '1.2.3.4, 5.6.7.8' } });
+  await new Promise<void>((resolve, reject) => { ws.once('message', () => resolve()); ws.once('error', reject); });
+  assert.deepEqual(wsSeen.at(-1), { ip: '198.51.100.22', xff: '198.51.100.22' });
+  ws.close();
+  pv.unshare(p.id);
 });
