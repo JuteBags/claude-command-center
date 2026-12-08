@@ -64,8 +64,16 @@ export function ago(t: number | string | null | undefined): string {
   if (d < 7) return `${d}d`;
   return new Date(Date.now() - ms).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
 }
-export function clock(t: string | number) {
-  return new Date(t).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
+/** "14:02" today; "Yesterday, 14:02"; "4 Dec, 14:02" this year; "4 Dec 2025, 14:02" before. */
+export function clock(t: string | number, now = Date.now()) {
+  const d = new Date(t), n = new Date(now);
+  const time = d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
+  const day = (x: Date) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
+  const diff = Math.round((day(n) - day(d)) / 86400_000);
+  if (diff === 0 || Number.isNaN(diff)) return time;
+  if (diff === 1) return `Yesterday, ${time}`;
+  const date = d.toLocaleDateString(undefined, d.getFullYear() === n.getFullYear() ? { day: 'numeric', month: 'short' } : { day: 'numeric', month: 'short', year: 'numeric' });
+  return `${date}, ${time}`;
 }
 export function bytes(n: number) {
   if (n >= 1e12) return `${(n / 1e12).toFixed(n >= 1e13 ? 0 : 1)} TB`;
