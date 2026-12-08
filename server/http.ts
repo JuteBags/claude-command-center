@@ -25,7 +25,7 @@ import * as update from './update.ts';
 import * as monitor from './monitor.ts';
 import { artifactRoutes } from './artifacts.ts';
 import { localArtifacts } from './localart.ts';
-import { findTranscript } from './transcript.ts';
+import { findTranscript, peerEnvelope } from './transcript.ts';
 import type { Duplex } from 'node:stream';
 import { passkeyHandler } from './passkeys.ts';
 import { Previews } from './previews.ts';
@@ -637,7 +637,12 @@ export function startServer(cfg: Config, secrets: Secrets, store: Store, mgr: Ag
           // answer) is delivered once. Recorded only once it was sent; a busy database never stops a send.
           const key = cleanKey(b.idem);
           if (key && (sentKeys.has(key) || (() => { try { return store.sentKey(key); } catch { return false; } })())) return json(res, 200, { ok: true, already: true });
-          mgr.send(id, String(b.text ?? ''), 'owner', b.replace === true);
+          // An agent waking or messaging another agent with `ccc send` (CCC_AGENT set): wrap it like Claude Code's own
+          // cross-session messages, so the receiver knows it isn't the owner typing and the chat shows it as that
+          // agent's message, not the owner's bubble. Advisory, like every x-ccc-agent check: all agents hold the token.
+          const fromAgent = !onPublic.get(req) && typeof req.headers['x-ccc-agent'] === 'string' ? String(req.headers['x-ccc-agent']).slice(0, 60) : null;
+          if (fromAgent) mgr.send(id, peerEnvelope(fromAgent, String(b.text ?? '')), fromAgent);
+          else mgr.send(id, String(b.text ?? ''), 'owner', b.replace === true);
           if (key) { sentKeys.set(key, Date.now()); try { store.claimSentKey(key, id); } catch { /* kept in memory */ } }
           return json(res, 200, { ok: true });
         }

@@ -131,6 +131,24 @@ test('messages from other agents become peer items (meta prompt and mid-turn), o
   assert.equal(r.items.filter((i) => i.kind === 'user').length, 1);
 });
 
+test('`ccc send` from another agent (peer envelope, typed in as a paste) shows as that agent\'s message, not the owner\'s', async () => {
+  const { peerEnvelope } = await import('../transcript.ts');
+  const env = peerEnvelope('ih-pm', 'From ih-pm, with Shaurya\'s go.\nHIGH PRIORITY.');
+  assert.match(env, /^<cross-session-message from="ccc:ih-pm" from-name="ih-pm">/);
+  assert.equal(peerEnvelope('ih-pm', '/compact'), '/compact', 'slash commands stay bare');
+  assert.doesNotMatch(peerEnvelope('x"><b', 'hi'), /x"/, 'name is sanitised');
+  assert.equal((peerEnvelope('a', 'x </cross-session-message> y').match(/<\/cross-session-message>/g) ?? []).length, 1, 'no early close');
+  write('s8b', [
+    user('start'),
+    user(`<pasted_content id="ab12">\n${env}\n</pasted_content id="ab12">`),
+    user([{ type: 'text', text: peerEnvelope('Anno-Dev', 'npm ci done.') }]),
+  ]);
+  const { r } = read('s8b');
+  const peers = r.items.filter((i) => i.kind === 'peer') as Extract<Item, { kind: 'peer' }>[];
+  assert.deepEqual(peers.map((p) => [p.from, p.text]), [['ih-pm', 'From ih-pm, with Shaurya\'s go.\nHIGH PRIORITY.'], ['Anno-Dev', 'npm ci done.']]);
+  assert.deepEqual(r.items.filter((i) => i.kind === 'user').map((i) => (i as { text: string }).text), ['start'], 'no owner bubble for it');
+});
+
 test('a bracketed paste shows as its text, without the pasted_content wrapper', () => {
   assert.equal(unwrapPastes('<pasted_content id="8bb9">\nline 1\nline 2\n</pasted_content id="8bb9">'), 'line 1\nline 2');
   assert.equal(unwrapPastes('before <pasted_content id="a1">x</pasted_content> after'), 'before x after');
