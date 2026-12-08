@@ -112,6 +112,14 @@ function rawUserText(content: unknown): string {
   return content.map((c) => (c && typeof c === 'object' && (c as { type?: unknown }).type === 'text' ? String((c as { text?: unknown }).text ?? '') : '')).filter(Boolean).join('\n');
 }
 
+/** Another agent's text wrapped the way Claude Code wraps cross-session messages (slash commands stay bare). */
+export function peerEnvelope(fromName: string, text: string): string {
+  const name = fromName.replace(/[^\w .-]/g, '').trim().slice(0, 60) || 'another agent';
+  if (/^\s*\//.test(text)) return text;
+  const body = text.replace(/<\/?cross-session-message\b[^>]*>/gi, '');
+  return `<cross-session-message from="ccc:${name}" from-name="${name}">\n${body.trim()}\n</cross-session-message>`;
+}
+
 /** Messages from other agents inside a text: <cross-session-message from="…" from-name="…">body</cross-session-message>. */
 export function peerMessages(t: string): { from: string; text: string }[] {
   const out: { from: string; text: string }[] = [];
