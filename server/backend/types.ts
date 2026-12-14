@@ -34,4 +34,6 @@ export interface Backend {
    * spawn, a slow pactl) can't make Claude think it was let go. Returns the function that lets go.
    */
   holdKey?(id: string, key: string, everyMs: number): () => void;
+  /** The session's text with its history, wrapped rows joined (tmux), and its width: for finding links. */
+  history?(id: string): { text: string; cols: number } | null;
 }

@@ -1,6 +1,7 @@
 // The agent manager. An agent is a name + folder + Claude session id + permission mode.
 // Opening it runs the real interactive `claude` (new: --session-id, later: --resume); closing it ends the process.
 // No manager agent, no wrapper: input goes in as keystrokes, output comes from the transcript and hooks.
+import { findLinks, uniqueLinks } from '../web/src/termLinks.ts';
 import { EventEmitter } from 'node:events';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -1303,6 +1304,14 @@ export class AgentManager extends EventEmitter {
   screenText(idOrName: string): string[] {
     const row = this.row(idOrName);
     return this.live.get(row.id)?.screen.lines() ?? [];
+  }
+
+  /** Links in the agent's terminal, history included, whole even when Claude wrapped them; newest first. */
+  links(idOrName: string): string[] {
+    const row = this.row(idOrName);
+    const h = this.backend.history?.(row.id);
+    const lines = h ? h.text.split('\n').map((text) => ({ text })) : this.screenText(row.id).map((text) => ({ text }));
+    return uniqueLinks(findLinks(lines, h?.cols ?? this.live.get(row.id)?.screen.cols ?? 120));
   }
 
   terminalSnapshot(id: string) {
