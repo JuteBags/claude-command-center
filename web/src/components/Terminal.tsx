@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Terminal as XTerm } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import '@xterm/xterm/css/xterm.css';
-import { onTerm, wsSend } from '../api.ts';
+import { api, onTerm, wsSend } from '../api.ts';
 import { getState } from '../store.ts';
 import { LONG_MS, SwipeScroll, TouchClick, flingStep } from '../touch.ts';
 import { findLinks, uniqueLinks, type TermLine } from '../termLinks.ts';
@@ -299,7 +299,12 @@ export function Terminal({ id, running, onWake }: { id: string; running: boolean
             onMouseDown={(e) => e.preventDefault()} onClick={() => keyboard(!kb)}>⌨</button>
         ) : null}
         <button className="kb-links" onMouseDown={(e) => e.preventDefault()}
-          onClick={() => { const t = term.current; setLinks(t ? uniqueLinks(findLinks(termLines(t), t.cols)) : []); }}>Links</button>
+          onClick={async () => {
+            // The screen's links now; then the session's history from the box (links that scrolled away), merged.
+            const t = term.current, here = t ? uniqueLinks(findLinks(termLines(t), t.cols)) : [];
+            setLinks(here);
+            try { const { links: all } = await api.links(id); setLinks([...new Set([...here, ...all])].slice(0, 20)); } catch { /* screen only */ }
+          }}>Links</button>
         {KEYS.map(([label, seq]) => (
           <button key={label} onMouseDown={(e) => e.preventDefault()} onClick={() => { wsSend({ type: 'term.in', id, data: seq }); if (kbRef.current) term.current?.focus(); }}>{label}</button>
         ))}

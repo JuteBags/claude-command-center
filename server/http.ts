@@ -623,6 +623,8 @@ export function startServer(cfg: Config, secrets: Secrets, store: Store, mgr: Ag
       if (since !== null) return json(res, 200, mgr.chatSince(decodeURIComponent(r[1]), Number(since) || 0, url.searchParams.get('epoch'), limit));
       return json(res, 200, mgr.chat(decodeURIComponent(r[1])));
     }
+    r = /^\/api\/agents\/([^/]+)\/links$/.exec(p);
+    if (m === 'GET' && r) return json(res, 200, { links: mgr.links(decodeURIComponent(r[1])) });
     r = /^\/api\/agents\/([^/]+)\/screen$/.exec(p);
     if (m === 'GET' && r) return json(res, 200, mgr.screenText(decodeURIComponent(r[1])));
     r = /^\/api\/agents\/([^/]+)\/([a-z]+)$/.exec(p);

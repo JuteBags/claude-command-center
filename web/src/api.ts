@@ -143,6 +143,7 @@ export const api = {
   send: (id: string, text: string, replace = false, key?: string) => act(call('POST', `/api/agents/${enc(id)}/send`, { text, ...(replace ? { replace } : {}), ...(key ? { idem: key } : {}) })),
   /** Does the box already have this attachment (by its key, or its bytes by hash)? The upload, or { need: true }. */
   uploadHave: (id: string, b: { idem: string; sha256?: string; size: number; name: string; type: string }) => call<Upload | { need: true }>('POST', `/api/agents/${enc(id)}/upload/have`, b),
+  links: (id: string) => call<{ links: string[] }>('GET', `/api/agents/${enc(id)}/links`),
   key: (id: string, key: string) => act(call('POST', `/api/agents/${enc(id)}/key`, { key })),
   draft: (id: string, action: 'send' | 'discard') => act(call('POST', `/api/agents/${enc(id)}/draft`, { action })),
   /** Wake (or reopen) an agent. Errors read "Couldn't wake <name>: <reason>", one line. */

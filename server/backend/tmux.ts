@@ -113,6 +113,13 @@ export class TmuxBackend implements Backend {
     return () => { try { p.kill('SIGKILL'); } catch { /* gone */ } };
   }
 
+  history(id: string): { text: string; cols: number } | null {
+    try {
+      const t = sessionName(id);
+      return { cols: Number(tmux(['display-message', '-p', '-t', t, '#{pane_width}']).trim()) || 80, text: tmux(['capture-pane', '-p', '-J', '-t', t, '-S', '-3000']) };
+    } catch { return null; }
+  }
+
   claudePid(id: string): number | null {
     // The launcher execs claude, so the pane's process is claude itself.
     try { const n = Number(tmux(['display-message', '-p', '-t', sessionName(id), '#{pane_pid}']).trim()); return n > 0 ? n : null; } catch { return null; }
