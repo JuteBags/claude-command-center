@@ -172,6 +172,11 @@ function Viewer({ agentId, path, onBack }: { agentId: string; path: string; onBa
   const [saving, setSaving] = useState(false);
   const ta = useRef<HTMLTextAreaElement>(null);
   const isImg = IMG.test(path);
+  const isVideo = /\.(mp4|webm|mov|m4v|mkv)$/i.test(path), isAudio = /\.(mp3|wav|m4a|ogg|oga|flac|aac)$/i.test(path);
+  const isPdf = /\.pdf$/i.test(path);
+  const isMedia = isVideo || isAudio || isPdf; // streamed by the server at any size, never read as text
+  const [pdfPages, setPdfPages] = useState(0);
+  const dlUrl = `${api.fileUrl(agentId, path)}&download=1`;
   const isMd = /\.(md|markdown)$/i.test(path);
   const isJson = /\.json$/i.test(path);
   const lang = langOf(path, true);
@@ -185,6 +190,11 @@ function Viewer({ agentId, path, onBack }: { agentId: string; path: string; onBa
   const read = async () => {
     setErr(''); setDoc(null);
     if (isImg) { setDoc({ text: '', hash: '', type: 'image', size: 0 }); return; }
+    if (isMedia) {
+      setDoc({ text: '', hash: '', type: 'media', size: 0 });
+      if (isPdf) { setPdfPages(0); fetch(`${api.fileUrl(agentId, path)}&info=1`, { credentials: 'same-origin' }).then((r) => r.json()).then((j) => setPdfPages(Number(j.pages) || 0)).catch(() => {}); }
+      return;
+    }
     try {
       const d = await api.readText(agentId, path);
       eol.current = d.text.includes('\r\n') ? '\r\n' : '\n';
@@ -217,7 +227,7 @@ function Viewer({ agentId, path, onBack }: { agentId: string; path: string; onBa
   };
   const stale = doc?.hash === '__stale__';
   // Binary is decided from the content (the server sends every non-media file as text/plain).
-  const binary = !!doc && !isImg && looksBinary(doc.text);
+  const binary = !!doc && !isImg && !isMedia && looksBinary(doc.text);
   // JSON: shown indented (Pretty) when it parses; Source is the file as it is.
   const pretty = (() => { if (!isJson || !doc) return null; try { return JSON.stringify(JSON.parse(doc.text), null, 2); } catch { return null; } })();
   const hasPreview = isMd || pretty !== null;
@@ -254,18 +264,22 @@ function Viewer({ agentId, path, onBack }: { agentId: string; path: string; onBa
                   <button role="tab" aria-selected={mode === 'read'} onClick={() => setMode('read')}>Source</button>
                 </div>
               ) : null}
-              {doc && !isImg && !binary && !(isMd && mode === 'preview') ? (
+              {doc && !isImg && !isMedia && !binary && !(isMd && mode === 'preview') ? (
                 <button className={`btn small ghost fx-wrap${wrap ? ' on' : ''}`} aria-pressed={wrap} onClick={() => setWrap(!wrap)} title="Wrap long lines">Wrap</button>
               ) : null}
-              {doc && !isImg && !binary ? <button className="btn small" onClick={() => { setDraft(doc.text); setMode('edit'); }}><Icon name="edit" size={15} />Edit</button> : null}
+              {doc && !isImg && !isMedia && !binary ? <button className="btn small" onClick={() => { setDraft(doc.text); setMode('edit'); }}><Icon name="edit" size={15} />Edit</button> : null}
               {stale ? <button className="btn small ghost" onClick={() => void read()}>Reload</button> : null}
+              <a className="btn small ghost" href={dlUrl} download={base(path)} title="Download to this device"><Icon name="down" size={15} />Download</a>
             </>
           )}
         </div>
       </header>
       <div className="fx-body">
-        {err ? <p className="empty muted">{err}</p>
+        {err ? <div className="fx-none"><p className="muted">{err}</p><a className="btn small" href={dlUrl} download={base(path)}>Download</a></div>
           : !doc ? <p className="faint center pad">Opening…</p>
+          : isVideo ? <div className="fx-media"><video controls playsInline preload="metadata" src={api.fileUrl(agentId, path)} /></div>
+          : isAudio ? <div className="fx-media audio"><audio controls preload="metadata" src={api.fileUrl(agentId, path)} /></div>
+          : isPdf ? <PdfView url={api.fileUrl(agentId, path)} pages={pdfPages} />
           : isImg ? <div className="fx-img"><img src={api.fileUrl(agentId, path)} alt={base(path)} /></div>
           : binary ? <div className="fx-none"><p className="muted">Binary file, {size(doc.size)}.</p><a className="btn small" href={api.fileUrl(agentId, path)} download>Download</a></div>
           : mode === 'edit' ? <textarea ref={ta} className="fx-edit" value={draft} onChange={(e) => setDraft(e.target.value)} spellCheck={false} autoCapitalize="off" autoCorrect="off" aria-label={`Edit ${base(path)}`} />
@@ -273,6 +287,21 @@ function Viewer({ agentId, path, onBack }: { agentId: string; path: string; onBa
           : mode === 'preview' && pretty !== null ? <CodeView text={pretty} lang="json" wrap={wrap} />
           : <CodeView text={doc.text} lang={lang} wrap={wrap} />}
       </div>
+    </div>
+  );
+}
+
+/** A PDF: the browser's own viewer where there is one (desktop); otherwise (phones) each page as an image. */
+function PdfView({ url, pages }: { url: string; pages: number }) {
+  const inline = (navigator as any).pdfViewerEnabled === true && !matchMedia('(pointer: coarse)').matches;
+  if (inline) return <iframe className="fx-pdf-frame" src={url} title="PDF" />;
+  const pw = Math.round(Math.min(window.innerWidth, 1000) * (window.devicePixelRatio || 1));
+  if (!pages) return <p className="faint center pad">Opening PDF…</p>;
+  return (
+    <div className="fx-pdf">
+      {Array.from({ length: Math.min(pages, 300) }, (_, i) => (
+        <img key={i} loading="lazy" src={`${url}&page=${i + 1}&pw=${pw}`} alt={`Page ${i + 1} of ${pages}`} />
+      ))}
     </div>
   );
 }

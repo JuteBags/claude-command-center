@@ -19,6 +19,11 @@ const IMAGE: Record<string, string> = {
 };
 const OTHER: Record<string, string> = { '.pdf': 'application/pdf', '.mp4': 'video/mp4', '.webm': 'video/webm', '.mp3': 'audio/mpeg', '.wav': 'audio/wav' };
 
+// Media and PDFs are streamed (any size, with Range so phones can play and seek), never read into memory.
+const MEDIA: Record<string, string> = {
+  ...OTHER, '.mov': 'video/quicktime', '.m4v': 'video/mp4', '.mkv': 'video/x-matroska',
+  '.m4a': 'audio/mp4', '.ogg': 'audio/ogg', '.oga': 'audio/ogg', '.flac': 'audio/flac', '.aac': 'audio/aac',
+};
 const sha1 = (b: Buffer | string) => crypto.createHash('sha1').update(b).digest('hex');
 
 function real(p: string): string {
@@ -171,6 +176,13 @@ function readRaw(root: string, p: string | null, res: http.ServerResponse, req?:
   // Images: cacheable, revalidated by a cheap tag (size + mtime), so a chat redraw costs a 304, not the whole picture.
   const etag = IMAGE[ext] ? `"${st.size.toString(36)}-${Math.round(st.mtimeMs).toString(36)}"` : '';
   if (etag && req?.headers['if-none-match'] === etag) { res.writeHead(304, { etag, 'cache-control': 'private, no-cache' }); return void res.end(); }
+  const q = new URL(req?.url ?? '/', 'http://x').searchParams;
+  if (q.get('download') === '1') return stream(abs, st, res, req, 'application/octet-stream', 'attachment');
+  if (ext === '.pdf' && q.get('info') === '1') return pdfInfo(abs, res);
+  if (ext === '.pdf' && Number(q.get('page')) > 0) return void pdfPage(abs, st, res, Number(q.get('page')), Number(q.get('pw')) || 1080, req).catch((e) => {
+    if (!res.headersSent) { res.writeHead(500, { 'content-type': 'application/json' }); res.end(JSON.stringify({ error: `could not draw the page: ${String(e?.message ?? e).split('\n')[0]}` })); }
+  });
+  if (MEDIA[ext]) return stream(abs, st, res, req, MEDIA[ext], 'inline');
   if (st.size > MAX_READ) throw new HttpError(413, `file is ${Math.round(st.size / 1e6)} MB; the limit is 5 MB`);
   const buf = fs.readFileSync(abs);
   // Never let a file run as a page in our origin: no HTML, no scripts. Text goes out as text/plain.
@@ -185,6 +197,54 @@ function readRaw(root: string, p: string | null, res: http.ServerResponse, req?:
     'content-security-policy': "default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; sandbox",
     'content-disposition': `inline; filename="${path.basename(abs).replace(/[^\w.-]/g, '_')}"`,
   });
+  res.end(buf);
+}
+
+/** A file of any size, streamed, with Range (206) so <video>/<audio> can seek and big downloads can resume. */
+function stream(abs: string, st: fs.Stats, res: http.ServerResponse, req: http.IncomingMessage | undefined, type: string, disposition: 'inline' | 'attachment') {
+  const head: http.OutgoingHttpHeaders = {
+    'content-type': type, 'accept-ranges': 'bytes', 'cache-control': 'private, no-cache', 'x-content-type-options': 'nosniff',
+    'content-disposition': `${disposition}; filename="${path.basename(abs).replace(/[^\w.-]/g, '_')}"`,
+    // A PDF opened in a tab needs the browser's viewer, which a sandboxed page can't have; everything else is sandboxed.
+    ...(type === 'application/pdf' ? { 'content-security-policy': "frame-ancestors 'self'" } : { 'content-security-policy': "default-src 'none'; sandbox" }),
+  };
+  const m = /^bytes=(\d*)-(\d*)$/.exec(String(req?.headers.range ?? ''));
+  if (m && (m[1] || m[2])) {
+    const start = m[1] ? Number(m[1]) : Math.max(0, st.size - Number(m[2]));
+    const end = m[1] && m[2] ? Math.min(Number(m[2]), st.size - 1) : st.size - 1;
+    if (start >= st.size || start > end) { res.writeHead(416, { 'content-range': `bytes */${st.size}` }); return void res.end(); }
+    res.writeHead(206, { ...head, 'content-range': `bytes ${start}-${end}/${st.size}`, 'content-length': end - start + 1 });
+    if (req?.method === 'HEAD') return void res.end();
+    return void fs.createReadStream(abs, { start, end }).pipe(res);
+  }
+  res.writeHead(200, { ...head, 'content-length': st.size });
+  if (req?.method === 'HEAD') return void res.end();
+  fs.createReadStream(abs).pipe(res);
+}
+
+// ---- PDFs on phones: mobile browsers have no PDF viewer, so the page asks for each page as a PNG (pdftoppm),
+// made once and kept in $CCC_HOME/thumbs like the image previews.
+function pdfInfo(abs: string, res: http.ServerResponse) {
+  execFile('pdfinfo', [abs], { timeout: 15_000 }, (e, out) => {
+    const pages = Number(/^Pages:\s+(\d+)/m.exec(String(out ?? ''))?.[1] ?? 0);
+    res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' });
+    res.end(JSON.stringify(e ? { pages: 0, error: 'pdfinfo failed (is poppler-utils installed?)' } : { pages }));
+  });
+}
+async function pdfPage(abs: string, st: fs.Stats, res: http.ServerResponse, page: number, pw: number, req?: http.IncomingMessage) {
+  const width = Math.min(2400, Math.max(320, Math.round(pw / 160) * 160));
+  const key = sha1(Buffer.from(`${abs}|${st.size}|${st.mtimeMs}|p${page}|${width}`)).slice(0, 24);
+  const out = path.join(CCC_HOME, 'thumbs', `${key}.png`), etag = `"p${key}"`;
+  if (req?.headers['if-none-match'] === etag) { res.writeHead(304, { etag, 'cache-control': 'private, no-cache' }); return void res.end(); }
+  if (!fs.existsSync(out)) {
+    fs.mkdirSync(path.dirname(out), { recursive: true });
+    const base = `${out}.${process.pid}.tmp`;
+    await new Promise<void>((ok, bad) => execFile('pdftoppm', ['-png', '-singlefile', '-f', String(page), '-l', String(page), '-scale-to-x', String(width), '-scale-to-y', '-1', abs, base],
+      { timeout: 60_000 }, (e) => (e ? bad(e) : ok())));
+    fs.renameSync(`${base}.png`, out);
+  }
+  const buf = fs.readFileSync(out);
+  res.writeHead(200, { 'content-type': 'image/png', 'content-length': buf.length, 'cache-control': 'private, no-cache', etag, 'x-content-type-options': 'nosniff' });
   res.end(buf);
 }
 
