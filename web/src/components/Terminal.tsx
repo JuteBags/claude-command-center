@@ -7,6 +7,47 @@ import '@xterm/xterm/css/xterm.css';
 import { onTerm, wsSend } from '../api.ts';
 import { getState } from '../store.ts';
 import { LONG_MS, SwipeScroll, TouchClick, flingStep } from '../touch.ts';
+import { findLinks, uniqueLinks, type TermLine } from '../termLinks.ts';
+
+/** The terminal's lines (screen and scrollback) as text, with xterm's own soft-wrap marks. */
+function termLines(t: XTerm): TermLine[] {
+  const b = t.buffer.active, out: TermLine[] = [];
+  for (let i = 0; i < b.length; i++) { const l = b.getLine(i); out.push({ text: l?.translateToString(true) ?? '', wrapped: l?.isWrapped }); }
+  return out;
+}
+
+/** Open a link in this device's browser (a new tab), never inside CCC. */
+export function openLink(url: string) { window.open(url, '_blank', 'noopener,noreferrer'); }
+
+/** Copy to this device's clipboard (phone or PC), with the old way as a fallback on plain-http pages. */
+export async function copyText(text: string): Promise<boolean> {
+  try { await navigator.clipboard.writeText(text); return true; } catch { /* not allowed here */ }
+  const ta = document.createElement('textarea');
+  ta.value = text; ta.setAttribute('readonly', ''); ta.style.cssText = 'position:fixed;top:0;left:0;opacity:0';
+  document.body.appendChild(ta); ta.select(); ta.setSelectionRange(0, text.length);
+  let ok = false; try { ok = document.execCommand('copy'); } catch { /* no clipboard */ }
+  ta.remove(); return ok;
+}
+
+function LinksSheet({ links, onClose }: { links: string[]; onClose: () => void }) {
+  const [copied, setCopied] = useState<string | null>(null);
+  return (
+    <div className="term-links" role="dialog" aria-label="Links on screen" onClick={onClose}>
+      <div className="term-links-card" onClick={(e) => e.stopPropagation()}>
+        <div className="term-links-head"><b>Links on screen</b><button className="btn" onClick={onClose}>Close</button></div>
+        {links.length === 0 ? <p className="muted">No links on the screen.</p> : links.map((u) => (
+          <div key={u} className="term-link">
+            <div className="term-link-url" title={u}>{u}</div>
+            <div className="term-link-btns">
+              <a className="btn primary" href={u} target="_blank" rel="noopener noreferrer" onClick={() => setTimeout(onClose, 50)}>Open</a>
+              <button className="btn" onClick={async () => setCopied((await copyText(u)) ? u : null)}>{copied === u ? 'Copied' : 'Copy'}</button>
+            </div>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
 
 const KEYS: [string, string][] = [
   ['Esc', '\x1b'], ['Tab', '\t'], ['⇧Tab', '\x1b[Z'], ['↑', '\x1b[A'], ['↓', '\x1b[B'], ['←', '\x1b[D'], ['→', '\x1b[C'],
@@ -152,6 +193,7 @@ export function Terminal({ id, running, onWake }: { id: string; running: boolean
   const coarse = useRef(matchMedia('(pointer: coarse)').matches).current;
   const [kb, setKb] = useState(!coarse);
   const kbRef = useRef(kb);
+  const [links, setLinks] = useState<string[] | null>(null);
   kbRef.current = kb;
   const keyboard = (on: boolean) => {
     const t = term.current;
@@ -174,6 +216,16 @@ export function Terminal({ id, running, onWake }: { id: string; running: boolean
     t.loadAddon(fit);
     t.open(host.current);
     term.current = t;
+    // Links, whole even when Claude wrapped them over two rows: click/tap any piece to open it in this device's browser.
+    const linkProvider = t.registerLinkProvider({
+      provideLinks(y, cb) {
+        const row = y - 1, found = findLinks(termLines(t), t.cols).filter((l) => l.segs.some((s) => s.row === row));
+        cb(found.flatMap((l) => l.segs.filter((s) => s.row === row && s.end > s.start).map((s) => ({
+          range: { start: { x: s.start + 1, y }, end: { x: s.end, y } }, text: l.url, decorations: { underline: true, pointerCursor: true },
+          activate: () => openLink(l.url),
+        }))));
+      },
+    });
     if (coarse) t.textarea?.setAttribute('inputmode', kbRef.current ? 'text' : 'none');
     // Fit the PTY to this screen, phones included (the server puts the configured size back when we leave).
     // Debounced: the phone keyboard animates the height, and each size makes Claude redraw everything.
@@ -223,7 +275,7 @@ export function Terminal({ id, running, onWake }: { id: string; running: boolean
     t.textarea?.addEventListener('blur', blur);
     const untouch = touchInput(t, host.current, () => kbRef.current);
     return () => {
-      clearTimeout(fitTimer); untouch(); ro.disconnect(); sub.dispose(); onTerm(null);
+      clearTimeout(fitTimer); untouch(); ro.disconnect(); sub.dispose(); linkProvider.dispose(); onTerm(null);
       window.visualViewport?.removeEventListener('resize', vv);
       t.textarea?.removeEventListener('blur', blur);
       wsSend({ type: 'term.unsub' }); t.dispose(); term.current = null;
@@ -246,10 +298,13 @@ export function Terminal({ id, running, onWake }: { id: string; running: boolean
           <button className={`kb-toggle${kb ? ' on' : ''}`} aria-pressed={kb} aria-label={kb ? 'Hide keyboard' : 'Show keyboard'}
             onMouseDown={(e) => e.preventDefault()} onClick={() => keyboard(!kb)}>⌨</button>
         ) : null}
+        <button className="kb-links" onMouseDown={(e) => e.preventDefault()}
+          onClick={() => { const t = term.current; setLinks(t ? uniqueLinks(findLinks(termLines(t), t.cols)) : []); }}>Links</button>
         {KEYS.map(([label, seq]) => (
           <button key={label} onMouseDown={(e) => e.preventDefault()} onClick={() => { wsSend({ type: 'term.in', id, data: seq }); if (kbRef.current) term.current?.focus(); }}>{label}</button>
         ))}
       </div>
+      {links ? <LinksSheet links={links} onClose={() => setLinks(null)} /> : null}
     </div>
   );
 }
