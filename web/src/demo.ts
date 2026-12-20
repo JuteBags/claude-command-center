@@ -53,7 +53,10 @@ const APPROVALS: ApprovalView[] = [
   { id: 'p4', agentId: 'a1', agentName: 'ludo-web', tool: 'AskUserQuestion', summary: 'Questions for you',
     input: { questions: [
       { header: 'Release', question: 'Which channel should 2.5 go to first?', multiSelect: false,
-        options: [{ label: 'Beta testers', description: 'About 40 people, feedback in a day' }, { label: 'Everyone', description: 'Ship to all players now' }] },
+        options: [{ label: 'Beta testers', description: 'About 40 people, feedback in a day. Crash reports come back before anyone else sees the build.' },
+          { label: 'Staged rollout', description: 'Ten percent of players first, the rest after two quiet days.' },
+          { label: 'Everyone', description: 'Ship to all players now. Fastest, but a bad bug reaches everybody at once.' },
+          { label: 'Hold the release', description: 'Wait for the next build; nothing changes for players this week.' }] },
       { header: 'Notes', question: 'What goes in the release notes?', multiSelect: true,
         options: [{ label: 'Team chat' }, { label: 'Bot difficulty' }, { label: 'Bug fixes' }] },
     ] }, canAlways: false, alwaysLabel: '', risk: [], quickAllow: false, createdAt: now - 1 * min },

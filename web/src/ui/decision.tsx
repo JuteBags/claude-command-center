@@ -146,7 +146,7 @@ export function ApprovalDecision({ a, agent, of, hotkeys, timeoutSec }: {
     <section aria-label={`${a.agentName}: ${askTitle(a)}`} className="flex flex-col gap-3">
       <Head icon={risky ? <ShieldAlert /> : <ShieldCheck />} title={askTitle(a)} short={foldTitle(a)} of={of} />
 
-      <div className="flex max-h-[min(38dvh,340px)] flex-col gap-2 overflow-y-auto overscroll-contain">
+      <div className="flex max-h-[min(38dvh,340px)] flex-col gap-2 overflow-y-auto">
         {isCmd ? (
           <pre className="m-0 rounded-[12px] bg-black/40 px-3 py-2.5 font-mono text-[14px] leading-relaxed whitespace-pre-wrap break-words text-foreground"><code>{String(a.input?.command ?? a.summary)}</code></pre>
         ) : path ? (
@@ -268,7 +268,9 @@ export function QuestionDecision({ a, of }: { a: ApprovalView; of?: string }) {
       <Head icon={<CircleHelp />} title={q.question} short="A question for you" of={ofText} />
       {q.multiSelect ? <p className="m-0 -mt-1.5 text-[13px] text-muted-foreground">Pick any</p> : null}
 
-      <div className="flex max-h-[min(40dvh,360px)] flex-col gap-2 overflow-y-auto overscroll-contain" role="group" aria-label="Options">
+      {/* No scroller of its own: the card (dock or Inbox row) scrolls. A nested scroller with overscroll-contain
+          trapped a swipe that began on an option, so the answer box and Skip below could not be reached. */}
+      <div className="flex flex-col gap-2" role="group" aria-label="Options">
         {(q.options ?? []).map((o, i) => {
           const on = (picked[step] ?? []).includes(o.label) && (q.multiSelect || !own);
           return (
