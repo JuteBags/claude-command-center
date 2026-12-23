@@ -23,8 +23,12 @@ import { CCC_HOME } from './config.ts';
 import { agentCommands } from './commands.ts';
 import { scratchEnv } from './scratch.ts';
 
-/** The longest note (Settings can only lower it). Claude's own tap cap is 10 minutes too. */
-export const MAX_VOICE_SECONDS = 600;
+/** The longest note (Settings can only lower it). Claude's hold-to-talk has no cap of its own (tap mode stops at 10 min). */
+export const MAX_VOICE_SECONDS = 30 * 60;
+/** Everything that must outlast a note (the held key, the box kept to ourselves): the note, a slow link's backlog, the reading. */
+const VOICE_SPAN_MS = (MAX_VOICE_SECONDS + 10 * 60) * 1000;
+/** A live note with no audio at all for this long lost its page (the phone always sends, silence too). */
+const VOICE_GONE_MS = 45_000;
 /** Space repeats while CCC holds the dictation key (Claude lets go ~200 ms after the last one). */
 const HOLD_REPEAT_MS = 60;
 /** A note with at least this much sound in it said something: an empty read of it is never taken as "nothing". */
@@ -61,6 +65,8 @@ export interface VoiceTake {
   /** No more audio. `why`: what ended it (stop, send, cap, silence, stalled…), for the log. */
   end(why?: string): void;
   cancel(): void;
+  /** The page went away mid-note: write down what was said and keep it for retryVoice(). */
+  drop(): void;
   result: Promise<VoiceResult>;
 }
 /**
@@ -284,7 +290,9 @@ export class AgentManager extends EventEmitter {
   /** Notes being typed right now (procs.ts): not offered to a second message meanwhile. */
   private notesInFlight = new Set<string>();
   /** The audio of each agent's last note that Claude didn't write down in time (see VoiceResult.pending). */
-  private keptVoice = new Map<string, { pcm: Buffer; at: number }>();
+  private keptVoice = new Map<string, { pcm: Buffer; at: number; text?: string }>();
+  /** Notes whose page went away, still being written down (then in keptVoice). */
+  private dropped = new Map<string, Promise<unknown>>();
   private approvals = new Map<string, Approval>();
 
   private cfg: Config;
@@ -1016,7 +1024,7 @@ export class AgentManager extends EventEmitter {
   async dictate(idOrName: string, pcm: Buffer, actor = 'owner', why?: string): Promise<VoiceResult> {
     const seconds = pcm.length / 2 / RATE;
     if (seconds < 0.3) throw new HttpError(400, 'that recording is empty');
-    if (seconds > MAX_VOICE_SECONDS + 5) throw new HttpError(413, 'keep voice notes under 10 minutes');
+    if (seconds > MAX_VOICE_SECONDS + 5) throw new HttpError(413, `keep voice notes under ${MAX_VOICE_SECONDS / 60} minutes`);
     const take = this.startVoice(idOrName, () => {}, actor);
     take.push(pcm);
     take.end(why ? `${why} (upload)` : 'upload');
@@ -1029,6 +1037,22 @@ export class AgentManager extends EventEmitter {
    */
   retryVoice(idOrName: string, onState: (s: VoiceState) => void, actor = 'owner'): VoiceTake {
     const row = this.row(idOrName);
+    // A note cut off by the connection: its words are ready, or will be in a moment.
+    const text = () => this.keptVoice.get(row.id)?.text;
+    const finishing = this.dropped.get(row.id);
+    if (finishing || text()) {
+      let gone = false;
+      const state = (s: VoiceState) => { if (!gone) try { onState(s); } catch { /* listener gone */ } };
+      state({ state: 'transcribing' });
+      const result = (async (): Promise<VoiceResult> => {
+        await finishing?.catch(() => {});
+        const heard = text() ?? '';
+        const out: VoiceResult = { heard, submitted: false, held: !!heard, stopped: 'dropped', ...(!heard && this.keptVoice.has(row.id) ? { pending: true } : {}) };
+        state({ state: 'done', ...out });
+        return out;
+      })();
+      return { push() {}, end() {}, cancel() { gone = true; }, drop() { gone = true; }, result };
+    }
     const k = this.keptVoice.get(row.id);
     if (!k || Date.now() - k.at > KEEP_VOICE_MS) { this.keptVoice.delete(row.id); throw new HttpError(410, 'that note is no longer kept; please say it again'); }
     // Claude may have written it down since: the words are then in its box, and the page's message already has them.
@@ -1062,14 +1086,18 @@ export class AgentManager extends EventEmitter {
     // All of the note's audio, kept until Claude has written it down: a note Claude hasn't transcribed in time can be
     // tried again (retryVoice) instead of being lost. voicedMs: how much of it had sound (not silence).
     const kept: Buffer[] = [];
-    let bytes = 0, ended = false, cancelled = false, capped = false, voicedMs = 0;
+    let bytes = 0, ended = false, cancelled = false, capped = false, dropped = false, voicedMs = 0;
     let why = '';
+    const startedAt = Date.now();
+    let lastPush = startedAt, maxGap = 0;
     let line: ReturnType<VoiceRig['stream']> | null = null;
     let wake: (() => void) | null = null;
     const poke = () => { wake?.(); wake = null; };
     const take: VoiceTake = {
       push: (pcm) => {
         if (ended || cancelled || !pcm.length) return;
+        maxGap = Math.max(maxGap, Date.now() - lastPush);
+        lastPush = Date.now();
         // Up to the limit; the rest is dropped and the note ends there (its words are kept, not sent).
         const room = MAX_VOICE_SECONDS * RATE * 2 - bytes;
         if (room <= 0) { capped = true; take.end('cap'); return; }
@@ -1082,6 +1110,16 @@ export class AgentManager extends EventEmitter {
       },
       end: (w) => { if (!ended) why = w || 'stop'; ended = true; poke(); },
       cancel: () => { cancelled = true; poke(); },
+      drop: () => {
+        if (ended || cancelled) return;
+        if (voicedMs < VOICED_MIN_MS) { take.cancel(); return; }
+        dropped = true;
+        const p = take.result;
+        this.dropped.set(row.id, p);
+        const over = () => { if (this.dropped.get(row.id) === p) this.dropped.delete(row.id); };
+        p.then(over, over);
+        take.end('dropped');
+      },
       result: null as unknown as Promise<VoiceResult>,
     };
 
@@ -1118,7 +1156,7 @@ export class AgentManager extends EventEmitter {
         await this.voice.ensureSink(row.id);
         // Text in Claude's box (put back after Esc, typed in the Terminal) is mirrored in the composer, which
         // keeps it: empty the box so the words Claude writes are only this note's.
-        l.syncHold = Date.now() + 15 * 60_000;
+        l.syncHold = Date.now() + VOICE_SPAN_MS;
         await this.clearInput(l);
         l.handle.write('\x15');
         l.draft = null; l.interruptAt = 0;
@@ -1127,7 +1165,7 @@ export class AgentManager extends EventEmitter {
         // Hold Space: the first press starts recording, the repeats keep it going (Claude lets go ~200 ms after
         // the last one). The extra spaces are Claude's key repeat, which it strips itself.
         l.handle.write(' ');
-        const held = this.backend.holdKey?.(row.id, ' ', HOLD_REPEAT_MS);
+        const held = this.backend.holdKey?.(row.id, ' ', HOLD_REPEAT_MS, VOICE_SPAN_MS);
         const tick = setInterval(() => {
           if (this.live.get(row.id) !== l) return;
           // A menu or question opened: Space would answer it. Let go; the note ends with what was said.
@@ -1142,6 +1180,7 @@ export class AgentManager extends EventEmitter {
         const asked = Date.now();
         const capture = await until(() => this.voice.capturing(row.id), 5000);
         console.log(`[voice] ${row.name}: recorder ${capture ? `up ${Date.now() - asked} ms after "listening…"` : 'not seen within 5 s (going on)'}`);
+        const listeningAt = Date.now();
         setOwn('Listening…');
         state({ state: 'listening' });
         line = this.voice.stream(row.id);
@@ -1153,10 +1192,13 @@ export class AgentManager extends EventEmitter {
           await new Promise<void>((r) => { wake = r; setTimeout(r, 1000); });
           gone = l.screen.recording() ? 0 : gone + 1;
           if (gone >= 2 && !ended) { why = 'claude'; ended = true; }
+          if (!ended && Date.now() - lastPush > VOICE_GONE_MS) take.drop();
         }
         if (cancelled) throw new HttpError(499, 'cancelled');
+        const endedAt = Date.now(), behind = line.waitingMs();
         line.write(silence(0.6));
         await line.end();
+        console.log(`[voice] ${row.name}: ready after ${listeningAt - startedAt} ms; ${Math.round(behind / 100) / 10} s still to play at the end, played in ${Math.round((Date.now() - endedAt) / 100) / 10} s; ${Math.round(line.skippedMs() / 100) / 10} s of pauses skipped, longest wait for audio ${Math.round(maxGap / 100) / 10} s`);
         line = null;
         if (bytes / 2 / RATE < 0.3) throw new HttpError(400, 'that recording is empty');
         const secs = Math.round((bytes / 2 / RATE) * 10) / 10;
@@ -1213,9 +1255,9 @@ export class AgentManager extends EventEmitter {
         }
         const pendingNote = !heard && hadSound;
         console.log(`[voice] ${row.name}: ${heard.length} chars, read with ${how}${pendingNote ? ' (no words yet: kept for a retry)' : ''}`);
-        if (pendingNote && !opts.retry) {
+        if ((pendingNote || (dropped && heard)) && !opts.retry) {
           const at = Date.now();
-          this.keptVoice.set(row.id, { pcm: Buffer.concat(kept), at });
+          this.keptVoice.set(row.id, heard ? { pcm: Buffer.alloc(0), at, text: heard } : { pcm: Buffer.concat(kept), at });
           setTimeout(() => { if (this.keptVoice.get(row.id)?.at === at) this.keptVoice.delete(row.id); }, KEEP_VOICE_MS).unref();
         }
         // A new note that worked replaces a kept one (the page dropped its Retry). A retry never discards the audio:

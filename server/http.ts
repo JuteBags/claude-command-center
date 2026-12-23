@@ -603,7 +603,7 @@ export function startServer(cfg: Config, secrets: Secrets, store: Store, mgr: Ag
     }
     r = /^\/api\/agents\/([^/]+)\/voice$/.exec(p);
     if (m === 'POST' && r) {
-      // Body: a 16 kHz mono 16-bit WAV (the web app converts the phone's recording). Up to 10 minutes.
+      // Body: a 16 kHz mono 16-bit WAV (the web app converts the phone's recording). Up to MAX_VOICE_SECONDS.
       const wav = await readRaw(req, 44 + (MAX_VOICE_SECONDS + 5) * 16000 * 2 + 1024);
       let pcm: Buffer;
       try { pcm = parseWav(wav); } catch (e: any) { throw new HttpError(415, e.message); }
@@ -844,8 +844,9 @@ export function startServer(cfg: Config, secrets: Secrets, store: Store, mgr: Ag
       try { m = JSON.parse(String(raw)); } catch { return; }
       if (m.type === 'end') { ended = true; take.end(typeof m.reason === 'string' ? m.reason.slice(0, 20) : undefined); } else if (m.type === 'cancel') take.cancel();
     });
-    // A note the owner finished is written down even if the page goes away; one dropped mid-sentence is not.
-    ws.on('close', () => { if (!ended) take.cancel(); });
+    // A page that goes away mid-note (the phone lost its connection) loses nothing: what was said is written down and
+    // kept for its Retry. (A note the owner cancels says so first.)
+    ws.on('close', () => { if (!ended) take.drop(); });
   };
 
   const upgrade = (pub: boolean) => (req: http.IncomingMessage, socket: Duplex, head: Buffer) => {

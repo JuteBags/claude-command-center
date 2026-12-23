@@ -220,14 +220,15 @@ export function useVoiceSilence(): number {
   return useSyncExternalStore((f) => { silSubs.add(f); return () => { silSubs.delete(f); }; }, getVoiceSilence);
 }
 // ---------- the longest voice note (per device), in minutes ----------
+// (A new key with the 30-minute limit: a choice saved under the old one was made when 10 was the most.)
 export function getVoiceCap(): number {
   try {
-    const n = Number(localStorage.getItem('ccc.voiceCap'));
+    const n = Number(localStorage.getItem('ccc.voiceCapMin'));
     return (CAP_CHOICES as readonly number[]).includes(n) ? n : DEFAULT_CAP_MIN;
   } catch { return DEFAULT_CAP_MIN; }
 }
 export function setVoiceCap(m: number) {
-  try { localStorage.setItem('ccc.voiceCap', String(m)); } catch { /* private mode */ }
+  try { localStorage.setItem('ccc.voiceCapMin', String(m)); } catch { /* private mode */ }
   for (const f of silSubs) f();
 }
 export function useVoiceCap(): number {

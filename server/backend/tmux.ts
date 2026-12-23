@@ -101,12 +101,12 @@ export class TmuxBackend implements Backend {
     return this.exists(id) ? this.attach(id, cols, rows) : null;
   }
 
-  holdKey(id: string, key: string, everyMs: number): () => void {
+  holdKey(id: string, key: string, everyMs: number, maxMs = 660_000): () => void {
     // A plain shell loop of `tmux send-keys`: it keeps the beat whatever the daemon is doing. It stops by
-    // itself if the daemon goes away ($P gone) or after 11 minutes, so a crash can't leave a key held down.
+    // itself if the daemon goes away ($P gone) or after about maxMs, so a crash can't leave a key held down.
     const loop = 'i=0; while [ $i -lt "$N" ] && kill -0 "$P" 2>/dev/null; do tmux "$@" send-keys -t "$T" -l "$K" 2>/dev/null || exit 0; sleep "$S"; i=$((i+1)); done';
     const p = spawn('sh', ['-c', loop, 'ccc-hold', ...SOCKET], {
-      env: { ...process.env, T: sessionName(id), K: key, S: (everyMs / 1000).toFixed(3), P: String(process.pid), N: String(Math.ceil(660_000 / everyMs)) },
+      env: { ...process.env, T: sessionName(id), K: key, S: (everyMs / 1000).toFixed(3), P: String(process.pid), N: String(Math.ceil(maxMs / everyMs)) },
       stdio: 'ignore',
     });
     p.on('error', () => { /* no sh: nothing held, the caller's own check sees recording stop */ });

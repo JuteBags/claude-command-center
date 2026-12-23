@@ -27,9 +27,11 @@ export const HINT_QUIET_MS = 1000;
 export const SILENCE_CHOICES = [0, 10, 15, 20, 30, 45, 60] as const;
 export const DEFAULT_SILENCE_S = 30;
 
-/** Longest note choices in Settings, in minutes (the server's limit is 10). */
-export const CAP_CHOICES = [1, 2, 3, 5, 10] as const;
-export const DEFAULT_CAP_MIN = 10;
+/** Longest note choices in Settings, in minutes (the server's limit is 30). */
+export const CAP_CHOICES = [2, 5, 10, 20, 30] as const;
+export const DEFAULT_CAP_MIN = 30;
+/** Without a live connection the note is recorded whole and uploaded: kept shorter, since it is only written down after. */
+export const UPLOAD_CAP_MIN = 10;
 /** The bar warns this long before the cap. */
 export const CAP_WARN_MS = 15_000;
 
