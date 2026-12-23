@@ -198,7 +198,9 @@ Progress dots show the step, Back goes one step, and the sheet is full-screen on
   Terminal), so an unreadable prompt never strands you.
 - **Voice:**
   - Tap the mic and talk at once; audio streams over the WebSocket.
-  - The bar shows "Getting ready…", then Claude's words as it writes them down, then "Sent: …".
+  - The bar shows "Getting ready…", then the time and a level meter; the words land in the composer after Stop.
+  - Up to 30 minutes (Settings). Audio that arrives late is caught up by cutting long pauses short.
+  - If the connection drops mid-note, what was said is kept and Retry brings it back.
   - Without a live connection it falls back to record-then-upload.
 - **Images:** attach from the camera or gallery, or paste. Uploads start at once and show as thumbnails; the
   message carries `[image: path]`, which renders as a picture in the chat.

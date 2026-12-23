@@ -24,7 +24,7 @@ import { toggleSide } from '@/ui/side';
 import { Sheet } from './Sheet.tsx';
 import { Files } from './Files.tsx';
 import { Artifacts, useArtifactList } from './Artifacts.tsx';
-import { CAP_WARN_MS, HINT_MS } from '../silence.ts';
+import { CAP_WARN_MS, HINT_MS, UPLOAD_CAP_MIN } from '../silence.ts';
 import { VoiceRefused, retryLiveVoice, startLiveVoice, startRecording, voiceSupported, type LiveVoice, type LiveVoiceState, type Recorder } from '../voice.ts';
 import { ChatSkeleton, Empty, ListSkeleton } from '@/ui/skeleton';
 const TerminalLazy = lazy(() => import('./Terminal.tsx').then((m) => ({ default: m.Terminal })));
@@ -766,7 +766,8 @@ function Composer({ agent, desktop, onQueued, dropPending }: { agent: A; desktop
   // A note Claude hadn't written down in time (the box kept its audio): offer to try again, at the same place.
   const [retry, setRetry] = useState<null | 'ready' | 'busy'>(null);
   const retryAt = useRef<number | null>(null);
-  const capMin = useVoiceCap();
+  const capSet = useVoiceCap();
+  const capMin = rec ? Math.min(capSet, UPLOAD_CAP_MIN) : capSet;
   const finishVoice = (res?: { heard?: string; pending?: boolean } | null) => {
     voiceActive.current = false;
     const at = voiceAt.current;
@@ -778,7 +779,7 @@ function Composer({ agent, desktop, onQueued, dropPending }: { agent: A; desktop
       // Never "nothing": the words aren't there yet. Nothing was sent; the audio waits on the box for a retry.
       retryAt.current = at;
       setRetry('ready');
-      setStopNote("Claude hasn't written this note down yet · not sent, not lost");
+      setStopNote((res as { stopped?: string }).stopped === 'dropped' ? 'Connection lost · what you said is kept · not sent' : "Claude hasn't written this note down yet · not sent, not lost");
       reportEvent('voice', `${agent.name}: note not written down in time; kept for a retry`);
       return;
     }
@@ -855,7 +856,13 @@ function Composer({ agent, desktop, onQueued, dropPending }: { agent: A; desktop
     voiceThen.current = then;
     if (STOP_WHY[why]) { setStopNote(STOP_WHY[why](capMin)); reportEvent('voice', `${agent.name}: note stopped by ${why}`); }
     navigator.vibrate?.(10);
-    if (live) { if (!liveDone) { live.stop(why); setLiveDone(true); } return; }
+    if (live) {
+      if (!liveDone) {
+        live.stop(why); setLiveDone(true);
+        if (live.unsentSec() >= 1) reportEvent('voice', `${agent.name}: ${live.unsentSec().toFixed(1)} s of audio still to send at ${why} (slow connection)`);
+      }
+      return;
+    }
     const r = rec!; setRec(null); setSending(true);
     void (async () => {
       let res: { heard: string } | null = null;

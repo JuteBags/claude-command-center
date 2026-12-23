@@ -63,6 +63,70 @@ export function voiced(pcm: Buffer): number {
   return ms;
 }
 
+/** RMS of a s16le chunk. */
+function rms(pcm: Buffer): number {
+  let sq = 0;
+  const n = pcm.length >> 1;
+  for (let i = 0; i < n; i++) { const v = pcm.readInt16LE(i * 2); sq += v * v; }
+  return n ? Math.sqrt(sq / n) : 0;
+}
+
+const BLOCK_MS = 20;
+const BLOCK = (RATE * 2 * BLOCK_MS) / 1000;
+/** More than this waiting to be played: the note is behind, and pauses are cut short until it isn't. */
+export const BEHIND_MS = 1000;
+/** What stays of each pause while catching up, so words don't run together. */
+const KEEP_PAUSE_MS = 240;
+/** The end of a pause is kept too: a word's soft first sound is in it. */
+const LEAD_MS = 60;
+
+/**
+ * The audio waiting to be played into the agent's mic. The mic runs in real time, so audio that arrives late (the
+ * phone's connection stalled) would leave the rest of the note behind by that much, and the owner waiting for it
+ * after Stop. While more than BEHIND_MS waits, long pauses are cut to KEEP_PAUSE_MS; speech is never touched.
+ * Quiet is judged against the room (the quietest blocks of the last seconds), not a fixed level.
+ */
+export class PlayQueue {
+  private blocks: { pcm: Buffer; level: number }[] = [];
+  private rest: Buffer = Buffer.alloc(0);
+  private floor: number[] = [];
+  private quietMs = 0;
+  /** ms of pauses left out so far. */
+  skippedMs = 0;
+
+  push(pcm: Buffer) {
+    const b = this.rest.length ? Buffer.concat([this.rest, pcm]) : pcm;
+    let o = 0;
+    for (; o + BLOCK <= b.length; o += BLOCK) { const x = b.subarray(o, o + BLOCK); this.blocks.push({ pcm: x, level: rms(x) }); }
+    this.rest = b.subarray(o);
+  }
+  /** No more audio is coming: the last partial block may go too. */
+  finish() { if (this.rest.length) { this.blocks.push({ pcm: this.rest, level: Infinity }); this.rest = Buffer.alloc(0); } }
+  get waitingMs() { return this.blocks.length * BLOCK_MS; }
+
+  /** The next block to play, or null when none waits. */
+  next(): Buffer | null {
+    for (;;) {
+      const b = this.blocks.shift();
+      if (!b) return null;
+      if (Number.isFinite(b.level)) { this.floor.push(b.level); if (this.floor.length > 400) this.floor.shift(); }
+      this.quietMs = this.quiet(b.level) ? this.quietMs + BLOCK_MS : 0;
+      if (this.quietMs <= KEEP_PAUSE_MS || this.waitingMs <= BEHIND_MS || this.speechWithin(LEAD_MS)) return b.pcm;
+      this.skippedMs += BLOCK_MS;
+    }
+  }
+  private quiet(level: number) {
+    let min = Infinity;
+    for (const x of this.floor) if (x < min) min = x;
+    // Twice the room's level; capped, so that a stretch of unbroken speech is never taken for the room.
+    return level < Math.min(400, Math.max(120, min * 2));
+  }
+  private speechWithin(ms: number) {
+    for (let i = 0; i < ms / BLOCK_MS && i < this.blocks.length; i++) if (!this.quiet(this.blocks[i].level)) return true;
+    return false;
+  }
+}
+
 function has(bin: string): boolean {
   try { execFileSync('sh', ['-c', `command -v ${bin}`], { stdio: 'ignore' }); return true; } catch { return false; }
 }
@@ -164,8 +228,13 @@ export class VoiceRig {
     } catch { return false; }
   }
 
-  /** An open line into the agent's mic: write PCM as it arrives (live voice), then end() and wait for it to play out. */
-  stream(id: string): { write: (pcm: Buffer) => void; end: () => Promise<void>; kill: () => void } {
+  /**
+   * An open line into the agent's mic: write PCM as it arrives (live voice), then end() and wait for it to play out.
+   * At most AHEAD_MS goes to pacat early; the rest waits in a PlayQueue, which catches up when it falls behind.
+   */
+  stream(id: string): { write: (pcm: Buffer) => void; end: () => Promise<void>; kill: () => void; waitingMs: () => number; skippedMs: () => number } {
+    const AHEAD_MS = 800;
+    const q = new PlayQueue();
     const p = spawn('pacat', ['--playback', '--raw', `--device=${sinkName(id)}`, '--format=s16le', `--rate=${RATE}`, '--channels=1', '--latency-msec=100'], {
       env: { ...process.env, PULSE_SERVER: `unix:${this.sock}` }, stdio: ['pipe', 'ignore', 'pipe'],
     });
@@ -176,10 +245,26 @@ export class VoiceRig {
       p.on('error', reject);
       p.on('exit', (code, sig) => (code === 0 || sig === 'SIGTERM' ? resolve() : reject(new Error(`pacat exited ${code}: ${err.trim().slice(0, 200)}`))));
     });
+    let playedTo = 0, ending = false; // when what pacat has will have been played
+    const pump = () => {
+      const now = Date.now();
+      if (playedTo < now) playedTo = now;
+      while (playedTo - now < AHEAD_MS) {
+        const b = q.next();
+        if (!b) { if (ending) { clearInterval(timer); p.stdin.end(); } return; }
+        if (!p.stdin.destroyed) p.stdin.write(b);
+        playedTo += b.length / 2 / RATE * 1000;
+      }
+    };
+    const timer = setInterval(pump, 50);
+    const over = () => clearInterval(timer);
+    exited.then(over, over);
     return {
-      write: (pcm) => { if (!p.stdin.destroyed) p.stdin.write(pcm); },
-      end: () => { p.stdin.end(); return exited; },
-      kill: () => { try { p.kill('SIGTERM'); } catch { /* gone */ } },
+      write: (pcm) => { q.push(pcm); pump(); },
+      end: () => { q.finish(); ending = true; pump(); return exited; },
+      kill: () => { clearInterval(timer); try { p.kill('SIGTERM'); } catch { /* gone */ } },
+      waitingMs: () => q.waitingMs + Math.max(0, playedTo - Date.now()),
+      skippedMs: () => q.skippedMs,
     };
   }
 

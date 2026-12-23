@@ -31,9 +31,10 @@ export interface Backend {
   claudePid?(id: string): number | null;
   /**
    * Hold a key down in a session (a repeat every `everyMs`) from a separate process, so a busy daemon (a sync
-   * spawn, a slow pactl) can't make Claude think it was let go. Returns the function that lets go.
+   * spawn, a slow pactl) can't make Claude think it was let go. It lets go by itself after about `maxMs`.
+   * Returns the function that lets go.
    */
-  holdKey?(id: string, key: string, everyMs: number): () => void;
+  holdKey?(id: string, key: string, everyMs: number, maxMs?: number): () => void;
   /** The session's text with its history, wrapped rows joined (tmux), and its width: for finding links. */
   history?(id: string): { text: string; cols: number } | null;
 }

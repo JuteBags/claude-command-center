@@ -164,6 +164,8 @@ export type LiveVoiceState =
   | { state: 'error'; error: string };
 
 export interface LiveVoice {
+  /** Seconds of audio the connection hadn't sent yet when the note was stopped (a slow link). */
+  unsentSec(): number;
   /** Stop talking: Claude writes down what it heard (never sends it). `reason` goes to the box log. */
   stop(reason?: string): void;
   /** Throw this note away. */
@@ -266,6 +268,8 @@ export async function startLiveVoice(agentId: string, onState: (s: LiveVoiceStat
   const awake = keepAwake();
   let done = false; // no more audio (sent, cancelled or failed)
   let settled = false; // the server said done or error
+  let listened = false; // Claude was taking the note
+  let queued = 0; // bytes the connection still had to send when the note was stopped
   let lvl = 0;
   // A phone that locks or suspends the page stops the audio thread: notice, and stop with what was said.
   let lastAudio = performance.now();
@@ -311,6 +315,7 @@ export async function startLiveVoice(agentId: string, onState: (s: LiveVoiceStat
   sock.onmessage = (e) => {
     const st = stateOf(e);
     if (!st) return;
+    if (st.state === 'listening') listened = true;
     onState(st);
     if (st.state === 'done' || st.state === 'error') {
       settled = true;
@@ -322,7 +327,9 @@ export async function startLiveVoice(agentId: string, onState: (s: LiveVoiceStat
     if (settled) return;
     if (!done) { done = true; release(); }
     settled = true;
-    onState({ state: 'error', error: 'Lost the voice connection' });
+    // The box writes down what it got and keeps it: the page offers Retry, which fetches the words.
+    if (listened) onState({ state: 'done', heard: '', submitted: false, pending: true, stopped: 'dropped' });
+    else onState({ state: 'error', error: 'Lost the voice connection' });
   };
   // What came while setting up (e.g. 'preparing'), in order, now that the handlers are in place.
   for (const e of early.splice(0)) sock.onmessage(e);
@@ -330,7 +337,8 @@ export async function startLiveVoice(agentId: string, onState: (s: LiveVoiceStat
     startedAt: Date.now(),
     level: () => lvl,
     silenceLeft: () => (done ? null : silence.hint()),
-    stop(reason) { if (done) return; done = true; flush(); release(); sayCtl('end', reason); },
+    unsentSec: () => queued / (VOICE_RATE * 2),
+    stop(reason) { if (done) return; done = true; flush(); release(); queued = sock.bufferedAmount; sayCtl('end', reason); },
     cancel() { if (done) return; done = true; release(); settled = true; sayCtl('cancel'); sock.close(); },
   };
 }
