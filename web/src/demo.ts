@@ -1,6 +1,7 @@
 // Demo mode (?demo): the whole UI on sample data with no daemon. Every action works against this local
 // simulation, so the design can be reviewed and screenshotted anywhere. Sample data only; replace nothing here.
 import { getState, setState, toast, upsertAgent, mergeChat } from './store.ts';
+import type { LinksView } from './api.ts';
 import type { AgentView, ApprovalView, ChatItem, HostInfo, PermissionMode } from './types.ts';
 
 const now = Date.now();
@@ -172,6 +173,10 @@ function demoFiles(method: string, path: string, body: any): unknown {
   return { hash: hashOf(VFS[p]) };
 }
 
+const LINKS: LinksView = { agents: ['notebook'], code: null, computers: [{ id: 'c1', name: 'work-laptop', online: true, createdAt: now - 60 * min, lastSeen: now, waiting: 0,
+  info: { os: 'Windows_NT 10.0 x64', claude: '2.1.358 (Claude Code)', mode: 'acceptEdits', relay: true, projects: [
+    { name: 'shop-app', folder: 'C:\\Users\\me\\code\\shop-app', brief: '', busy: true, sessions: [{ id: 's1', title: 'Checkout page', at: now }, { id: 's2', title: 'Fix login', at: now }] },
+    { name: 'notes', folder: 'C:\\Users\\me\\notes', brief: '', busy: false, sessions: [{ id: 's3', title: 'Weekly notes', at: now }] }] } }] };
 export async function demoApi(method: string, path: string, body: any): Promise<unknown> {
   await wait(120);
   const files = demoFiles(method, path, body);
@@ -179,6 +184,10 @@ export async function demoApi(method: string, path: string, body: any): Promise<
   if (path === '/api/update') return method === 'POST' ? { ok: true, note: 'demo' } : { canUpdate: true, current: 'e9f00d3', latest: '7b1c2aa', running: false,
     changes: [{ sha: '7b1c2aa', date: new Date(now - 2 * 3600e3).toISOString(), subject: 'Live voice: words appear as you talk' }, { sha: '5d0e911', date: new Date(now - 26 * 3600e3).toISOString(), subject: "Answer Claude's questions from the notification" }] };
   if (method === 'POST' && path === '/api/box/label') { HOST.label = String(body?.label ?? '').trim().slice(0, 32) || HOST.hostname!; return { ok: true, hostLabel: HOST.label }; }
+  if (path === '/api/links/code') { LINKS.code = { until: Date.now() + 10 * min }; return { code: 'K7QM-4XHP', until: LINKS.code.until, host: 'ccc-box.example.ts.net' }; }
+  if (path === '/api/links/remove') LINKS.computers = LINKS.computers.filter((c) => c.id !== body?.id);
+  if (path === '/api/links/agents') LINKS.agents = body?.agents ?? [];
+  if (path.startsWith('/api/links')) return structuredClone(LINKS);
   if (path === '/api/update/log') return { log: ['git pull', 'npm ci', 'restarting ccc…'].join('\n') };
   if (files !== undefined) return files;
   const m = /^\/api\/agents\/([^/]+)\/([a-z]+)$/.exec(path);

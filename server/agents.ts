@@ -893,7 +893,7 @@ export class AgentManager extends EventEmitter {
     this.store.updateAgent(row.id, { last_active: Date.now() });
     // @name tags: bring the tagged agents in too, and tell both sides how to reach each other
     // (Claude Code's own SendMessage between sessions; agent names are their session names).
-    const tagged = t.startsWith('/') ? [] : this.taggedAgents(t, row.id);
+    const tagged = t.startsWith('/') || actor.startsWith('link:') ? [] /* another computer's agent can't tag as the owner */ : this.taggedAgents(t, row.id);
     const out = tagged.length
       ? `${t}\n\n(Also tagged: ${tagged.map((a) => a.name).join(', ')}. They got this message too. Talk to them directly with your SendMessage tool, to: ${tagged.map((a) => `"${a.name}"`).join(' / ')}.)`
       : t;

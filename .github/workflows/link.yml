@@ -1,0 +1,28 @@
+name: link
+
+# CCC Link's laptop side on a real Windows machine: the program, and the installer the owner runs.
+on:
+  push:
+    branches: [main]
+    paths: ['link/**', 'server/link.ts', 'scripts/link-test.mjs', '.github/workflows/link.yml']
+  pull_request:
+    paths: ['link/**', 'server/link.ts', 'scripts/link-test.mjs', '.github/workflows/link.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm install --no-save --ignore-scripts ws
+      - name: The program
+        run: node scripts/link-test.mjs
+      - name: The installer
+        run: node scripts/link-test.mjs --install

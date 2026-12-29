@@ -1,0 +1,71 @@
+// CCC Link end to end, on Linux and on Windows: the real server side (server/link.ts) and the real laptop program, with a
+// stand-in for Claude. On Windows it also runs the real installer. Run: node scripts/link-test.mjs [--install]
+import http from 'node:http'; import fs from 'node:fs'; import os from 'node:os'; import path from 'node:path';
+import { spawn, spawnSync } from 'node:child_process'; import { WebSocketServer } from 'ws';
+import { Links } from '../server/link.ts'; import { Store } from '../server/db.ts';
+const WIN = process.platform === 'win32', INSTALL = process.argv.includes('--install');
+const T = fs.mkdtempSync(path.join(os.tmpdir(), 'ccc link ')); // a space in the path, as in many Windows user names
+const home = INSTALL ? path.join(os.homedir(), '.ccc-link') : path.join(T, 'home'), claudeDir = path.join(T, 'dot-claude'), proj = path.join(T, 'My Shop');
+let pass = 0, fail = 0; const check = (n, ok, i = '') => { ok ? pass++ : fail++; console.log(`${ok ? 'PASS' : 'FAIL'} ${n}${ok ? '' : `  ${i}`}`); };
+const until = async (f, ms = 15000) => { for (const end = Date.now() + ms; Date.now() < end;) { const v = await f(); if (v) return v; await new Promise((r) => setTimeout(r, 100)); } return null; };
+
+// A project Claude has worked in, and a stand-in for Claude that says what it was given.
+const OLD = '11111111-2222-3333-4444-555555555555';
+fs.mkdirSync(proj); fs.writeFileSync(path.join(proj, 'CLAUDE.md'), '# Shop\nSells tea.');
+fs.mkdirSync(path.join(claudeDir, 'projects', 'x'), { recursive: true });
+fs.writeFileSync(path.join(claudeDir, 'projects', 'x', `${OLD}.jsonl`), [{ type: 'user', cwd: proj, message: { content: 'hello' } }, { type: 'custom-title', customTitle: 'Checkout page' }].map((x) => JSON.stringify(x)).join('\n'));
+fs.writeFileSync(path.join(T, 'fake.mjs'), `const a=process.argv.slice(2);if(a[0]==='--version'){console.log('9.9.9 (Claude Code)');process.exit()}
+let s='';for await(const d of process.stdin)s+=d;if(s.includes('SLOW'))await new Promise(r=>setTimeout(r,60000));
+console.log(JSON.stringify({type:'result',is_error:s.includes('BREAK'),result:JSON.stringify({args:a,cwd:process.cwd(),text:s}),permission_denials:s.includes('DENY')?[{tool_name:'Bash',tool_input:{command:'del x'}}]:[]}))`);
+const fake = path.join(T, WIN ? 'claude.cmd' : 'claude');
+fs.writeFileSync(fake, WIN ? `@"${process.execPath}" "%~dp0fake.mjs" %*\r\n` : `#!/bin/sh\nexec "${process.execPath}" "${T}/fake.mjs" "$@"\n`, { mode: 0o755 });
+
+const told = [];
+const links = new Links(new Store(path.join(T, 'ccc.db')),
+  { agents: () => [{ id: 'v', name: 'Vm-Manager', running: true }], tell: (i, t) => told.push(t), note() {}, audit() {}, alert() {} });
+const wss = new WebSocketServer({ noServer: true }); let sockets = [];
+const srv = http.createServer((q, r) => { const f = /^\/link\/(ccc-link\.mjs|install\.ps1)$/.exec(q.url); if (!f) { r.writeHead(404); return r.end(); } r.end(fs.readFileSync(new URL(`../link/${f[1]}`, import.meta.url))); });
+srv.on('upgrade', (q, s, h) => wss.handleUpgrade(q, s, h, (ws) => { sockets.push(ws); links.attach(ws, 'x'); }));
+await new Promise((r) => srv.listen(0, '127.0.0.1', r)); const url = `http://127.0.0.1:${srv.address().port}`;
+
+const env = { ...process.env, CLAUDE_CONFIG_DIR: claudeDir, ...(INSTALL ? {} : { CCC_LINK_HOME: home }) };
+const app = INSTALL ? path.join(home, 'ccc-link.mjs') : path.join(import.meta.dirname, '..', 'link', 'ccc-link.mjs');
+const cli = (...a) => new Promise((res) => { const p = spawn(process.execPath, [app, ...a], { env, cwd: proj }); let o = ''; p.stdout.on('data', (d) => { o += d; }); p.stderr.on('data', (d) => { o += d; }); p.on('close', (code) => res({ code, o })); });
+const answer = async (to, text, session = null) => { const m = links.sendOut('Vm-Manager', to, text, session); const r = await until(() => { const x = links.message(m.id); return x.ended && x; }, 30000); let j = null; try { j = JSON.parse(r.reply); } catch { /* error */ } return { ...r, j }; };
+let daemon = null; const boot = () => { daemon = spawn(process.execPath, [app, 'run'], { env, stdio: 'ignore' }); };
+const real = (f) => fs.realpathSync.native(f).toLowerCase();
+try {
+  const code = links.newCode().code, args = ['--code', code, '--name', 'lap', '--mode', 'acceptEdits', '--relay', 'yes', '--projects', proj, '--claude', fake];
+  if (INSTALL) {
+    const r = await new Promise((res) => { const p = spawn('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', `irm ${url}/link/install.ps1 | iex`], { env: { ...env, CCC_LINK_URL: url, CCC_LINK_ARGS: args.join('|') } }); let o = ''; p.stdout.on('data', (d) => { o += d; }); p.stderr.on('data', (d) => { o += d; }); p.on('exit', () => res(o)); });
+    console.log(r.trim()); check('the installer finished', /OK: this computer is paired as "lap"/.test(r) && /Done\./.test(r));
+    const vbs = path.join(process.env.APPDATA, 'Microsoft/Windows/Start Menu/Programs/Startup/CCC Link.vbs'); check('it starts at sign-in', fs.existsSync(vbs));
+    check('the skill was added', /ask <agent>/.test(fs.readFileSync(path.join(os.homedir(), '.claude/skills/ccc-link/SKILL.md'), 'utf8')));
+  } else { const r = await cli('setup', '--url', url, ...args); check('setup pairs this computer', r.code === 0, r.o); boot(); }
+  const c = await until(() => links.view().computers.find((x) => x.online && x.info)); check('the program connects on its own', !!c);
+  const p = c?.info.projects[0]; check('it reports the shared project, its brief and its sessions', p?.name === 'My-Shop' && /Sells tea/.test(p.brief) && p.sessions[0]?.id === OLD && p.sessions[0].title === 'Checkout page', JSON.stringify(c?.info));
+  check('it found Claude', /9\.9\.9/.test(c?.info.claude ?? ''), c?.info.claude);
+  const nasty = 'He said "50% off" & <b>ok</b> | more ^ %PATH% $(x) `y`\nनमस्ते "quoted"';
+  let r = await answer('lap/my-shop', nasty);
+  check('a message reaches Claude word for word, in the project folder', r.j?.text.includes(nasty) && real(r.j.cwd) === real(proj), JSON.stringify(r));
+  check('the mode is the one chosen on the laptop', r.j?.args.join(' ').includes('--permission-mode acceptEdits') && !r.j.args.includes('--resume'), r.j?.args);
+  const s1 = r.j?.args.at(-1); r = await answer('lap/my-shop', 'and?'); check('the next one continues that session', r.j?.args.join(' ').includes(`--resume ${s1}`), r.j?.args);
+  r = await answer('lap/my-shop', 'x', OLD); check("a session of the owner's is copied, not written to", r.j?.args.join(' ').includes(`--resume ${OLD} --fork-session --session-id`), JSON.stringify(r));
+  r = await answer('lap/my-shop', 'x', OLD.replace('1', '9')); check('an unknown session is refused', /no such session/.test(r.error ?? ''), r.error);
+  r = await answer('lap/ccc-link', 'pass this on'); check('the ccc-link agent only gets the messaging tools', r.j?.args.join(' ').includes('--permission-mode default --setting-sources project --allowedTools ListAgents,SendMessage') && /agent$/.test(r.j.cwd), JSON.stringify(r));
+  check('it has its own instructions', /You pass messages/.test(fs.readFileSync(path.join(home, 'agent', 'CLAUDE.md'), 'utf8')));
+  r = await answer('lap/my-shop', 'DENY'); check('a refused tool is reported', r.denied === 'Bash: del x', r.denied);
+  r = await answer('lap/my-shop', 'BREAK'); check('a Claude error is reported as one', r.state === 'failed', r.state);
+  let a = await cli('agents'); check('laptop: agents', /Vm-Manager\s+awake/.test(a.o), a.o);
+  const q = cli('ask', 'Vm-Manager', 'how', 'are you?'); const t = await until(() => told.find((x) => /how are you\?/.test(x))); links.answer('Vm-Manager', /reply ([a-f0-9]{16})/.exec(t)?.[1], 'fine\nthanks'); a = await q; check('laptop: ask waits for the answer', a.o.trim().replace(/\r/g, '') === 'fine\nthanks', a.o);
+  a = await cli('tell', 'Vm-Manager', 'fyi'); check('laptop: tell', /Delivered/.test(a.o) && told.some((x) => /fyi/.test(x)), a.o);
+  for (const s of sockets) s.terminate(); const m = links.sendOut('Vm-Manager', 'lap/my-shop', 'after a drop', null);
+  check('after a dropped connection it comes back and gets the waiting message', !!(await until(() => links.message(m.id).ended, 20000)));
+  if (!INSTALL) {
+    const k = links.sendOut('Vm-Manager', 'lap/my-shop', 'SLOW', null); await until(() => links.message(k.id).state === 'working'); daemon.kill('SIGKILL'); await new Promise((r) => setTimeout(r, 500)); boot();
+    const x = await until(() => links.message(k.id).ended && links.message(k.id), 20000); check('killed while working: reported, not run twice', /restarted while working/.test(x?.error ?? ''), x?.error);
+  }
+  links.remove(c.id); a = await cli('status'); check('once removed, it is refused', a.code === 1 && /not paired/.test(a.o), a.o);
+} catch (e) { check('no crash', false, e.stack); if (fs.existsSync(path.join(home, 'link.log'))) console.log(fs.readFileSync(path.join(home, 'link.log'), 'utf8')); }
+daemon?.kill('SIGKILL');
+console.log(`\n${pass} passed, ${fail} failed`); process.exit(fail ? 1 : 0);
