@@ -58,6 +58,10 @@ try {
   const un = await ps('(gp "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\CCC Link").UninstallString'); check('Windows lists it under Installed apps', /ccc-link-app\.exe" --uninstall/.test(un), un);
   check('removing it finishes', await run(path.join(prog, 'ccc-link-app.exe'), '--remove'));
   check('nothing of it is left, here or on the box', !!(await until(async () => await running() === '')) && !fs.existsSync(path.join(prog, 'ccc-link-app.exe')) && !conf() && await auto() === '' && !fs.existsSync(skill) && fs.existsSync(mine) && !!(await until(() => links.view().computers.length === 0)), `${await running()} ${fs.existsSync(prog) && fs.readdirSync(prog)}`);
+  // Removed in CCC before the app is installed: no word about a box that can't be reached.
+  fs.mkdirSync(home, { recursive: true }); fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify({ url, id: 'gone', token: 'gone', name: 'lap', projects: [], mode: 'auto' }));
+  await run(setup, '--install', '--no-window'); check('removed in CCC first: leaving counts as done', (await exec(path.join(prog, 'ccc-link.exe'), ['leave'])).ok === false && !conf()?.token);
+  fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify({ ...conf(), id: 'gone', token: 'gone' })); check('and says so', (await exec(path.join(prog, 'ccc-link.exe'), ['leave'])).ok); await run(path.join(prog, 'ccc-link-app.exe'), '--remove');
   fs.appendFileSync(path.join(T, 'link-app', SETUP), 'x'); check('a changed program is not served', (await get()) === null);
 } finally { await ps('Get-Process ccc-link, ccc-linkd, ccc-link-app -ErrorAction SilentlyContinue | Stop-Process -Force'); }
 console.log(fail ? `\n${fail} failed` : '\nall passed'); process.exit(fail ? 1 : 0);

@@ -103,7 +103,8 @@ pub async fn main(a: Vec<String>) -> Result<(), String> {
         // Setup and uninstall use this: the box forgets this computer, and any other CCC Link here loses its connection.
         "leave" => {
             hello()?;
-            ws::once(&c.url, ws::auth(&c, "daemon"), Some(json!({ "t": "leave" })), "never", 8000).await.or_else(|e| if e.contains("closed before") { Ok(json!(0)) } else { Err(e) })?;
+            ws::once(&c.url, ws::auth(&c, "daemon"), Some(json!({ "t": "leave" })), "never", 8000).await.or_else(|e| if e.contains("closed before") || e.contains("not paired (any more)") { // gone already: just as good
+                Ok(json!(0)) } else { Err(e) })?;
             println!("The box no longer lists this computer.");
         }
         "skill" => {
