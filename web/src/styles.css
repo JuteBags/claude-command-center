@@ -1519,6 +1519,7 @@ html[data-tab-dir=back]::view-transition-new(tabpane) { animation-name: tab-in-l
 .notes-tab:hover, .notes-tab[aria-expanded=true] { color: var(--text); }
 .notes-tab svg { transition: transform .15s ease-out; }
 .notes-tab[aria-expanded=true] svg { transform: rotate(180deg); }
+@media (pointer: coarse) { .notes-tab { min-height: 44px; margin-block: -8px; } } /* a thumb-sized target; the row stays as slim as it looks */
 .notes-list, .notes-wait { font-size: 13px; color: var(--muted); }
 .notes-list { max-width: min(92%, 560px); padding: 8px 12px; border-radius: var(--r-in); background: var(--surface); }
 .notes-list ul, .notes-wait ul { margin: 0 0 6px; padding: 0; list-style: none; display: grid; gap: 4px; }
