@@ -36,8 +36,12 @@ try {
   const setup = await get(); check('the setup program is served', !!setup);
   // Opening it changes nothing by itself.
   const w = spawn(setup, [], { stdio: 'ignore' }); await new Promise((x) => setTimeout(x, 6000)); await shot('setup-real');
-  check('opening it only shows what it would do', w.exitCode === null && !!pc('2') && conf()?.mode === 'auto' && fs.existsSync(startup) && !fs.existsSync(prog)); w.kill();
-  check('a clean install finishes', await run(setup, '--install'), fs.existsSync(path.join(os.tmpdir(), 'ccc-link-setup.log')) && fs.readFileSync(path.join(os.tmpdir(), 'ccc-link-setup.log'), 'utf8'));
+  check('opening it only shows what it would do', w.exitCode === null && !!pc('2') && conf()?.mode === 'auto' && fs.existsSync(startup) && !fs.existsSync(prog));
+// The button itself, by keyboard, as the owner would press it.
+  const keys = (k) => ps(`Add-Type -AssemblyName System.Windows.Forms; [void](New-Object -ComObject WScript.Shell).AppActivate(${w.pid}); Start-Sleep -Milliseconds 400; [System.Windows.Forms.SendKeys]::SendWait('${k}')`);
+  await keys('{TAB}'); await shot('setup-focus'); await keys('{ENTER}');
+  check('the Install button installs', !!(await until(() => fs.existsSync(path.join(prog, 'ccc-link-app.exe')) && conf() && !conf().token, 40000)), JSON.stringify(conf())); await new Promise((x) => setTimeout(x, 3000)); await shot('setup-done');
+  await keys('{TAB}'); await keys('{ENTER}'); check('then "Set it up" opens the app and closes setup', !!(await until(async () => w.exitCode !== null && /ccc-link-app/.test(await running())))); w.kill();
   check('the old pairing is gone from the box', !!(await until(() => links.view().computers.length === 0)), JSON.stringify(links.view().computers));
   check('nothing of before is left: no projects, no token, look only', conf()?.url === url && !conf().token && conf().projects.length === 0 && conf().mode === 'default' && !conf().relay && !conf().open, JSON.stringify(conf()));
   check('the old program, its sign-in entry and its skill are gone', !fs.existsSync(path.join(home, 'ccc-link.mjs')) && !fs.existsSync(startup) && !fs.existsSync(skill) && await ps('@(Get-CimInstance Win32_Process -Filter "Name=\'node.exe\'" | ? CommandLine -like "*ccc-link.mjs*").Count') === '0');
