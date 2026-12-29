@@ -215,7 +215,7 @@ impl Link {
     /// Keep the snapshot current: each request returns when something changed. No clock of our own.
     fn follow(&mut self, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
-            let mut started = false;
+            let (mut started, mut tries) = (false, 0);
             loop {
                 let Ok(rev) = this.read_with(cx, |t, _| t.s.as_ref().map(|s| s.rev)) else { return };
                 match cx.background_spawn(async move { ipc::snapshot(rev) }).await {
@@ -223,6 +223,11 @@ impl Link {
                         if this.update(cx, |t, cx| { (t.s, t.down) = (Some(s), false); cx.notify() }).is_err() { return }
                     }
                     Err(_) => {
+                        tries += 1;
+                        if tries < 4 {
+                            cx.background_executor().timer(Duration::from_millis(700)).await;
+                            continue;
+                        }
                         if !started {
                             started = true;
                             start_background();

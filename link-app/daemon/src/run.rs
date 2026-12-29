@@ -492,14 +492,22 @@ impl Daemon {
 
 /// `Err` when another one already runs here.
 pub async fn run() -> Result<(), String> {
-    let lis = TcpListener::bind(("127.0.0.1", 0)).await.map_err(|e| e.to_string())?;
-    let key = random_hex(32);
-    // Another one running? It stops itself when this one connects, but two unpaired ones would never meet.
-    if let Some(a) = read_json::<Address>(&dir().join("ipc.json")) {
-        if a.pid != std::process::id() {
+    // One at a time: the window may start one just as the setup program or Windows does. A newer start takes over.
+    std::fs::create_dir_all(dir()).map_err(|e| e.to_string())?;
+    let lock = std::fs::File::create(dir().join("running.lock")).map_err(|e| e.to_string())?;
+    let mut tries = 0;
+    while lock.try_lock().is_err() {
+        tries += 1;
+        if tries == 1 {
             let _ = tokio::task::spawn_blocking(|| link_core::ipc::call(json!({ "op": "quit" }), Duration::from_secs(2))).await;
         }
+        if tries > 40 {
+            return Err("another CCC Link is running here".into());
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
     }
+    let lis = TcpListener::bind(("127.0.0.1", 0)).await.map_err(|e| e.to_string())?;
+    let key = random_hex(32);
     write_json(&dir().join("ipc.json"), &Address { port: lis.local_addr().map_err(|e| e.to_string())?.port(), key: key.clone(), pid: std::process::id() }).map_err(|e| format!("can't write to {}: {e}", dir().display()))?;
 
     let (out, out_rx) = mpsc::unbounded_channel();

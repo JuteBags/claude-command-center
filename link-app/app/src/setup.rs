@@ -84,7 +84,7 @@ fn leave(cli: &Path) -> bool {
 /// Only what CCC Link itself put there; anything else in the folder stays.
 fn forget() {
     let d = dir();
-    for n in ["config.json", "state.json", "messages.json", "ipc.json", "link.log", "link.log.old", "ccc-link.mjs", "CCC Link (old).vbs"] {
+    for n in ["config.json", "state.json", "messages.json", "ipc.json", "link.log", "link.log.old", "running.lock", "ccc-link.mjs", "CCC Link (old).vbs"] {
         let _ = fs::remove_file(d.join(n));
     }
     for n in ["agent", "agents", "update"] {
