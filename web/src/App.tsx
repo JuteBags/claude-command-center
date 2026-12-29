@@ -4,9 +4,8 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { slide, useSideSwipe, type SwipeDir } from './swipe.ts';
 import { api } from './api.ts';
 import { pendingApprovals, useStore } from './store.ts';
-import { useSyncing, ago, base, byAttention, go, pendingLabel, waitLabel, statusLine, useMedia, useRoute, useVerbosity } from './util.ts';
-import { DANGER, type AgentView as AgentT } from './types.ts';
-import { Avatar, agentLook } from './components/Avatar.tsx';
+import { useSyncing, useMedia, useRoute } from './util.ts';
+import { DANGER } from './types.ts';
 import { AgentView } from './components/AgentView.tsx';
 import { hotkeyTarget } from './components/Cards.tsx';
 import { ARRIVE_MS } from '@/ui/guard';
@@ -17,21 +16,22 @@ import { Icon } from './components/Icon.tsx';
 import { Inbox } from './components/Inbox.tsx';
 import { NewAgent } from '@/ui/new-agent';
 import { useSideOpen } from '@/ui/side';
+import { Sidebar } from '@/ui/sidebar';
+import { inboxLine } from '@/ui/deck-order';
 import { AdoptSession } from '@/ui/adopt-session';
 import { Palette } from './components/Palette.tsx';
-import { plain } from './components/Md.tsx';
 import { PasskeyNudge, SignInGate } from './components/SignIn.tsx';
 import { Logo, setBadge } from './components/Logo.tsx';
 import { Files } from './components/Files.tsx';
 import { Monitor } from './components/Monitor.tsx';
 import { LimitsBar } from './components/Usage.tsx';
-import { Skeleton } from './components/Skeleton.tsx';
 import { ArtifactViewer } from './components/Artifacts.tsx';
 import { WORKSPACE } from './api.ts';
+import { useShareAsks } from './components/Previews.tsx';
 import { Toaster } from '@/ui/toaster';
 import { ImageViewerHost } from './ui/image-viewer.tsx';
 
-const TAB_ORDER = ['inbox', 'agents', 'monitor', 'files', 'settings'] as const;
+const TAB_ORDER = ['inbox', 'agents', 'files', 'monitor', 'settings'] as const;
 
 export function App() {
   const route = useRoute();
@@ -43,7 +43,8 @@ export function App() {
   const host = useStore((s) => s.config?.hostLabel ?? s.host?.label ?? '');
   const approvals = useStore(pendingApprovals);
   const dialogs = useStore((s) => s.agents.filter((a) => a.dialog && !s.approvals.some((p) => p.agentId === a.id && s.decisions[p.id]?.state !== 'sending')).length);
-  const needs = approvals.length + dialogs;
+  const { asks, onAsked } = useShareAsks();
+  const needs = approvals.length + dialogs + asks.length;
   const syncing = useSyncing();
   const anyAgents = useStore((s) => s.agents.length > 0);
   // If nothing (live or cached) shows after 12 s, say so with a way out, instead of a blank screen.
@@ -65,12 +66,8 @@ export function App() {
     h();
     return () => { window.removeEventListener('ccc:adopt', f); window.removeEventListener('hashchange', h); };
   }, []);
-  // Desktop: the list column switches on its own, so the open agent stays open beside it.
-  const [deskTab, setDeskTab] = useState(route.tab);
-  useEffect(() => { if (!route.agent) setDeskTab(route.tab); }, [route.tab, route.agent]);
-  const tab = desktop ? deskTab : route.tab;
+  const tab = route.tab;
   const pickTab = (t: typeof tab) => (e: React.MouseEvent) => {
-    if (desktop && route.agent) { e.preventDefault(); setDeskTab(t); sessionStorage.setItem('ccc.tab', t); return; }
     // Phone: the page slides sideways to the new tab (left for a tab to the right, right for one to the left),
     // like a native app (swipe.ts). Without View Transitions or with reduced motion the tab just switches.
     if (desktop || route.agent || t === route.tab) return;
@@ -104,40 +101,6 @@ export function App() {
   }, [allAgents, route.agent]);
   useSideSwipe(agentRef, onAgentSwipe, !desktop && !!route.agent);
   const openNew = useCallback(() => setSheet('new'), []);
-  // The New pill steps aside (fades, 140ms) while an open Inbox decision sits under it, so it never covers
-  // Deny / Hold to allow on a short screen.
-  const [pillAway, setPillAway] = useState(false);
-  useEffect(() => {
-    if (desktop) return;
-    let raf = 0;
-    const check = () => {
-      cancelAnimationFrame(raf);
-      raf = requestAnimationFrame(() => {
-        const pill = document.querySelector('.new-pill');
-        const top = pill ? pill.getBoundingClientRect().top - 12 : window.innerHeight - 140;
-        const vh = window.visualViewport ? window.visualViewport.offsetTop + window.visualViewport.height : window.innerHeight;
-        const away = [...document.querySelectorAll('.inbox li[data-open]')].some((el) => { const r = el.getBoundingClientRect(); return r.bottom > top && r.top < vh; });
-        setPillAway(away);
-      });
-    };
-    const mo = new MutationObserver(check);
-    const main = document.querySelector('.main');
-    if (main) mo.observe(main, { subtree: true, childList: true, attributes: true, attributeFilter: ['data-open'] });
-    // The soft keyboard and pinch zoom only move the visual viewport, and the layout settles a beat after a
-    // resize, so check on those too and once more after the settle.
-    const vv = window.visualViewport;
-    let late = 0;
-    const resized = () => { check(); clearTimeout(late); late = window.setTimeout(check, 250); };
-    const ro = new ResizeObserver(check);
-    if (main) ro.observe(main);
-    document.addEventListener('scroll', check, true); window.addEventListener('resize', resized);
-    vv?.addEventListener('resize', resized); vv?.addEventListener('scroll', check); check();
-    return () => {
-      cancelAnimationFrame(raf); clearTimeout(late); mo.disconnect(); ro.disconnect();
-      document.removeEventListener('scroll', check, true); window.removeEventListener('resize', resized);
-      vv?.removeEventListener('resize', resized); vv?.removeEventListener('scroll', check);
-    };
-  }, [desktop, route.tab]);
   const closeSheet = useCallback(() => setSheet(null), []);
 
   // #/new opens the new-agent sheet (home-screen shortcut, links).
@@ -173,50 +136,53 @@ export function App() {
   // ?demo&signin previews the public sign-in page.
   if (conn === 'login' || (demo && new URLSearchParams(location.search).has('signin'))) return <SignInGate tokenScreen={<Login />} />;
 
+  const titles = { inbox: 'Inbox', agents: 'Agents', monitor: 'Monitor', files: 'Files', settings: 'Settings' } as const;
+  const icons = { inbox: 'inbox', agents: 'agents', files: 'folder', monitor: 'pulse', settings: 'gear' } as const;
+  // Phone: four sections with New agent in the middle, under the thumb. Settings is the gear in the top bar.
+  const tabLink = (t: 'inbox' | 'agents' | 'files' | 'monitor') => (
+    <a key={t} href={`#/${t}`} onClick={pickTab(t)} aria-current={tab === t ? 'page' : undefined}>
+      <span className="tb-icon"><Icon name={icons[t]} size={22} />{t === 'inbox' && needs ? <span className="badge num">{needs}</span> : null}</span><span>{titles[t]}</span>
+    </a>
+  );
   const tabs = (
     <nav className="tabbar" aria-label="Sections">
-      <a href="#/inbox" onClick={pickTab('inbox')} aria-current={tab === 'inbox' ? 'page' : undefined}>
-        <span className="tb-icon"><Icon name="inbox" size={22} />{needs ? <span className="badge num">{needs}</span> : null}</span><span>Inbox</span>
-      </a>
-      <a href="#/agents" onClick={pickTab('agents')} aria-current={tab === 'agents' ? 'page' : undefined}>
-        <span className="tb-icon"><Icon name="agents" size={22} /></span><span>Agents</span>
-      </a>
-      <a href="#/monitor" onClick={pickTab('monitor')} aria-current={tab === 'monitor' ? 'page' : undefined}>
-        <span className="tb-icon"><Icon name="pulse" size={22} /></span><span>Monitor</span>
-      </a>
-      <a href="#/files" onClick={pickTab('files')} aria-current={tab === 'files' ? 'page' : undefined}>
-        <span className="tb-icon"><Icon name="folder" size={22} /></span><span>Files</span>
-      </a>
-      <a href="#/settings" onClick={pickTab('settings')} aria-current={tab === 'settings' ? 'page' : undefined}>
-        <span className="tb-icon"><Icon name="gear" size={22} /></span><span>Settings</span>
-      </a>
+      {tabLink('inbox')}{tabLink('agents')}
+      <button type="button" className="tb-new" onClick={openNew} aria-label="New agent" title="New agent  N"><Icon name="plus" size={24} /></button>
+      {tabLink('files')}{tabLink('monitor')}
     </nav>
   );
 
-  const listPane = tab === 'agents' ? <Agents selected={route.agent} />
+  const listPane = tab === 'agents' ? <Agents selected={null} />
     : tab === 'settings' ? <Box />
     : tab === 'monitor' ? <Monitor />
-    : tab === 'files' ? <Files agentId={WORKSPACE} cwd={workRoot} desktop={false} />
-    : <Inbox desktop={desktop} onNew={openNew} current={route.agent} />;
-  const titles = { inbox: 'Inbox', agents: 'Agents', monitor: 'Monitor', files: 'Files', settings: 'Settings' } as const;
+    : tab === 'files' ? <Files agentId={WORKSPACE} cwd={workRoot} desktop={desktop} />
+    : <Inbox desktop={desktop} onNew={openNew} asks={asks} onAsked={onAsked} />;
+  // The page's name never changes; what is going on is the line under it (owner, 29 Dec 2026).
+  const heading = (
+    <header className="page-head">
+      <h1 className="page-title">{titles[tab]}</h1>
+      {tab === 'inbox' && anyAgents ? <p className="page-sub">{inboxLine(needs, allAgents.filter((a) => a.status === 'working').length)}</p> : null}
+    </header>
+  );
 
+  const brand = (<>
+    <a className="brand" href="#/inbox" aria-label="CCC, Inbox">
+      <Logo size={28} working={working} waiting={needs > 0} />
+      <span className="brand-name">CCC</span>
+    </a>
+    {/* Reconnects are quiet: only a real outage (8 s+) says anything, and only as a word, never a banner. */}
+    <span className={`conn c-${conn}${syncing && conn !== 'offline' && !demo ? ' syncing' : ''}`} title={conn === 'live' ? (syncing ? 'Updating' : `Connected to ${host}`) : conn === 'offline' ? 'Offline: reconnecting' : 'Connecting'}>
+      {conn === 'offline' ? <><span className="st-dot" /><span className="conn-word">offline</span></> : demo ? (desktop ? 'demo' : null) : syncing ? <><span className="st-dot sync" /><span className="conn-word">updating…</span></> : desktop && conn === 'live' ? <span className="conn-word">{host}</span> : null}
+    </span>
+    {updateReady ? <button className="update-chip" onClick={() => location.reload()} title="A new version of CCC is on the box">Update ready</button> : null}
+  </>);
   const topbar = (
     <header className={`topbar${conn === 'offline' ? ' is-offline' : ''}`}>
-      <a className="brand" href="#/inbox" aria-label="CCC, Inbox">
-        <Logo size={28} working={working} waiting={needs > 0} />
-        <span className="brand-name">CCC</span>
-      </a>
-      {/* Reconnects are quiet: only a real outage (8 s+) says anything, and only as a word, never a banner. */}
-      <span className={`conn c-${conn}${syncing && conn !== 'offline' && !demo ? ' syncing' : ''}`} title={conn === 'live' ? (syncing ? 'Updating' : `Connected to ${host}`) : conn === 'offline' ? 'Offline: reconnecting' : 'Connecting'}>
-        {conn === 'offline' ? <><span className="st-dot" /><span className="conn-word">offline</span></> : demo ? (desktop ? 'demo' : null) : syncing ? <><span className="st-dot sync" /><span className="conn-word">updating…</span></> : desktop && conn === 'live' ? <span className="conn-word">{host}</span> : null}
-      </span>
-      {updateReady ? <button className="update-chip" onClick={() => location.reload()} title="A new version of CCC is on the box">Update ready</button> : null}
+      {brand}
       <PingChip />
       <LimitsBar compact />
       <div className="topbar-actions">
-        {desktop ? <button className="icon-btn" onClick={() => setSheet('palette')} aria-label="Go to (Ctrl K)" title="Go to  ⌘K"><Icon name="search" size={19} /></button> : null}
-        {/* Phone: "New agent" is the pearl pill at the bottom right (thumb zone, docs/VISUAL.md rule 1), not up here. */}
-        {desktop ? <button className="btn primary small new-btn" onClick={openNew} title="New agent  N" aria-label="New agent"><Icon name="plus" size={16} /><span className="new-word">New</span></button> : null}
+        <a className="icon-btn" href="#/settings" onClick={pickTab('settings')} aria-label="Settings" aria-current={tab === 'settings' ? 'page' : undefined}><Icon name="gear" size={21} /></a>
       </div>
     </header>
   );
@@ -237,12 +203,12 @@ export function App() {
       {desktop ? (
         <>
           <aside className="side" inert={desktop && route.agent && !sideOpen ? true : undefined}>
-            {topbar}
-            {tabs}
-            <div className="side-scroll">{listPane}</div>
+            <Sidebar brand={brand} current={route.agent} onNew={openNew} onFind={() => setSheet('palette')}
+              sections={TAB_ORDER.map((t) => ({ id: t, label: titles[t], icon: icons[t], on: !route.agent && tab === t, count: t === 'inbox' ? needs : 0 }))} />
           </aside>
           <main className="main">
-            {route.agent ? <AgentView key={route.agent} id={route.agent} pane={route.pane} desktop /> : <Welcome onNew={openNew} needs={needs} />}
+            {route.agent ? <AgentView key={route.agent} id={route.agent} pane={route.pane} desktop />
+              : <div className={`desk-page t-${tab}`} key={tab}><div className="desk-in">{heading}{listPane}</div></div>}
           </main>
         </>
       ) : route.agent ? (
@@ -250,10 +216,7 @@ export function App() {
       ) : (
         <>
           {topbar}
-          <main className={`main scroll t-${route.tab}`} ref={pageRef}><h1 className="page-title">{titles[route.tab]}</h1>{listPane}</main>
-          {route.tab === 'inbox' || route.tab === 'agents' ? (
-            <button type="button" className={`new-pill ${pillAway ? 'away' : ''}`} onClick={openNew} tabIndex={pillAway ? -1 : undefined} aria-label="New agent" title="New agent  N"><Icon name="plus" size={20} />New agent</button>
-          ) : null}
+          <main className={`main scroll t-${route.tab}`} ref={pageRef}>{heading}{listPane}</main>
           {tabs}
         </>
       )}
@@ -265,76 +228,6 @@ export function App() {
       <ImageViewerHost />
       <Toaster desktop={desktop} />
     </div>
-  );
-}
-
-function Welcome({ onNew, needs }: { onNew: () => void; needs: number }) {
-  const agents = useStore((s) => s.agents);
-  const approvals = useStore(pendingApprovals);
-  const verbosity = useVerbosity();
-  const working = agents.filter((a) => a.status === 'working').length;
-  const awake = agents.filter((a) => a.status !== 'closed').sort(byAttention);
-  const asleep = agents.filter((a) => a.status === 'closed').sort((a, b) => b.lastActive - a.lastActive);
-  const syncingW = useSyncing();
-  if (!agents.length && syncingW) return <div className="board"><Skeleton rows={3} /></div>;
-  if (!agents.length) {
-    return (
-      <div className="welcome">
-        <h1>No agents yet</h1>
-        <p className="muted">Start one: say what it should do and pick a folder.</p>
-        <div className="actions center"><button className="btn primary" onClick={onNew}><Icon name="plus" size={16} />New agent<kbd>N</kbd></button></div>
-      </div>
-    );
-  }
-  return (
-    <div className="board">
-      <header className="board-head">
-        <h1>{needs ? `${needs} waiting on you` : working ? `${working} working` : 'All quiet'}</h1>
-        <p className="muted">{[needs && working && `${working} working`, `${awake.length} awake`, asleep.length && `${asleep.length} asleep`].filter(Boolean).join(' · ')}</p>
-      </header>
-      <div className="tiles">{awake.map((a) => <Tile key={a.id} a={a} waiting={approvals.some((p) => p.agentId === a.id) || !!a.dialog} line={a.unread && a.status === 'idle' ? 'New result' : statusLine(a, approvals)} detail={approvals.find((p) => p.agentId === a.id)?.summary ?? a.dialog?.options.map((o) => o.label).join(' · ')} />)}</div>
-      {asleep.length ? (<>
-        <h2 className="sec-h"><Icon name="moon" size={15} />Asleep <span className="count num">{asleep.length}</span></h2>
-        <div className="tiles small">{asleep.map((a) => <Tile key={a.id} a={a} waiting={false} line={a.lastText ? plain(a.lastText) : 'Asleep'} />)}</div>
-      </>) : null}
-      {verbosity === 'minimal' ? null : <dl className="keys">
-        <div><dt><kbd>⌘K</kbd></dt><dd>Go to anything</dd></div>
-        <div><dt><kbd>1</kbd><kbd>2</kbd><kbd>3</kbd></dt><dd>Allow · Always · Deny</dd></div>
-        <div><dt><kbd>[</kbd><kbd>]</kbd></dt><dd>Previous · next agent</dd></div>
-        <div><dt><kbd>N</kbd></dt><dd>New agent</dd></div>
-      </dl>}
-    </div>
-  );
-}
-
-function Tile({ a, waiting, line, detail }: { a: AgentT; waiting: boolean; line: string; detail?: string }) {
-  const v = useVerbosity();
-  const approvals = useStore(pendingApprovals);
-  const n = approvals.filter((p) => p.agentId === a.id).length;
-  if (v === 'minimal') {
-    return (
-      <button className={`tile mini ${waiting ? 'wait' : ''} st-${a.status}`} onClick={() => go(`agent/${a.id}`)} style={{ ['--h' as string]: agentLook(a.id).hue }}>
-        <Avatar agent={a} size={48} waiting={waiting} />
-        <span className="row-name">{a.name}{a.notify === false ? <span className="muted-glyph" title="Muted" aria-label="Muted"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round"><path d="M6 16V11a6 6 0 019.5-4.9M18 11v5l1.5 2H8M10 20.5h4M4 4l16 16" /></svg></span> : null}</span>
-        {waiting ? <span className="pill p-need">{waitLabel(a) || 'needs you'}</span>
-          : a.status === 'working' ? <span className="pill p-work">working</span>
-          : a.unread ? <span className="pill p-done">new</span>
-          : <span className="faint small">{a.status === 'closed' ? 'asleep' : 'idle'}</span>}
-      </button>
-    );
-  }
-  return (
-    <button className={`tile ${waiting ? 'wait' : ''} st-${a.status}`} onClick={() => go(`agent/${a.id}`)} style={{ ['--h' as string]: agentLook(a.id).hue }}>
-      <span className="tile-top">
-        <Avatar agent={a} size={44} waiting={waiting} />
-        <span className="tile-name">
-          <span className="row-name">{a.name}</span>
-          <span className="faint small trunc">{base(a.cwd)} · {ago(a.lastActive)}</span>
-        </span>
-      </span>
-      <span className={`tile-line ${waiting ? 'wait' : a.unread && a.status === 'idle' ? 'fresh' : ''}`}>{line}</span>
-      {waiting && detail ? <span className="tile-cmd">{detail}</span> : a.lastText && a.status !== 'closed' ? <span className="tile-last">{plain(a.lastText)}</span> : null}
-    </button>
   );
 }
 

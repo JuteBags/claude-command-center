@@ -43,6 +43,13 @@ export function askTitle(a: ApprovalView): string {
   return `Allow ${a.tool}?`;
 }
 
+/** The heading: Claude's own words for the step when it gave some ("Push the release branch?"). The full command stays
+ *  right below it, so the words never stand in for what runs. */
+export function headTitle(a: ApprovalView): string {
+  const words = isCmdTool(a) && typeof a.input?.description === 'string' ? a.input.description.trim().replace(/[.!?…]+$/, '') : '';
+  return words && words.length <= 90 ? `${words}?` : askTitle(a);
+}
+
 /** One line saying what is asked, for a collapsed row: the full command, never cut short here. */
 export function askLine(a: ApprovalView, cwd?: string): string {
   if (a.tool === 'AskUserQuestion') return String(a.input?.questions?.[0]?.question ?? 'A question for you');
@@ -123,7 +130,7 @@ export function ApprovalDecision({ a, agent, of, hotkeys, timeoutSec }: {
   const risky = isRisky(a);
   const tags = a.risk.filter((r) => RISK_LABEL[r]).sort((x, y) => Number(DANGER.includes(y)) - Number(DANGER.includes(x)));
   const [tag, ...moreTags] = tags; // one tag; any others are said in the reason text
-  const reasonText = [isCmdTool(a) && a.input?.description ? String(a.input.description).replace(/([^.!?])$/, '$1.') : null, moreTags.length ? `Also ${moreTags.map((r) => RISK_LABEL[r]).join(', ')}.` : null].filter(Boolean).join(' ');
+  const reasonText = [isCmdTool(a) && a.input?.description && headTitle(a) === askTitle(a) ? String(a.input.description).replace(/([^.!?])$/, '$1.') : null, moreTags.length ? `Also ${moreTags.map((r) => RISK_LABEL[r]).join(', ')}.` : null].filter(Boolean).join(' ');
   const isCmd = CMD.has(a.tool);
   const diff = toolDiff(a.tool, a.input);
   const path = typeof a.input?.file_path === 'string' ? shortPath(a.input.file_path, agent?.cwd) : null;
@@ -144,7 +151,7 @@ export function ApprovalDecision({ a, agent, of, hotkeys, timeoutSec }: {
 
   return (
     <section aria-label={`${a.agentName}: ${askTitle(a)}`} className="flex flex-col gap-3">
-      <Head icon={risky ? <ShieldAlert /> : <ShieldCheck />} title={askTitle(a)} short={foldTitle(a)} of={of} />
+      <Head icon={risky ? <ShieldAlert /> : <ShieldCheck />} title={headTitle(a)} short={foldTitle(a)} of={of} />
 
       <div className="flex max-h-[min(38dvh,340px)] flex-col gap-2 overflow-y-auto">
         {isCmd ? (
@@ -314,7 +321,7 @@ export function QuestionDecision({ a, of }: { a: ApprovalView; of?: string }) {
  * replaced the one answered here, ignores taps for ARRIVE_MS and shows its buttons dimmed meanwhile; after that a tap
  * counts only if the press began on this same decision.
  */
-function Guarded({ id, children }: { id: string; children: React.ReactNode }) {
+export function Guarded({ id, children }: { id: string; children: React.ReactNode }) {
   const g = useRef<DecisionGuard | null>(null);
   if (!g.current) g.current = new DecisionGuard(id, performance.now());
   g.current.show(id, performance.now());
@@ -333,11 +340,11 @@ function Guarded({ id, children }: { id: string; children: React.ReactNode }) {
   );
 }
 
-/** An approval or a question, whichever this is. */
+/** An approval or a question, whichever this is. Keyed by request: the next one never starts with this one's step, ticks or typed reason. */
 export function Decision(props: { a: ApprovalView; agent?: AgentView; of?: string; hotkeys?: boolean; timeoutSec?: number }) {
   return (
     <Guarded id={props.a.id}>
-      {props.a.tool === 'AskUserQuestion' ? <QuestionDecision a={props.a} of={props.of} /> : <ApprovalDecision {...props} />}
+      {props.a.tool === 'AskUserQuestion' ? <QuestionDecision key={props.a.id} a={props.a} of={props.of} /> : <ApprovalDecision key={props.a.id} {...props} />}
     </Guarded>
   );
 }
