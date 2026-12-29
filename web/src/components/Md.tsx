@@ -1,10 +1,10 @@
 // A small, safe Markdown renderer for Claude's replies: React elements only, never HTML strings.
 // Images (![alt](path)) load through the daemon so a reply can show screenshots and plots inline;
 // links to files in the agent's folder open in the Files tab.
-import { Fragment, useState, type ReactNode } from 'react';
+import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react';
 import { api } from '../api.ts';
 import { go } from '../util.ts';
-import { getState } from '../store.ts';
+import { getState, useStore } from '../store.ts';
 import { openArtifact } from './Artifacts.tsx';
 import { CodeBlock } from './Code.tsx';
 import { langOf } from '../highlight.ts';
@@ -152,23 +152,47 @@ export function plain(md: string): string {
     .trim();
 }
 
+/** Waits before a picture that didn't arrive is asked for again. */
+const IMG_WAITS = [1500, 5000, 15000];
 /** An image in a reply. Local paths load through the daemon (owner-only); remote URLs are never fetched
  *  automatically (a reply could use them to track you) and show as a link instead. Tap to view full size. */
 export function Img({ alt, src, base }: { alt: string; src: string; base?: string }) {
-  const [bad, setBad] = useState(false);
+  // 'gone': the box says there is no such file. 'failed': it didn't arrive (a dropped connection, a restart), so it is
+  // tried again: a few times by itself, whenever the connection comes back, and on a tap.
+  const [st, setSt] = useState<'' | 'failed' | 'gone'>('');
+  const [tries, setTries] = useState(0);
+  const conn = useStore((s) => s.conn);
+  const again = () => { setSt(''); setTries((n) => n + 1); };
+  useEffect(() => {
+    if (st !== 'failed' || tries >= IMG_WAITS.length) return;
+    const t = setTimeout(again, IMG_WAITS[tries]);
+    return () => clearTimeout(t);
+  }, [st, tries]);
+  useEffect(() => {
+    if (st !== 'failed') return;
+    window.addEventListener('online', again);
+    return () => window.removeEventListener('online', again);
+  }, [st]);
+  const was = useRef(conn);
+  useEffect(() => { if (conn === 'live' && was.current !== 'live' && st === 'failed') again(); was.current = conn; }, [conn, st]);
   const [tall, setTall] = useState(() => TALL.get(src) ?? false);
   if (/^https?:\/\//i.test(src)) return <a href={src} target="_blank" rel="noopener noreferrer nofollow">{alt || src}</a>;
-  if (!base || bad) return <span className="img-missing" title={src}>Image not found: {alt || src} <span className="faint">({src})</span></span>;
+  if (!base || st === 'gone') return <span className="img-missing" title={src}>Image not found: {alt || src} <span className="faint">({src})</span></span>;
   const file = src.replace(/^file:\/\//, '');
   const url = api.fileUrl(base, file);
   // Chat preview: ~2 device pixels per CSS pixel is sharp on a phone at a fraction of 3x's bytes. The viewer gets a
   // full-size WebP (up to 2400 px wide, never upscaled) instead of the original, often a multi-MB PNG.
   const thumb = api.thumbUrl(base, file, Math.min(900, Math.min(innerWidth, 450) * Math.min(devicePixelRatio || 1, 2)));
   const large = /\.(png|jpe?g|webp|bmp|avif)$/i.test(file) ? api.thumbUrl(base, file, 2400) : url;
+  const failed = () => {
+    setSt('failed');
+    void fetch(thumb, { credentials: 'same-origin' }).then((x) => { void x.body?.cancel(); if (x.status === 404 || x.status === 403) setSt('gone'); }).catch(() => {});
+  };
+  if (st === 'failed') return <button type="button" className="img-retry" onClick={again}>Picture didn’t load. Try again<span className="faint">{alt}</span></button>;
   return (
     <>
       <button type="button" className={tall ? 'md-img tall' : 'md-img'} onClick={() => openImage({ src: large, preview: thumb, alt })} aria-label={`View ${alt || 'image'} full size`}>
-        <img src={thumb} alt={alt} loading="lazy" decoding="async" onError={() => setBad(true)}
+        <img src={thumb} alt={alt} loading="lazy" decoding="async" onError={failed}
           onLoad={(e) => { const i = e.currentTarget; const t = i.naturalHeight > i.naturalWidth * 1.6; TALL.set(src, t); setTall(t); window.dispatchEvent(new Event('ccc:grew')); }} />
         {alt ? <span className="md-img-cap">{alt}</span> : null}
       </button>
