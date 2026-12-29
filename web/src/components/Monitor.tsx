@@ -1,5 +1,5 @@
-// Monitor: a task manager for the machine. What's busy, which agent is using it, and a safe way to stop a
-// runaway process an agent started. Polls every 3 s while on screen; never in the background.
+// Monitor (owner, 29 Dec 2026): links you can open, services, room left; then, one tap in, everything that runs, which
+// agent started it, and a safe way to stop a runaway process. Polls every 3 s while on screen; never in the background.
 import { useEffect, useMemo, useState } from 'react';
 import { api, type Monitor as M, type Proc } from '../api.ts';
 import { getState, toast, useStore } from '../store.ts';
@@ -69,6 +69,8 @@ export function Monitor() {
   const [sort, setSort] = useState<'cpu' | 'mem'>('cpu');
   const [all, setAll] = useState(false);
   const [open, setOpen] = useState<string | null>(null);
+  const [more, setMoreS] = useState(() => sessionStorage.getItem('ccc.mon.more') === '1');
+  const setMore = (v: boolean) => { setMoreS(v); sessionStorage.setItem('ccc.mon.more', v ? '1' : ''); };
   const agents = useStore((s) => s.agents);
   const host = useStore((s) => s.host);
 
@@ -98,17 +100,27 @@ export function Monitor() {
       </p> : null}
       {/* Dev sites agents run: first when the box has previews on, since opening one is a reason to come here. */}
       <Previews />
+      <HostHealth />
       <section aria-labelledby="h-host">
         <HostHeader />
-        {/* A service that is down is news: its chip sits right under the box name, above the numbers. */}
-        <HostHealth />
-        <HostTiles host={host} load={s.load[0] ?? 0} cpus={s.cpus} procs={m.processes.length} fromAgents={m.agents.reduce((n, a) => n + a.procs.length, 0)}
+        <HostTiles host={host} />
+      </section>
+      <ComputersMonitor />
+
+      <button className="wk-row mon-more" aria-expanded={more} onClick={() => setMore(!more)}>
+        <span className="wk-icon"><Icon name="pulse" size={19} /></span>
+        <span className="wk-name"><span>Everything running</span><span className="wk-sub">{m.processes.length} programs, {m.agents.length} agent{m.agents.length === 1 ? '' : 's'}</span></span>
+        <Icon name={more ? 'up' : 'down'} size={16} className="faint" />
+      </button>
+      {more ? <>
+      <section className="mon-rest">
+        <HostTiles part="rest" host={host} load={s.load[0] ?? 0} cpus={s.cpus} procs={m.processes.length} fromAgents={m.agents.reduce((n, a) => n + a.procs.length, 0)}
           net={{ rx: rate(s.netRxBps), tx: rate(s.netTxBps) }} io={{ r: rate(s.diskReadBps), w: rate(s.diskWriteBps) }}
           onProcs={() => document.getElementById('h-mon-proc')?.scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth', block: 'start' })} />
       </section>
 
       <section aria-labelledby="h-mon-agents">
-        <h2 id="h-mon-agents" className="sec-h">Agents <span className="count num">{m.agents.length}</span></h2>
+        <h2 id="h-mon-agents" className="sec-h">Used by agents <span className="count num">{m.agents.length}</span></h2>
         <div className="list">
           {m.agents.map((a) => {
             const ag = agents.find((x) => x.id === a.agentId);
@@ -133,8 +145,6 @@ export function Monitor() {
           {!m.agents.length ? <p className="faint small pad">No agents running.</p> : null}
         </div>
       </section>
-
-      <ComputersMonitor />
 
       {m.gpu.length ? (
         <section aria-labelledby="h-mon-gpu">
@@ -164,7 +174,7 @@ export function Monitor() {
       ) : null}
 
       <section aria-labelledby="h-mon-proc">
-        <h2 id="h-mon-proc" className="sec-h">Processes <span className="count num">{m.processes.length}</span></h2>
+        <h2 id="h-mon-proc" className="sec-h">Every program <span className="count num">{m.processes.length}</span></h2>
         <div className="toolbar">
           <label className="search"><Icon name="search" size={16} /><input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Find a process" aria-label="Find a process" /></label>
           <Segmented label="Sort by" value={sort} onChange={setSort} className="w-auto shrink-0" itemClassName="flex-none px-3" options={[['cpu', 'CPU'], ['mem', 'Memory']] as const} />
@@ -175,6 +185,7 @@ export function Monitor() {
           {!procs.length ? <p className="faint small pad">Nothing matches.</p> : null}
         </div>
       </section>
+      </> : null}
     </div>
   );
 }

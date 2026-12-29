@@ -14,8 +14,10 @@ type Computer = LinksView['computers'][number];
 const when = (t: number) => (ago(t) === 'now' ? 'just now' : `${ago(t)} ago`);
 const openNow = (c: Computer) => (c.online ? (c.info?.projects ?? []).flatMap((p) => p.sessions.filter((s) => s.live).map((s) => ({ ...s, project: p.name }))) : []);
 
+let lastLinks: LinksView | null = null;
 function useLinks() {
-  const [v, setV] = useState<LinksView | null>(null);
+  const [v, setVS] = useState<LinksView | null>(lastLinks);
+  const setV = (x: LinksView) => { lastLinks = x; setVS(x); };
   useEffect(() => {
     const load = () => void api.linkState().then(setV).catch(() => {});
     load();
@@ -23,6 +25,14 @@ function useLinks() {
     return () => window.removeEventListener('ccc:links', load);
   }, []);
   return [v, setV] as const;
+}
+
+/** Computers in one line for the Settings list; null until known. */
+export function useComputersLine(): string | null {
+  const [v] = useLinks();
+  if (!v) return null;
+  const on = v.computers.filter((c) => c.online);
+  return !v.computers.length ? 'None paired' : v.computers.length === 1 ? `${v.computers[0].name}, ${on.length ? 'online' : 'offline'}` : `${v.computers.length} paired, ${on.length} online`;
 }
 
 /** One computer in a list; the whole row opens it. */
@@ -113,9 +123,6 @@ export function ComputersSection() {
   // The code was used (or cancelled) on the box: put it away.
   const count = v?.computers.length ?? 0;
   useEffect(() => { if (code && v && !v.code) setCode(null); }, [v]);
-  // From a laptop message in a chat (#/settings/computers): land on this section, not at the top of Settings.
-  const ready = !!v;
-  useEffect(() => { if (ready && location.hash === '#/settings/computers') document.getElementById('h-comp')?.scrollIntoView({ block: 'start' }); }, [ready]);
   if (!v) return null;
   const shown = v.computers.find((c) => c.id === open);
 

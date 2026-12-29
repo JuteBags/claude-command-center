@@ -3,7 +3,8 @@
 // recorded by CCC, with Open, Pin, Close link and Kill.
 // - Phone: a row shows status, name, port, uptime and RAM; Open stays inline; ⋯ (a real 44 px button) opens a strip
 //   with the full command, pid, start and folder, then Pin, Close link and Hold to kill (far right). One open at a time.
-// - Desktop (≥1024): everything inline, no ⋯.
+// - Desktop: the same row and strip, with more room. Stopping is one step away from Open (owner, 29 Dec 2026).
+// - Monitor: who it is from and who can open it; a request to make one public links to the Inbox, where it is answered.
 // - Kill is honest (VISUAL.md rule 5): "Killing…", then the row turns grey with "note left for <agent>"; on failure
 //   it says so and the strip stays open.
 import { useEffect, useId, useState } from 'react';
@@ -12,6 +13,7 @@ import { api } from '../api.ts';
 import { getState, toast } from '../store.ts';
 import type { AgentNote, PreviewInfo, ProcInfo, ShareAsk } from '../types.ts';
 import { HoldButton } from '@/ui/hold-button';
+import { publicFor } from '@/ui/page-lines';
 import { istClock, PublicMark, ShareAskCard, ShareControl } from './Share.tsx';
 import { Icon } from './Icon.tsx';
 import { openIn, usePreviews } from './Previews.tsx';
@@ -90,7 +92,7 @@ function ProcRow({ r, own, previews, open, onToggle, from, onKilled, onKilledDat
   const meta = running
     // Monitor (all agents) leads with the agent, so a narrow row never cuts it; its own Artifacts tab leaves it out.
     // RAM is its own span: below a 360 px list it is dropped (CSS), never cut mid-number.
-    ? <>{[own ? null : r.agentName, `running ${dur(r.uptimeSec ?? 0)}`].filter(Boolean).join(' · ')}<span className="pr-ram"> · {mb(r.rssKb)}</span>{r.preview?.pinned && r.preview.lastUsed ? ` · last opened ${ago(r.preview.lastUsed)}` : ''}</>
+    ? !own ? <>{r.preview?.share ? `${publicFor(r.preview.share.expiresAt)}, ` : ''}from {agent}{r.preview?.share ? '' : port && previews ? ', only you' : `, running ${dur(r.uptimeSec ?? 0)}`}</> : <>{`running ${dur(r.uptimeSec ?? 0)}`}<span className="pr-ram"> · {mb(r.rssKb)}</span>{r.preview?.pinned && r.preview.lastUsed ? ` · last opened ${ago(r.preview.lastUsed)}` : ''}</>
     : r.status === 'killed'
       ? `stopped ${ago(r.endedAt)} · note left for ${agent}`
       : `exited ${ago(r.endedAt)} · note left for ${agent}`;
@@ -116,11 +118,11 @@ function ProcRow({ r, own, previews, open, onToggle, from, onKilled, onKilledDat
   };
   const canOpen = running && previews && !!port;
   const pinned = !!r.preview?.pinned;
-  const actions = (inline: boolean) => (
+  const actions = (
     <>
       {canOpen ? (
-        <button className={`btn small ${inline ? '' : 'ghost'} pv-btn`} aria-pressed={pinned} disabled={busy === 'pin'} onClick={() => void doPin()} title={pinned ? 'Pinned: never idle-closes. Tap to unpin.' : 'Pin: the link never idle-closes'}>
-          <Pin size={15} className={pinned ? 'pr-pin on' : 'pr-pin'} aria-hidden="true" />{inline ? null : pinned ? 'Pinned' : 'Pin'}
+        <button className="btn small ghost pv-btn" aria-pressed={pinned} disabled={busy === 'pin'} onClick={() => void doPin()} title={pinned ? 'Pinned: never idle-closes. Tap to unpin.' : 'Pin: the link never idle-closes'}>
+          <Pin size={15} className={pinned ? 'pr-pin on' : 'pr-pin'} aria-hidden="true" />{pinned ? 'Pinned' : 'Pin'}
         </button>
       ) : null}
       {r.preview ? <button className="btn small ghost pv-btn" disabled={busy === 'close'} onClick={() => void doClose()}>Close link</button> : null}
@@ -137,26 +139,24 @@ function ProcRow({ r, own, previews, open, onToggle, from, onKilled, onKilledDat
         <span className={`pr-dot s-${r.status}`} aria-hidden="true" />
         <span className="grow min0 pr-text" onClick={onToggle}>
           <span className="pr-title"><b title={r.name}>{r.name.replace(/ :\d+$/, '')}</b>{port ? <span className="pr-port faint small num">:{port}</span> : null}{pinned ? <Pin size={12} className="pr-pin on inline" aria-label="pinned" /> : null}</span>
-          <span className="faint small trunc num">{busy === 'kill' ? 'Killing…' : <>{running && r.preview?.share ? <PublicMark share={r.preview.share} /> : null}{meta}</>}</span>
-          <span className="pr-cmd mono trunc" title={r.command}>{r.command}</span>
+          <span className="faint small trunc num">{busy === 'kill' ? 'Killing…' : <>{own && running && r.preview?.share ? <PublicMark share={r.preview.share} /> : null}{meta}</>}</span>
         </span>
         {canOpen ? (
           <button className="btn small pv-btn" disabled={busy === 'open'} onClick={doOpen} aria-label={`Open ${r.name}`}>{busy === 'open' ? <span className="spin" /> : 'Open'}</button>
         ) : null}
-        <span className="pr-inline">{actions(true)}</span>
         <button className="icon-btn pv-x pr-more" aria-expanded={open} aria-controls={strip} aria-label={`More for ${r.name}`} onClick={onToggle}><Ellipsis size={20} strokeWidth={2.25} aria-hidden /></button>
       </div>
-      {running && r.preview?.ask ? <ShareAskCard ask={r.preview.ask} /> : null}
+      {running && r.preview?.ask ? (own ? <ShareAskCard ask={r.preview.ask} /> : <AskLink ask={r.preview.ask} />) : null}
       <div className="pr-strip" id={strip} hidden={!open}>
         <p className="pr-full mono">{r.command}</p>
-        <p className="faint small num">pid {r.pid} · started {when(r.startedAt)}{r.cwd ? ` · ${home(r.cwd)}` : ''}</p>
+        <p className="faint small num">pid {r.pid} · started {when(r.startedAt)}{running && !own ? ` · running ${dur(r.uptimeSec ?? 0)} · ${mb(r.rssKb)}` : ''}{r.preview?.pinned && r.preview.lastUsed && !own ? ` · last opened ${ago(r.preview.lastUsed)}` : ''}{r.cwd ? ` · ${home(r.cwd)}` : ''}</p>
         {running ? (
           <>
             {canOpen ? (
               <ShareControl previewId={r.preview?.id ?? null} name={r.name} share={r.preview?.share}
                 ensurePreview={async () => (await api.addPreview({ agent: r.agentId, port })).id} />
             ) : null}
-            <div className="pr-acts">{actions(false)}</div>
+            <div className="pr-acts">{actions}</div>
             <p className="faint small">Kill stops it{r.preview?.share ? ' and turns its public link off' : ''}. {agent} gets a note the next time it's messaged.</p>
           </>
         ) : r.endedBy ? <p className="faint small">Stopped by {r.endedBy}.</p> : <p className="faint small">It exited by itself: first seen gone at {r.endedAt ? new Date(r.endedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : 'the last check'} (CCC didn't stop it).</p>}
@@ -184,6 +184,9 @@ export function OwnerPreviews({ procIds, attached, empty = null }: { procIds: Se
   return <>{mine.map((p) => <OwnerRow key={p.id} p={p} ask={v.asks?.find((a) => a.previewId === p.id) ?? null} open={open === p.id} onToggle={() => setOpen(open === p.id ? null : p.id)} />)}</>;
 }
 
+/** In Monitor a request to go public is a line that leads to the Inbox, where every decision is made. */
+const AskLink = ({ ask }: { ask: ShareAsk }) => <a className="pr-ask" href="#/inbox" title={ask.why}>Asks to go public. Answer in Inbox</a>;
+
 function OwnerRow({ p, ask, open, onToggle }: { p: PreviewInfo; ask: ShareAsk | null; open: boolean; onToggle: () => void }) {
   const strip = useId();
   const title = p.agentName ?? (p.name.startsWith('port ') ? 'Port' : p.name);
@@ -195,18 +198,14 @@ function OwnerRow({ p, ask, open, onToggle }: { p: PreviewInfo; ask: ShareAsk | 
         <span className="pr-dot s-running" aria-hidden="true" />
         <span className="grow min0 pr-text" onClick={onToggle}>
           <span className="pr-title"><b title={p.name}>{title}</b><span className="pr-port faint small num">:{p.port}</span>{p.pinned ? <Pin size={12} className="pr-pin on inline" aria-label="pinned" /> : null}</span>
-          <span className="faint small trunc">{p.share ? <PublicMark share={p.share} /> : null}added by you{p.lastUsed ? ` · last opened ${ago(p.lastUsed)}` : ''}</span>
+          <span className="faint small trunc">{p.share ? `${publicFor(p.share.expiresAt)}, added by you` : 'added by you, only you'}</span>
         </span>
         <button className="btn small pv-btn" onClick={() => void openIn(async () => p.id)} aria-label={`Open ${p.name}`}>Open</button>
-        <span className="pr-inline">
-          <button className="btn small pv-btn" aria-pressed={!!p.pinned} onClick={pin} title={p.pinned ? 'Pinned: never idle-closes. Tap to unpin.' : 'Pin: the link never idle-closes'}><Pin size={15} className={p.pinned ? 'pr-pin on' : 'pr-pin'} aria-hidden="true" /></button>
-          <button className="btn small ghost pv-btn" onClick={close}>Close link</button>
-        </span>
         <button className="icon-btn pv-x pr-more" aria-expanded={open} aria-controls={strip} aria-label={`More for ${p.name}`} onClick={onToggle}><Ellipsis size={20} strokeWidth={2.25} aria-hidden /></button>
       </div>
-      {ask ? <ShareAskCard ask={ask} /> : null}
+      {ask ? <AskLink ask={ask} /> : null}
       <div className="pr-strip" id={strip} hidden={!open}>
-        <p className="faint small">Added by hand: CCC didn't record the process behind port {p.port}, so it can't stop it. Closing the link leaves the process running.</p>
+        <p className="faint small">Added by hand: CCC didn't record the process behind port {p.port}, so it can't stop it. Closing the link leaves the process running.{p.lastUsed ? ` Last opened ${ago(p.lastUsed)}.` : ''}</p>
         <ShareControl previewId={p.id} name={p.name} share={p.share} ensurePreview={async () => p.id} />
         <div className="pr-acts">
           <button className="btn small ghost pv-btn" aria-pressed={!!p.pinned} onClick={pin}><Pin size={15} className={p.pinned ? 'pr-pin on' : 'pr-pin'} aria-hidden="true" />{p.pinned ? 'Pinned' : 'Pin'}</button>

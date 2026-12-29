@@ -1,6 +1,6 @@
 import { flushSync } from 'react-dom';
 // The shell. Phone: one region at a time, bottom tabs. Desktop: list beside the open agent.
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { slide, useSideSwipe, type SwipeDir } from './swipe.ts';
 import { api } from './api.ts';
 import { pendingApprovals, useStore } from './store.ts';
@@ -10,7 +10,7 @@ import { AgentView } from './components/AgentView.tsx';
 import { hotkeyTarget } from './components/Cards.tsx';
 import { ARRIVE_MS } from '@/ui/guard';
 import { Agents } from './components/Agents.tsx';
-import { Box } from './components/Box.tsx';
+import { Box, settingsTitle } from './components/Box.tsx';
 import { PingChip } from './components/Ping.tsx';
 import { Icon } from './components/Icon.tsx';
 import { Inbox } from './components/Inbox.tsx';
@@ -18,11 +18,13 @@ import { NewAgent } from '@/ui/new-agent';
 import { useSideOpen } from '@/ui/side';
 import { Sidebar } from '@/ui/sidebar';
 import { inboxLine } from '@/ui/deck-order';
+import { agentsLine, monitorLine } from '@/ui/page-lines';
 import { AdoptSession } from '@/ui/adopt-session';
 import { Palette } from './components/Palette.tsx';
 import { PasskeyNudge, SignInGate } from './components/SignIn.tsx';
 import { Logo, setBadge } from './components/Logo.tsx';
 import { Files } from './components/Files.tsx';
+import { Made } from './components/Made.tsx';
 import { Monitor } from './components/Monitor.tsx';
 import { LimitsBar } from './components/Usage.tsx';
 import { ArtifactViewer } from './components/Artifacts.tsx';
@@ -66,6 +68,7 @@ export function App() {
     h();
     return () => { window.removeEventListener('ccc:adopt', f); window.removeEventListener('hashchange', h); };
   }, []);
+  const machine = useStore((s) => s.host);
   const tab = route.tab;
   const pickTab = (t: typeof tab) => (e: React.MouseEvent) => {
     // Phone: the page slides sideways to the new tab (left for a tab to the right, right for one to the left),
@@ -85,6 +88,16 @@ export function App() {
     const i = TAB_ORDER.indexOf(route.tab) + (d === 'left' ? 1 : -1);
     if (i >= 0 && i < TAB_ORDER.length) slideToTab(TAB_ORDER[i]);
   }, [route.tab]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Each page keeps its place: open a setting and come back to where you were; a page inside starts at its top.
+  const spots = useRef<Record<string, number>>({});
+  const here = `${route.tab}/${route.sub ?? ''}`;
+  useLayoutEffect(() => {
+    const el = pageRef.current; if (!el) return;
+    el.scrollTop = route.sub ? 0 : spots.current[here] ?? 0;
+    const f = () => { spots.current[here] = el.scrollTop; };
+    el.addEventListener('scroll', f, { passive: true });
+    return () => el.removeEventListener('scroll', f);
+  }, [here, desktop, route.agent]); // eslint-disable-line react-hooks/exhaustive-deps
   useSideSwipe(pageRef, onPageSwipe, !desktop && !route.agent);
   // Inside an agent: swipe to the next/previous awake agent (pinned first, then by name, so the order stays put).
   const agentRef = useRef<HTMLElement>(null);
@@ -152,16 +165,25 @@ export function App() {
     </nav>
   );
 
+  const browsing = tab === 'files' && route.sub === 'all';
   const listPane = tab === 'agents' ? <Agents selected={null} />
-    : tab === 'settings' ? <Box />
+    : tab === 'settings' ? <Box sub={route.sub} desktop={desktop} />
     : tab === 'monitor' ? <Monitor />
-    : tab === 'files' ? <Files agentId={WORKSPACE} cwd={workRoot} desktop={desktop} />
+    : tab === 'files' ? (browsing ? <Files agentId={WORKSPACE} cwd={workRoot} desktop={desktop} /> : <Made />)
     : <Inbox desktop={desktop} onNew={openNew} asks={asks} onAsked={onAsked} />;
   // The page's name never changes; what is going on is the line under it (owner, 29 Dec 2026).
+  // A page inside Settings or Files has its own name, with the way back above it.
+  const inside = browsing ? 'All files' : tab === 'settings' && !desktop ? settingsTitle(route.sub) : null;
+  const awake = allAgents.filter((a) => a.status !== 'closed').length;
+  const line = tab === 'inbox' ? (anyAgents ? inboxLine(needs, allAgents.filter((a) => a.status === 'working').length) : '')
+    : tab === 'agents' ? agentsLine(awake, allAgents.length - awake)
+    : tab === 'monitor' ? monitorLine(machine)
+    : tab === 'files' ? 'What your agents made, newest first.' : 'Each line shows what it is set to now.';
   const heading = (
     <header className="page-head">
-      <h1 className="page-title">{titles[tab]}</h1>
-      {tab === 'inbox' && anyAgents ? <p className="page-sub">{inboxLine(needs, allAgents.filter((a) => a.status === 'working').length)}</p> : null}
+      {inside ? <a className="page-back" href={`#/${tab}`}><Icon name="back" size={17} />{titles[tab]}</a> : null}
+      <h1 className="page-title">{inside ?? titles[tab]}</h1>
+      {!inside && line ? <p className="page-sub">{line}</p> : null}
     </header>
   );
 
@@ -208,7 +230,7 @@ export function App() {
           </aside>
           <main className="main">
             {route.agent ? <AgentView key={route.agent} id={route.agent} pane={route.pane} desktop />
-              : <div className={`desk-page t-${tab}`} key={tab}><div className="desk-in">{heading}{listPane}</div></div>}
+              : <div className={`desk-page t-${tab === 'files' && !browsing ? 'made' : tab}`} key={`${tab}${browsing}`}><div className="desk-in">{heading}{listPane}</div></div>}
           </main>
         </>
       ) : route.agent ? (
@@ -216,7 +238,7 @@ export function App() {
       ) : (
         <>
           {topbar}
-          <main className={`main scroll t-${route.tab}`} ref={pageRef}>{heading}{listPane}</main>
+          <main className={`main scroll t-${tab === 'files' && !browsing ? 'made' : tab}`} ref={pageRef}>{heading}{listPane}</main>
           {tabs}
         </>
       )}
