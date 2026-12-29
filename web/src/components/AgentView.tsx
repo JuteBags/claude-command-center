@@ -41,6 +41,8 @@ const besideNow = (): Beside => { const v = localStorage.getItem('ccc.beside'); 
 function splitLayout() {
   try { const l = JSON.parse(localStorage.getItem('ccc.splitLayout') ?? ''); return l && typeof l.main === 'number' && typeof l.term === 'number' ? l : undefined; } catch { return undefined; }
 }
+/** The width dragged for Work, in percent; null: the default. */
+function workWidth() { const n = Number(localStorage.getItem('ccc.workWidth')); return n > 5 && n < 80 ? n : null; }
 
 export function AgentView({ id, pane, desktop }: { id: string; pane: Pane; desktop: boolean }) {
   const syncing = useSyncing();
@@ -172,7 +174,7 @@ export function AgentView({ id, pane, desktop }: { id: string; pane: Pane; deskt
       {/* Chat | terminal, with a drag handle between them (shadcn Resizable = react-resizable-panels). One tree either way,
           so opening or closing the terminal never remounts the chat (its scroll and the composer text stay). The split
           is remembered, and the terminal keeps at least ~MIN_COLS columns. */}
-      <Group orientation="horizontal" className="agent-body" onLayoutChanged={(l) => { if (showSplit) localStorage.setItem('ccc.splitLayout', JSON.stringify(l)); }}>
+      <Group orientation="horizontal" className="agent-body" onLayoutChanged={(l) => { if (showSplit) localStorage.setItem('ccc.splitLayout', JSON.stringify(l)); else if (showWork && l.work) localStorage.setItem('ccc.workWidth', String(l.work)); }}>
         <Panel id="main" minSize={showSplit || showWork ? '420px' : undefined} className="agent-panel">
           <div className="agent-main">
             {pane === 'terminal' && !showSplit
@@ -194,7 +196,7 @@ export function AgentView({ id, pane, desktop }: { id: string; pane: Pane; deskt
         </Panel>
         {showSplit || showWork ? <Separator className="split-sep" /> : null}
         {showWork ? (
-          <Panel id="work" minSize="280px" maxSize="480px" defaultSize="340px" className="agent-panel">
+          <Panel id="work" minSize="280px" maxSize="480px" defaultSize={workWidth() ? `${workWidth()}%` : '340px'} className="agent-panel">
             <Work beside agentId={agent.id} cwd={agent.cwd} arts={arts} files={files} loading={!chat} desktop />
           </Panel>
         ) : null}

@@ -25,6 +25,19 @@ const DEMO_SESSIONS: SessionInfo[] = [
   { id: 's2', current: false, how: 'code', passkey: null, device: 'Windows laptop', ua: null, ip: '100.64.0.9', createdAt: Date.now() - 3 * 864e5, lastSeen: Date.now() - 5 * 36e5, expiresAt: Date.now() + 27 * 864e5 },
 ];
 
+/** Security in one line for the Settings list; null when it does not apply (no public address) or is not known yet. */
+let lastLine: string | null = null; // kept, so the list paints whole when you come back to it
+export function useSecurityLine(): string | null {
+  const [line, setLineS] = useState<string | null>(lastLine);
+  useEffect(() => {
+    const setLine = (t: string) => { lastLine = t; setLineS(t); };
+    const say = (k: number, s: number) => setLine(`${k} passkey${k === 1 ? '' : 's'}, ${s} device${s === 1 ? '' : 's'} signed in`);
+    if (isDemo()) { say(DEMO_KEYS.length, DEMO_SESSIONS.length); return; }
+    void authStatus().then(async (st) => { if (!st) return; const [k, s] = await Promise.all([listPasskeys().catch(() => []), listSessions().catch(() => [])]); say(k.length, s.length); }).catch(() => {});
+  }, []);
+  return line;
+}
+
 export function SecuritySection() {
   const [st, setSt] = useState<AuthStatus | null>(null);
   const [keys, setKeys] = useState<Passkey[] | null>(null);

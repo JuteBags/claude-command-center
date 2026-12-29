@@ -1,4 +1,5 @@
-// The box: is the machine healthy, are notifications on, which rules guard the agents, what happened.
+// Settings (owner, 29 Dec 2026): a list where every line shows what it is set to now, and one page per line
+// (#/settings/<page>). Also the parts of the machine Monitor shares: its name, its services, its meters.
 import { useEffect, useState } from 'react';
 import { api } from '../api.ts';
 import { pingTone, usePing } from './Ping.tsx';
@@ -8,9 +9,11 @@ import type { AuditRow } from '../types.ts';
 import { ago, bytes, setSolidChrome, useSolidChrome, setVerbosity, setVoiceCap, setVoiceSilence, shortPath, useVerbosity, useVoiceCap, useVoiceSilence } from '../util.ts';
 import { CAP_CHOICES, SILENCE_CHOICES } from '../silence.ts';
 import { Icon } from './Icon.tsx';
-import { SecuritySection } from './Security.tsx';
-import { ComputersSection } from './Computers.tsx';
-import { LimitsBar } from './Usage.tsx';
+import { SecuritySection, useSecurityLine } from './Security.tsx';
+import { ComputersSection, useComputersLine } from './Computers.tsx';
+import { limitTone, LimitsBar, Ring } from './Usage.tsx';
+import { Clock, Eye, History, Layers, Wifi } from 'lucide-react';
+import { serviceName } from '@/ui/page-lines';
 import { Segmented } from '@/ui/segmented';
 import { ListSkeleton, TilesSkeleton } from '@/ui/skeleton';
 
@@ -29,12 +32,16 @@ function Meter({ label, value, max, text, sub }: { label: string; value: number;
 const fmtUptime = (s: number) => (s > 86400 ? `${Math.floor(s / 86400)}d ${Math.floor((s % 86400) / 3600)}h` : `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m`);
 
 /** "Add to home screen": the app is a web app; installed, it opens full screen like a native one. */
-function InstallSection() {
+function useInstall() {
   const [prompt, setPrompt] = useState<any>(() => (window as any).__cccInstall ?? null);
   useEffect(() => { const f = () => setPrompt((window as any).__cccInstall ?? null); window.addEventListener('ccc:installable', f); return () => window.removeEventListener('ccc:installable', f); }, []);
   const standalone = matchMedia('(display-mode: standalone)').matches || (navigator as any).standalone;
   const ios = /iPhone|iPad/i.test(navigator.userAgent);
-  if (standalone || (!prompt && !ios)) return null;
+  return { can: !standalone && (!!prompt || ios), prompt, setPrompt, ios };
+}
+function InstallSection() {
+  const { can, prompt, setPrompt, ios } = useInstall();
+  if (!can) return <p className="muted pad">CCC is already installed here, or this browser can’t install it.</p>;
   return (
     <section aria-labelledby="h-install">
       <h2 id="h-install" className="sec-h">Install</h2>
@@ -165,16 +172,20 @@ export function HostHeader() {
   );
 }
 
-/** The box's health checks (services it pings), as chips. */
+/** The services this machine pings, one row each: answering, or not (amber: worth a look, nothing is lost). */
 export function HostHealth() {
   const host = useStore((s) => s.host);
   if (!host?.health.length) return null;
   return (
-    <div className="health">
-      {host.health.map((h) => (
-        <span key={h.name} className={`health-item ${h.ok ? 'ok' : 'down'}`}><span className="st-dot" />{h.name}<span className="faint num">{h.ok ? `${h.ms} ms` : 'down'}</span></span>
-      ))}
-    </div>
+    <section aria-labelledby="h-serv">
+      <h2 id="h-serv" className="sec-h">Services</h2>
+      <div className="wk-list">
+        {[...host.health].sort((a, b) => Number(a.ok) - Number(b.ok)).map((h) => (
+          <div key={h.name} className="wk-row serv"><i className={`serv-dot ${h.ok ? 'ok' : 'down'}`} aria-hidden="true" />
+            <span className="wk-name"><span className="trunc">{serviceName(h.name)}<span className="wk-port num">{h.name.slice(serviceName(h.name).length)}</span></span><span className="wk-sub num">{h.ok ? `Answers in ${h.ms} ms` : 'Not answering'}</span></span></div>
+        ))}
+      </div>
+    </section>
   );
 }
 
@@ -212,136 +223,219 @@ function UsageSection() {
   );
 }
 
-export function Box() {
-  const host = useStore((s) => s.host);
-  const cfg = useStore((s) => s.config);
-  const agents = useStore((s) => s.agents);
-  const [push, setPush] = useState<PushStatus | null>(null);
-  const [rules, setRules] = useState<{ allow: string[]; ask: string[]; deny: string[] } | null>(null);
-  const [audit, setAudit] = useState<AuditRow[] | null>(null);
-  const [ruleTab, setRuleTab] = useState<'deny' | 'ask' | 'allow'>('deny');
+const cap1 = (x: string) => x[0].toUpperCase() + x.slice(1);
+const thisDevice = <> This device only.</>;
+
+function DetailSection() {
   const verbosity = useVerbosity();
-  const silence = useVoiceSilence();
-  const cap = useVoiceCap();
-  const solid = useSolidChrome();
-
-  useEffect(() => {
-    void pushStatus().then(setPush).catch(() => setPush('unsupported'));
-    void api.rules().then((r) => setRules(r.user ?? { allow: [], ask: [], deny: [] })).catch(() => setRules(null));
-    void api.audit().then(setAudit).catch(() => setAudit([]));
-  }, []);
-  const names = new Map(agents.map((a) => [a.id, a.name]));
-
   return (
-    <div className="box">
-      <UsageSection />
+    <section aria-labelledby="h-detail">
+      <h2 id="h-detail" className="sec-h">Detail</h2>
+      <div className="card">
+        <Segmented label="How much detail" value={verbosity} onChange={setVerbosity} options={(['minimal', 'normal', 'detailed'] as const).map((x) => [x, cap1(x)] as const)} />
+        <p className="faint small">
+          {verbosity === 'minimal' ? 'One line each, and one request at a time. Open an agent for the rest.'
+            : verbosity === 'normal' ? 'A little more of each reply and request.'
+            : 'Full commands, diffs and replies everywhere.'}{thisDevice}
+        </p>
+      </div>
+    </section>
+  );
+}
 
-      <ConnectionSection />
-        <section aria-labelledby="h-display">
-        <h2 id="h-display" className="sec-h">Display</h2>
-        <div className="card">
-          <p>Detail</p>
-          <Segmented label="How much detail" value={verbosity} onChange={setVerbosity}
-            options={(['minimal', 'normal', 'detailed'] as const).map((x) => [x, x[0].toUpperCase() + x.slice(1)] as const)} />
-          <p className="faint small">
-            {verbosity === 'minimal' ? 'Counts and badges only. Open an agent for the detail.'
-              : verbosity === 'normal' ? 'One line per request, with Allow and Deny right there.'
-              : 'Full commands, diffs and replies everywhere.'}
-            {' '}This device only.
-          </p>
-          <p>Bars</p>
-          <Segmented label="Top and bottom bars" value={solid ? 'solid' : 'glass'} onChange={(v) => setSolidChrome(v === 'solid')}
-            options={[['glass', 'Frosted glass'], ['solid', 'Solid']] as const} />
-          <p className="faint small">Solid bars are easier to read in bright light and lighter on older phones. This device only.</p>
+function BarsSection() {
+  const solid = useSolidChrome();
+  return (
+    <section aria-labelledby="h-bars">
+      <h2 id="h-bars" className="sec-h">Bars</h2>
+      <div className="card">
+        <Segmented label="Top and bottom bars" value={solid ? 'solid' : 'glass'} onChange={(v) => setSolidChrome(v === 'solid')} options={[['glass', 'Frosted glass'], ['solid', 'Solid']] as const} />
+        <p className="faint small">Solid bars are easier to read in bright light and lighter on older phones.{thisDevice}</p>
+      </div>
+    </section>
+  );
+}
+
+function VoiceSection() {
+  const silence = useVoiceSilence(), cap = useVoiceCap();
+  return (
+    <section aria-labelledby="h-voice">
+      <h2 id="h-voice" className="sec-h">Voice notes</h2>
+      <div className="card">
+        <p>Stop after silence</p>
+        <Segmented label="Stop a voice note after this much silence" value={silence} onChange={setVoiceSilence} options={SILENCE_CHOICES.map((x) => [x, x ? `${x} s` : 'Off'] as const)} />
+        <p className="faint small">{silence ? `Once you've spoken, ${silence} s of quiet stops the note. Its words wait in the box, unsent.` : 'Notes run until you tap Stop or Send.'}</p>
+        <p>Longest note</p>
+        <Segmented label="Longest voice note" value={cap} onChange={setVoiceCap} options={CAP_CHOICES.map((x) => [x, `${x} min`] as const)} />
+        <p className="faint small">The bar counts down for the last 15 s, then stops and keeps the words in the box, unsent.{thisDevice}</p>
+      </div>
+    </section>
+  );
+}
+
+function usePush() {
+  const [push, setPush] = useState<PushStatus | null>(null);
+  useEffect(() => { void pushStatus().then(setPush).catch(() => setPush('unsupported')); }, []);
+  return [push, setPush] as const;
+}
+const pushWords = (push: PushStatus | null) => (!push ? '' : push === 'on' ? 'On for this device'
+  : push === 'denied' ? 'Blocked in browser settings'
+  : push === 'off' && typeof Notification !== 'undefined' && Notification.permission === 'granted' ? 'On while the app is open'
+  : push === 'unsupported' ? 'Not available here' : 'Off for this device');
+
+function AlertsSection() {
+  const [push, setPush] = usePush();
+  return (
+    <section aria-labelledby="h-notify">
+      <h2 id="h-notify" className="sec-h">Alerts</h2>
+      <div className="card setting">
+        <Icon name="bell" size={20} />
+        <div className="grow">
+          <p>{pushWords(push)}</p>
+          <p className="faint small">{push === 'unsupported' ? 'Needs https (or localhost); on iPhone, add to Home Screen first.' : 'Never for the agent you are looking at.'}</p>
         </div>
-      </section>
-
-      <AwaySection />
-
-      {cfg?.voice ? <section aria-labelledby="h-voice">
-        <h2 id="h-voice" className="sec-h">Voice notes</h2>
-        <div className="card">
-          <p>Stop after silence</p>
-          <Segmented label="Stop a voice note after this much silence" value={silence} onChange={setVoiceSilence}
-            options={SILENCE_CHOICES.map((x) => [x, x ? `${x} s` : 'Off'] as const)} />
-          <p className="faint small">
-            {silence ? `Once you've spoken, ${silence} s of quiet stops the note. Its words wait in the box, unsent.` : 'Notes run until you tap Stop or Send.'}
-          </p>
-          <p>Longest note</p>
-          <Segmented label="Longest voice note" value={cap} onChange={setVoiceCap}
-            options={CAP_CHOICES.map((x) => [x, `${x} min`] as const)} />
-          <p className="faint small">
-            The bar counts down for the last 15 s, then stops and keeps the words in the box, unsent. This device only.
-          </p>
-        </div>
-      </section> : null}
-
-      <section aria-labelledby="h-notify">
-        <h2 id="h-notify" className="sec-h">Notifications</h2>
-        <div className="card setting">
-          <Icon name="bell" size={20} />
-          <div className="grow">
-            <p>{push === 'on' ? 'On for this device'
-              : push === 'denied' ? 'Blocked in browser settings'
-              : push === 'off' && typeof Notification !== 'undefined' && Notification.permission === 'granted' ? 'On while the app is open'
-              : push === 'unsupported' ? 'Not available here' : 'Off for this device'}</p>
-            <p className="faint small">
-              {push === 'unsupported' ? 'Needs https (or localhost); on iPhone, add to Home Screen first.' : 'Never for the agent you are looking at.'}
-            </p>
+        {push === 'on' ? (
+          <div className="actions tight">
+            <button className="btn small" onClick={() => void api.pushTest()}>Test</button>
+            <button className="btn small ghost" onClick={() => void disablePush().then(() => setPush('off'))}>Turn off</button>
           </div>
-          {push === 'on' ? (
-            <div className="actions tight">
-              <button className="btn small" onClick={() => void api.pushTest()}>Test</button>
-              <button className="btn small ghost" onClick={() => void disablePush().then(() => setPush('off'))}>Turn off</button>
+        ) : push === 'off' ? <button className="btn small primary" onClick={() => void enablePush().then(() => pushStatus().then(setPush))}>Turn on</button> : null}
+      </div>
+      <div className="card switches-card"><NotifyKinds /></div>
+    </section>
+  );
+}
+
+type Rules = { allow: string[]; ask: string[]; deny: string[] };
+function useRules() {
+  const [rules, setRules] = useState<Rules | null | undefined>(undefined);
+  useEffect(() => { void api.rules().then((r) => setRules(r.user ?? { allow: [], ask: [], deny: [] })).catch(() => setRules(null)); }, []);
+  return rules;
+}
+function RulesSection() {
+  const rules = useRules();
+  const [ruleTab, setRuleTab] = useState<'deny' | 'ask' | 'allow'>('deny');
+  return (
+    <section aria-labelledby="h-rules">
+      <h2 id="h-rules" className="sec-h">Rules</h2>
+      <div className="card">
+        <div className="seg" role="tablist" aria-label="Rule list">
+          {(['deny', 'ask', 'allow'] as const).map((k) => (
+            <button key={k} role="tab" aria-selected={ruleTab === k} className={`r-${k}`} onClick={() => setRuleTab(k)}>
+              {k === 'deny' ? 'Never' : k === 'ask' ? 'Ask first' : 'Always'}<span className="num faint"> {rules?.[k].length ?? 0}</span>
+            </button>
+          ))}
+        </div>
+        {rules ? (
+          rules[ruleTab].length ? <ul className="rules">{rules[ruleTab].map((r) => <li key={r}><code>{r}</code></li>)}</ul> : <p className="faint small pad">None.</p>
+        ) : <p className="faint small pad">{rules === null ? 'Could not read your settings.' : 'Reading your Claude settings…'}</p>}
+        <p className="faint small pad">Edit these in Claude’s own settings; CCC only reads them. Bypass skips the “Ask first” list.</p>
+      </div>
+    </section>
+  );
+}
+
+function useAudit() {
+  const [audit, setAudit] = useState<AuditRow[] | null>(null);
+  useEffect(() => { void api.audit().then(setAudit).catch(() => setAudit([])); }, []);
+  return audit;
+}
+const did = (r: AuditRow) => r.action.replace(/[:_]/g, ' ');
+function AuditSection() {
+  const audit = useAudit();
+  const agents = useStore((s) => s.agents);
+  const names = new Map(agents.map((a) => [a.id, a.name]));
+  return (
+    <section aria-labelledby="h-audit">
+      <h2 id="h-audit" className="sec-h">Recent actions</h2>
+      {audit?.length ? (
+        <div className="list audit">
+          {audit.slice(0, 30).map((r) => (
+            <div key={r.id} className="audit-row">
+              <span className="audit-what">{did(r)}</span>
+              <span className="muted trunc">{r.agent_id ? names.get(r.agent_id) ?? r.agent_id.slice(0, 6) : ''}</span>
+              <span className="faint num small">{ago(r.ts)}</span>
             </div>
-          ) : push === 'off' ? <button className="btn small primary" onClick={() => void enablePush().then(() => pushStatus().then(setPush))}>Turn on</button> : null}
+          ))}
         </div>
-        <div className="card switches-card"><NotifyKinds /></div>
-      </section>
+      ) : audit ? <p className="faint small">Nothing yet. Answers, wakes and closes will be listed here.</p> : <ListSkeleton rows={3} label="Loading the activity" />}
+    </section>
+  );
+}
 
-      <UpdateSection />
+const PAGES: Record<string, { title: string; page: () => React.ReactNode }> = {
+  usage: { title: 'Plan usage', page: () => <UsageSection /> },
+  alerts: { title: 'Alerts', page: () => <AlertsSection /> },
+  away: { title: 'When you’re away', page: () => <AwaySection /> },
+  voice: { title: 'Voice notes', page: () => <VoiceSection /> },
+  detail: { title: 'Detail', page: () => <DetailSection /> },
+  bars: { title: 'Bars', page: () => <BarsSection /> },
+  connection: { title: 'Connection', page: () => <ConnectionSection /> },
+  install: { title: 'Install', page: () => <InstallSection /> },
+  computers: { title: 'Computers', page: () => <ComputersSection /> },
+  security: { title: 'Security', page: () => <SecuritySection /> },
+  rules: { title: 'Rules', page: () => <RulesSection /> },
+  activity: { title: 'Recent actions', page: () => <AuditSection /> },
+  updates: { title: 'Updates', page: () => <UpdateSection /> },
+};
+/** The name of a page inside Settings; null when there is no such page. */
+export const settingsTitle = (sub: string | null) => (sub && Object.hasOwn(PAGES, sub) ? PAGES[sub].title : null);
 
-      <InstallSection />
+function Row({ id, icon, value, on }: { id: string; icon: React.ReactNode; value?: string | null; on: boolean }) {
+  return (
+    <a className={`wk-row set-row ${on ? 'sel' : ''}`} href={`#/settings/${id}`} aria-current={on ? 'page' : undefined}>
+      <span className="set-ic">{typeof icon === 'string' ? <Icon name={icon} size={21} /> : icon}</span>
+      <span className="wk-name"><span className="trunc">{PAGES[id].title}</span><span className="wk-sub trunc">{value || '\u00a0'}</span></span>
+      <Icon name="next" size={16} className="faint set-go" />
+    </a>
+  );
+}
 
-      <ComputersSection />
-
-      <SecuritySection />
-
-      <section aria-labelledby="h-rules">
-        <h2 id="h-rules" className="sec-h">Rules<span className="faint small"> · your Claude settings</span></h2>
-        <div className="card">
-          <div className="seg" role="tablist" aria-label="Rule list">
-            {(['deny', 'ask', 'allow'] as const).map((k) => (
-              <button key={k} role="tab" aria-selected={ruleTab === k} className={`r-${k}`} onClick={() => setRuleTab(k)}>
-                {k === 'deny' ? 'Never' : k === 'ask' ? 'Ask first' : 'Always'}<span className="num faint"> {rules?.[k].length ?? 0}</span>
-              </button>
-            ))}
-          </div>
-          {rules ? (
-            rules[ruleTab].length ? <ul className="rules">{rules[ruleTab].map((r) => <li key={r}><code>{r}</code></li>)}</ul>
-              : <p className="faint small pad">None.</p>
-          ) : <p className="faint small pad">Could not read your settings.</p>}
-          <p className="faint small pad">Edit these in Claude’s own settings; CCC only reads them. Bypass skips the “Ask first” list.</p>
-        </div>
-      </section>
-
-      <section aria-labelledby="h-audit">
-        <h2 id="h-audit" className="sec-h">Recent actions</h2>
-        {audit?.length ? (
-          <div className="list audit">
-            {audit.slice(0, 30).map((r) => (
-              <div key={r.id} className="audit-row">
-                <span className="audit-what">{r.action.replace(/[:_]/g, ' ')}</span>
-                <span className="muted trunc">{r.agent_id ? names.get(r.agent_id) ?? r.agent_id.slice(0, 6) : ''}</span>
-                <span className="faint num small">{ago(r.ts)}</span>
-              </div>
-            ))}
-          </div>
-        ) : audit ? <p className="faint small">Nothing yet. Answers, wakes and closes will be listed here.</p> : <ListSkeleton rows={3} label="Loading the activity" />}
-        {cfg ? <p className="faint small foot">Backend {cfg.backend} · new agents in {shortPath(cfg.workRoot)}</p> : null}
-      </section>
+/** Settings as a list: every line shows what it is set to now; a tap opens it. */
+function Index({ current }: { current: string | null }) {
+  const cfg = useStore((s) => s.config), limits = useStore((s) => s.limits), link = useStore((s) => s.link);
+  const [push] = usePush();
+  const rules = useRules(), audit = useAudit();
+  const verbosity = useVerbosity(), solid = useSolidChrome(), silence = useVoiceSilence();
+  const ping = usePing(), security = useSecurityLine(), computers = useComputersLine(), install = useInstall();
+  const [update, setUpdate] = useState('');
+  useEffect(() => { void api.checkUpdate().then((u) => setUpdate(u.running ? 'Updating now' : u.changes.length ? `${u.changes.length} available` : u.current ? 'Up to date' : 'Can’t check right now')).catch(() => setUpdate('Can’t check right now')); }, []);
+  const away = cfg?.awayAfterMin ?? 0;
+  const pct = (l: { pct: number; resetsAt: number | null } | null | undefined) => (!l ? null : l.resetsAt && l.resetsAt < Date.now() ? 0 : Math.round(l.pct));
+  const h5 = pct(limits?.fiveHour), wk = pct(limits?.week), worst = Math.max(h5 ?? 0, wk ?? 0);
+  const row = (id: string, icon: React.ReactNode, value?: string | null) => <Row key={id} id={id} icon={icon} value={value} on={current === id} />;
+  return (
+    <div className="set-index">
+      {limits ? <div className="wk-list set-first">{row('usage', <Ring pct={worst} size={22} tint={limitTone(worst)} />, [h5 !== null ? `5 hours ${h5}%` : '', wk !== null ? `week ${wk}%` : ''].filter(Boolean).join(', '))}</div> : null}
+      <section><h2 className="sec-h">You</h2><div className="wk-list">
+        {row('alerts', 'bell', pushWords(push))}
+        {row('away', <Clock size={21} strokeWidth={1.6} />, away ? `Requests are denied after ${away} min` : 'Requests wait for you')}
+        {cfg?.voice ? row('voice', 'mic', silence ? `Stop after ${silence} s of quiet` : 'Run until you stop them') : null}
+      </div></section>
+      <section><h2 className="sec-h">This device</h2><div className="wk-list">
+        {row('detail', <Eye size={21} strokeWidth={1.6} />, cap1(verbosity))}
+        {row('bars', <Layers size={21} strokeWidth={1.6} />, solid ? 'Solid' : 'Frosted glass')}
+        {link ? row('connection', <Wifi size={21} strokeWidth={1.6} />, `${ping.route === 'direct' ? 'Direct' : 'Through Tailscale'}${ping.live && ping.rtt ? `, ${ping.rtt} ms` : ''}`) : null}
+        {install.can ? row('install', 'phone', 'Add CCC to your home screen') : null}
+      </div></section>
+      <section><h2 className="sec-h">This machine</h2><div className="wk-list">
+        {computers !== null ? row('computers', 'laptop', computers) : null}
+        {security !== null ? row('security', 'fingerprint', security) : null}
+        {row('rules', 'shield', rules ? `${rules.deny.length} never, ${rules.ask.length} ask first, ${rules.allow.length} always` : rules === null ? 'Could not read them' : '')}
+        {row('activity', <History size={21} strokeWidth={1.6} />, audit?.length ? `Last: ${did(audit[0])}, ${ago(audit[0].ts) === 'now' ? 'just now' : `${ago(audit[0].ts)} ago`}` : audit ? 'Nothing yet' : '')}
+        {row('updates', 'refresh', update)}
+      </div></section>
+      {cfg ? <p className="faint small foot">Backend {cfg.backend} · new agents in {shortPath(cfg.workRoot)}</p> : null}
     </div>
   );
+}
+
+/** Settings. Phone: the list, then one page. Laptop: the list with the open page beside it. */
+export function Box({ sub, desktop }: { sub: string | null; desktop: boolean }) {
+  const limits = useStore((s) => !!s.limits);
+  const open = settingsTitle(sub) ? sub! : desktop ? (limits ? 'usage' : 'alerts') : null;
+  if (!desktop) return <div className="box">{open ? <div className="set-page">{PAGES[open].page()}</div> : <Index current={null} />}</div>;
+  return <div className="box set-desk"><Index current={open} /><div className="set-page" key={open}>{PAGES[open!].page()}</div></div>;
 }
 
 /** How this page reaches the box (#29): straight to it, or through Tailscale Funnel; and the round trip lately. */
@@ -372,7 +466,7 @@ function AwaySection() {
   const pick = async (x: number) => { if (busy || x === min) return; setBusy(true); try { await api.setAway(x); } catch { /* toast shown */ } finally { setBusy(false); } };
   return (
     <section aria-labelledby="h-away">
-      <h2 id="h-away" className="sec-h">Away mode</h2>
+      <h2 id="h-away" className="sec-h">When you’re away</h2>
       <div className="card">
         <p>If I don't answer in</p>
         <Segmented label="If I don't answer in" value={min} disabled={busy} onChange={(x) => void pick(x)}

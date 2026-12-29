@@ -97,7 +97,7 @@ export function Previews() {
   };
   return (
     <section aria-labelledby="h-mon-pv">
-      <h2 id="h-mon-pv" className="sec-h">Processes and previews</h2>
+      <h2 id="h-mon-pv" className="sec-h">{v && !v.available ? 'Programs agents started' : 'Open links'}</h2>
       <ProcList from="Monitor">
         {v?.available ? (adding ? (
           <form className="mon-line" onSubmit={(e) => { e.preventDefault(); add(); }}>
@@ -106,10 +106,10 @@ export function Previews() {
             <button className="icon-btn pv-x" type="button" onClick={() => { setAdding(false); setPort(''); }} aria-label="Cancel"><Icon name="x" size={16} /></button>
           </form>
         ) : (
-          <button className="link-btn pv-add" onClick={() => setAdding(true)}><Icon name="plus" size={15} /> Preview another port</button>
+          <button className="link-btn pv-add" onClick={() => setAdding(true)}><Icon name="plus" size={15} /> Open another port</button>
         )) : null}
       </ProcList>
-      {v?.available ? <p className="faint small pad">{v.previews.length} of {v.slots} preview links open. Each opens in its own tab, signed in on this device. A link stays while its process runs, even after its agent sleeps.</p> : null}
+      {v?.available ? <p className="faint small pad">{v.previews.length} of {v.slots} links in use. A link stays while its program runs, even after its agent sleeps.</p> : null}
     </section>
   );
 }

@@ -1417,7 +1417,7 @@ html[data-tab-dir=back]::view-transition-new(tabpane) { animation-name: tab-in-l
 /* No room for the host name here (it showed as a clipped sliver); the ping chip already shows the link. Offline and
    "updating…" still show. */
 
-/* ---- Processes and previews (Procs.tsx; layout by UI-UX, 7 Dec 2026). Narrow: ⋯ opens a strip. Wide: all inline. ---- */
+/* ---- Processes and previews (Procs.tsx; layout by UI-UX, 7 Dec 2026). ⋯ opens a strip. ---- */
 .procs { container-type: inline-size; padding: 4px 0; }
 .pr-row { border-top: 1px solid var(--border); }
 .pr-row:first-child { border-top: 0; }
@@ -1428,8 +1428,6 @@ html[data-tab-dir=back]::view-transition-new(tabpane) { animation-name: tab-in-l
 .pr-dot.s-running { background: var(--done); }
 .pr-dot.s-exited, .pr-dot.s-killed { background: transparent; box-shadow: inset 0 0 0 1.5px var(--faint); }
 .pr-row.is-stopped .pr-text b { color: var(--muted); font-weight: 560; }
-.pr-cmd { display: none; font-size: 12px; color: var(--faint); }
-.pr-inline { display: none; align-items: center; gap: 6px; }
 .pr-pin { color: var(--faint); }
 .pr-pin.on { color: var(--text); fill: currentColor; }
 .pr-pin.inline { margin-left: 6px; vertical-align: -1px; }
@@ -1445,14 +1443,6 @@ html[data-tab-dir=back]::view-transition-new(tabpane) { animation-name: tab-in-l
 .pr-err { margin: 0; color: #FF9F97; }
 .pr-group { display: flex; align-items: center; gap: 6px; width: 100%; min-height: 44px; padding: 0 14px; color: var(--muted); font-size: 13px; font-weight: 560; border-top: 1px solid var(--border); }
 .procs .pv-btn[aria-pressed="true"] { color: var(--text); }
-@container (min-width: 560px) {
-  /* ⋯ stays: the strip holds the details and the Public control; its action row is inline here instead. */
-  .pr-strip .pr-acts { display: none; }
-  .pr-inline { display: inline-flex; }
-  .pr-cmd { display: block; }
-  .pr-text .faint.small.trunc { order: 3; }
-  .pr-inline .pr-kill { margin-left: 10px; }
-}
 @media (prefers-reduced-motion: reduce) { .pr-strip { animation: none; } }
 .arts-procs { width: 100%; text-align: left; margin-bottom: 10px; }
 .arts-procs .sec-h { margin: 4px 4px 8px; }
@@ -1681,3 +1671,22 @@ html[data-tab-dir=back]::view-transition-new(tabpane) { animation-name: tab-in-l
 .next-up { background: none; color: var(--muted); font-weight: 500; font-size: 14px; min-height: 44px; padding: 0 8px; gap: 9px; } .next-up b { color: var(--need); font-weight: 620; } .next-up:hover { color: var(--text); } .next-up > svg { flex: none; }
 .timeline > .not-run { margin-left: 0; }
 .made .minus, .work .minus { color: var(--faint); } /* a removed line is routine; red is for trouble */
+
+/* ---------- Rehaul 3 (owner, 29 Dec 2026): Agents, Files, Monitor, Settings ---------- */
+.page-back { display: inline-flex; align-items: center; gap: 4px; min-height: 44px; margin: -8px 0 -4px -5px; padding-right: 10px; font-size: 15px; font-weight: 550; color: var(--muted); } .page-back:hover { color: var(--text); }
+.agents > .search, .made-page > .search { margin-top: 16px; height: 48px; border-radius: 15px; }
+.wk-end.is-turn { color: var(--need); font-weight: 560; } .wk-end.is-new { color: var(--done); font-weight: 560; }
+.ag-row { min-height: 66px; padding: 10px 16px; } .ag-row.zz .avatar { opacity: .6; } .ag-row.zz .ag-l1 { color: var(--muted); }
+.ag-l1 { display: flex; align-items: center; gap: 7px; min-width: 0; font-size: 15.5px; font-weight: 620; } .ag-l1 > .trunc:first-child { flex: 0 1 auto; min-width: 48px; } .ag-l1 > svg { flex: none; } .ag-label { flex: 0 2 auto; min-width: 0; font-size: 13px; font-weight: 500; color: var(--faint); }
+.ag-l2 { display: flex; align-items: center; gap: 8px; margin-top: 1px; font-size: 14px; color: var(--muted); } .ag-l2 .sd-spin { margin: 0; }
+.ag-fold { min-height: 44px; font-size: 14px; margin-left: -2px; } .agents .folder-group > .wk-list { margin-bottom: 14px; }
+.made-slip > .from-head { min-height: 48px; padding: 4px 16px; } .made-slip > .from-head:hover b { text-decoration: underline; text-underline-offset: 3px; } .made-slip > .wk-row { border-top: 1px solid rgba(255, 255, 255, .055); }
+.serv { min-height: 60px; } .serv-dot { flex: none; width: 9px; height: 9px; margin: 0 4px 0 2px; border-radius: 50%; background: var(--done); } .serv-dot.down { background: var(--need); } .wk-port { margin-left: 6px; font-size: 13px; font-weight: 450; color: var(--faint); }
+.mon > .mon-more { margin-top: 26px; min-height: 60px; background: rgba(30, 32, 36, .56); border-radius: 16px; box-shadow: inset 0 1px 0 rgba(255, 255, 255, .08), 0 0 0 1px rgba(255, 255, 255, .05); } .mon-rest { margin-top: 12px; }
+.pr-ask { display: flex; align-items: center; min-height: 44px; margin: -6px 14px 4px 31px; font-size: 14px; color: var(--need); } .pr-ask:hover { text-decoration: underline; text-underline-offset: 3px; }
+.set-first { margin-top: 18px; } .set-row { min-height: 62px; } .set-ic { flex: none; width: 24px; display: grid; place-items: center; color: var(--muted); }
+.set-page { margin-top: 16px; } .set-page > section > .sec-h:first-child { display: none; }
+.set-desk { display: grid; grid-template-columns: 320px minmax(0, 1fr); gap: 0 32px; align-items: start; } .set-desk .set-go { display: none; } .set-desk .set-page { position: sticky; top: 0; margin-top: 0; } .set-desk .set-page > section > .sec-h:first-child { display: flex; margin: 18px 4px 14px; font-size: 18px; color: var(--text); } .set-desk .set-row { min-height: 54px; }
+.desk-page.t-settings .desk-in { max-width: 1000px; }
+@media (max-width: 1080px) { .set-desk { grid-template-columns: 270px minmax(0, 1fr); gap: 0 20px; } }
+@media (pointer: coarse) { .set-page .btn.small, .set-page .chip, .set-page .seg button, .set-page .link-btn, .host-name-btn { min-height: 44px; } .set-page .icon-btn { width: 44px; height: 44px; } .host-name-btn { margin-block: -10px; } }

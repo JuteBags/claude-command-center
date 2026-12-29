@@ -4,7 +4,7 @@ import { getState as getStateForLabels, useStore as useStoreForSync } from './st
 import { CAP_CHOICES, DEFAULT_CAP_MIN, DEFAULT_SILENCE_S, SILENCE_CHOICES } from './silence.ts';
 
 // ---------- routing (hash, so the phone's back button and push links just work) ----------
-export type Route = { tab: 'inbox' | 'agents' | 'monitor' | 'files' | 'settings'; agent: string | null; pane: 'chat' | 'work' | 'files' | 'terminal' };
+export type Route = { tab: 'inbox' | 'agents' | 'monitor' | 'files' | 'settings'; agent: string | null; /** A page inside Settings or Files (#/settings/alerts, #/files/all). */ sub: string | null; pane: 'chat' | 'work' | 'files' | 'terminal' };
 
 export function parseHash(h = location.hash): Route {
   const parts = h.replace(/^#\/?/, '').split('/').filter(Boolean);
@@ -12,11 +12,11 @@ export function parseHash(h = location.hash): Route {
     // Changes and Artifacts became Work; links to them (old pushes, replies) still land there.
     const pane = parts[2] === 'terminal' || parts[2] === 'files' ? parts[2] : parts[2] === 'work' || parts[2] === 'changes' || parts[2] === 'artifacts' ? 'work' : 'chat';
     const tab = (sessionStorage.getItem('ccc.tab') as Route['tab']) || 'inbox';
-    return { tab, agent: decodeURIComponent(parts[1]), pane };
+    return { tab, agent: decodeURIComponent(parts[1]), sub: null, pane };
   }
   // #/box is the old name of Settings; keep it working.
   const tab = parts[0] === 'agents' || parts[0] === 'files' || parts[0] === 'monitor' ? parts[0] : parts[0] === 'settings' || parts[0] === 'box' ? 'settings' : 'inbox';
-  return { tab, agent: null, pane: 'chat' };
+  return { tab, agent: null, sub: tab === 'settings' || tab === 'files' ? parts[1] ?? null : null, pane: 'chat' };
 }
 export function go(to: string, replace = false) {
   const h = to.startsWith('#') ? to : `#/${to}`;
@@ -133,6 +133,12 @@ export function doingLine(a: AgentView): string {
 }
 export function prettyActivity(s: string, cwd?: string) {
   return s.replace(/^(\w+) (.+)$/, (_m, t: string, rest: string) => `${t} ${shortPath(rest, cwd)}`);
+}
+
+/** The first readable line of a reply, without its markdown. */
+export function firstLine(md?: string | null): string {
+  const line = (md ?? '').split('\n').map((l) => l.trim()).find((l) => l && !/^(```|---|\|)/.test(l)) ?? '';
+  return line.replace(/<\/?[A-Za-z][^>]*>/g, '').replace(/^#+\s*|^[-*>]\s+|[*`~]|(?<!\w)_+|_+(?!\w)/g, '').replace(/\[([^\]]+)\]\([^)]*\)/g, '$1').replace(/^(.{240}).+$/, '$1…');
 }
 
 // ---------- diffs ----------

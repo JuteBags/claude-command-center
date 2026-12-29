@@ -72,6 +72,9 @@ function usePublished(agentId: string) {
 
 export const ICON: Record<Artifact['kind'], string> = { link: 'link', published: 'globe', html: 'globe', md: 'files', pdf: 'files', svg: 'image', image: 'image' };
 export const LABEL: Record<Artifact['kind'], string> = { link: 'Opens in Claude', published: 'Artifact', html: 'Web page', md: 'Document', pdf: 'PDF', svg: 'Image', image: 'Image' };
+/** A file the box says this agent made; outside its folder it is read through the work folder. */
+export const boxArtifact = (f: LocalArtifact, agentId: string, cwd: string): Artifact => ({ key: f.path, kind: f.kind, title: f.title, ref: f.path, ts: f.mtime, root: f.path.startsWith(cwd.replace(/\/+$/, '') + '/') ? agentId : WORKSPACE });
+export const pubArtifact = (p: PublishedArtifact): Artifact => ({ key: p.url, kind: 'published', title: p.title || 'Artifact', ref: p.url, ts: p.updatedAt, pub: p });
 export const tsOf = (t: string | number) => (typeof t === 'number' ? t : Date.parse(t));
 
 /**
@@ -85,9 +88,8 @@ export function useArtifactList(agentId: string, cwd: string, items: ChatItem[] 
   const list = useMemo(() => {
     // The box's list, when it has answered, covers the files (and only ones still there); the chat adds links.
     const local = collectArtifacts(items ?? [], !files);
-    const inAgent = (p: string) => p === cwd || p.startsWith(cwd.replace(/\/+$/, '') + '/');
-    const boxFiles: Artifact[] = (files ?? []).map((f) => ({ key: f.path, kind: f.kind, title: f.title, ref: f.path, ts: f.mtime, root: inAgent(f.path) ? agentId : WORKSPACE }));
-    const published: Artifact[] = pubs.map((p) => ({ key: p.url, kind: 'published', title: p.title || 'Artifact', ref: p.url, ts: p.updatedAt, pub: p }));
+    const boxFiles: Artifact[] = (files ?? []).map((f) => boxArtifact(f, agentId, cwd));
+    const published: Artifact[] = pubs.map(pubArtifact);
     const rest = local.filter((l) => !(l.kind === 'link' && pubs.some((p) => sameLink(p.url, l.ref))) && !boxFiles.some((f) => f.key === l.key));
     return [...published, ...boxFiles, ...rest].sort((a, b) => tsOf(b.ts) - tsOf(a.ts));
   }, [items, pubs, files, cwd, agentId]);

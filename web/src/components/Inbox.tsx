@@ -4,7 +4,7 @@ import { api } from '../api.ts';
 import { pendingApprovals, useStore } from '../store.ts';
 import type { AgentView } from '../types.ts';
 import { Skeleton } from './Skeleton.tsx';
-import { ago, byAttention, go, useSyncing, doingLine, prettyActivity, useTick, useVerbosity } from '../util.ts';
+import { ago, byAttention, firstLine, go, useSyncing, doingLine, prettyActivity, useTick, useVerbosity } from '../util.ts';
 import { Avatar } from './Avatar.tsx';
 import { NeedsList } from '@/ui/needs';
 import { Deck } from '@/ui/deck';
@@ -92,12 +92,6 @@ export function Inbox({ desktop, onNew, current, asks, onAsked }: { desktop: boo
       </div>
     </div>
   );
-}
-
-/** The first readable line of a reply, without its markdown. */
-function firstLine(md?: string | null): string {
-  const line = (md ?? '').split('\n').map((l) => l.trim()).find((l) => l && !/^(```|---|\|)/.test(l)) ?? '';
-  return line.replace(/<\/?[A-Za-z][^>]*>/g, '').replace(/^#+\s*|^[-*>]\s+|[*`~]|(?<!\w)_+|_+(?!\w)/g, '').replace(/\[([^\]]+)\]\([^)]*\)/g, '$1').replace(/^(.{240}).+$/, '$1…');
 }
 
 /** A finished reply as a "from" tab: who, its first line, and a tap to the chat. */

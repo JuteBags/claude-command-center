@@ -89,6 +89,13 @@ A soft amber pool sits behind the Needs-you group and behind a waiting agent's h
 - **Laptop:** Work sits beside the chat from 1180 px, Terminal from 1360 px. Its tab opens and closes it; Chat closes whichever is open. The choice is remembered.
 - A declined step waits inside "Worked for…". A blocked one keeps its amber line. Removed lines are grey; red is for trouble.
 
+## The other pages (owner, 29 Dec 2026)
+- **The name stays, the line under it speaks:** "Agents / Six awake, two asleep.", "Monitor / grafana isn't answering. The machine itself is fine." (`web/src/ui/page-lines.ts`).
+- **Agents** are people: Your turn, Awake, Asleep (folded), each with one line saying what it asks, does or last said. "By folder" keeps the folder groups.
+- **Files** opens on what agents made, then projects. The browser is one tap in (`#/files/all`).
+- **Monitor:** open links, services, room left. Load, traffic, GPU, containers and every program sit in "Everything running". Kill is always behind the row's ⋯. A request to go public is answered in the Inbox. A service that is off is amber.
+- **Settings** is a list; every line shows its current value and opens its own page (`#/settings/<page>`). Laptop: the page opens beside the list.
+
 ## Files: colour by meaning (owner, 4 Dec 2026)
 The icon carries the kind; the name is coloured only when it matters. All hues are the code palette below, the state tokens, or ink, so nothing new enters Vanta Pearl.
 | Meaning | How it shows |

@@ -42,18 +42,18 @@ function Tile({ label, value, unit, pct, sub, wide, rate, title }: { label: stri
   );
 }
 
-export function HostTiles({ host, load, cpus, procs, fromAgents, net, io, onProcs }: {
+export function HostTiles({ host, load, cpus, procs, fromAgents, net, io, onProcs, part = 'room' }: {
   host: HostInfo | null; load?: number; cpus?: number; procs?: number; fromAgents?: number;
   net?: { rx: string; tx: string }; io?: { r: string; w: string }; onProcs?: () => void;
+  /** 'room': what can run out (processor, memory, GPU, disks). 'rest': load, processes, network, disk traffic. */
+  part?: 'room' | 'rest';
 }) {
   if (!host) return <TilesSkeleton />;
   const [mem, memU] = split(bytes(host.memUsed));
   const n = cpus ?? host.cpus;
-  // The Load tile spans the row when it would otherwise sit alone beside a gap.
-  const odd = (2 + host.gpus.length + host.disks.length + 1) % 2 === 1;
-  return (
-    <div className="mt-3 grid grid-cols-2 gap-2.5">
-      <Tile label="CPU" value={String(Math.round(host.cpuPct))} unit="%" pct={host.cpuPct} sub={`${host.cpus} cores`} />
+  if (part === 'room') return (
+    <div className="mt-3 grid grid-cols-2 gap-2.5 min-[900px]:grid-cols-3 max-[899px]:[&>*:last-child:nth-child(odd)]:col-span-2">
+      <Tile label="Processor" value={String(Math.round(host.cpuPct))} unit="%" pct={host.cpuPct} sub={`${host.cpus} cores`} />
       <Tile label="Memory" value={mem} unit={memU} pct={(host.memUsed / host.memTotal) * 100} sub={`of ${bytes(host.memTotal)}`} />
       {host.gpus.map((g, i) => {
         const [v, u] = split(bytes(g.memUsed));
@@ -64,7 +64,11 @@ export function HostTiles({ host, load, cpus, procs, fromAgents, net, io, onProc
         const [v, u] = split(bytes(d.total - d.free));
         return <Tile key={d.path} label={`Disk ${d.path}`} value={v} unit={u} pct={((d.total - d.free) / d.total) * 100} sub={`${bytes(d.free)} free of ${bytes(d.total)}`.replace(/^([\d.]+) (\w+) free of ([\d.]+) \2$/, '$1 of $3 $2 free')} />;
       })}
-      {load !== undefined ? <Tile wide={odd} label="Load" value={load.toFixed(2)} pct={(load / n) * 100} sub={`of ${n} cores`} /> : null}
+    </div>
+  );
+  return (
+    <div className="grid grid-cols-2 gap-2.5">
+      {load !== undefined ? <Tile wide label="Load" value={load.toFixed(2)} pct={(load / n) * 100} sub={`of ${n} cores`} /> : null}
       {procs !== undefined ? (
         <button type="button" onClick={onProcs} className={cn(tile, 'col-span-2 flex-row items-center gap-3 text-left transition-transform duration-150 active:scale-[.98]')} aria-label={`Processes: ${procs}, ${fromAgents ?? 0} from agents. Show them`}>
           <span className="flex min-w-0 flex-1 flex-col gap-0.5">
