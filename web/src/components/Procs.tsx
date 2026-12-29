@@ -55,6 +55,7 @@ export function ProcList({ agentId, from, children, hideEmpty }: { agentId?: str
   const live = v.procs.filter((r) => r.status === 'running' || justKilled.has(r.id)).sort((a, b) => rank(b) - rank(a));
   const stopped = v.procs.filter((r) => r.status !== 'running' && !justKilled.has(r.id));
   if (hideEmpty && !v.procs.length) return null;
+  const nothing = <p className="faint small pad">Nothing running. Start a dev server (npm run dev, python -m http.server…) and it shows up here, even after its agent sleeps.</p>;
   const row = (r: ProcInfo) => (
     <ProcRow key={r.id} r={r} own={!!agentId} previews={v.previewsAvailable} open={open === r.id} onToggle={() => setOpen(open === r.id ? null : r.id)} from={from}
       onKilled={(id) => setJustKilled((k) => new Set(k).add(id))} onKilledData={(id) => setV((s) => s && { ...s, procs: s.procs.map((x) => (x.id === id ? { ...x, status: 'killed', endedAt: Date.now(), endedBy: `the owner from ${from}`, preview: null } : x)) })} />
@@ -62,8 +63,8 @@ export function ProcList({ agentId, from, children, hideEmpty }: { agentId?: str
   return (
     <div className="card mon-table procs">
       {live.map(row)}
-      {!agentId ? <OwnerPreviews attached={new Set(v.procs.map((r) => r.preview?.id).filter((x): x is string => !!x))} procIds={new Set(v.procs.map((r) => r.id))} /> : null}
-      {!live.length ? <p className="faint small pad">Nothing running. Start a dev server (npm run dev, python -m http.server…) and it shows up here, even after its agent sleeps.</p> : null}
+      {!agentId ? <OwnerPreviews attached={new Set(v.procs.map((r) => r.preview?.id).filter((x): x is string => !!x))} procIds={new Set(v.procs.map((r) => r.id))} empty={live.length ? null : nothing} /> : null}
+      {agentId && !live.length ? nothing : null}
       {stopped.length ? (
         <>
           <button className="pr-group" aria-expanded={showStopped} onClick={() => setShowStopped(!showStopped)}>
@@ -174,12 +175,12 @@ function ago(t: number | null): string {
 
 /** Owner-added previews that follow no recorded process ("Preview another port"): the same row as a process
  *  (name and subtitle full width, Open plus ⋯), with Public, Pin and Close link in the strip. No Kill: CCC has no pid. */
-export function OwnerPreviews({ procIds, attached }: { procIds: Set<string>; attached: Set<string> }) {
+export function OwnerPreviews({ procIds, attached, empty = null }: { procIds: Set<string>; attached: Set<string>; empty?: React.ReactNode }) {
   const [v] = usePreviews();
   const [open, setOpen] = useState<string | null>(null);
-  if (!v?.available) return null;
+  if (!v?.available) return <>{empty}</>;
   const mine = v.previews.filter((p) => !attached.has(p.id) && (!p.procId || !procIds.has(p.procId)));
-  if (!mine.length) return null;
+  if (!mine.length) return <>{empty}</>;
   return <>{mine.map((p) => <OwnerRow key={p.id} p={p} ask={v.asks?.find((a) => a.previewId === p.id) ?? null} open={open === p.id} onToggle={() => setOpen(open === p.id ? null : p.id)} />)}</>;
 }
 

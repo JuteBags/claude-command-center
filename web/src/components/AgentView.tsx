@@ -724,7 +724,7 @@ function Composer({ agent, desktop, onQueued, dropPending }: { agent: A; desktop
     // The composer is the source of truth: what Claude had in its box is in here too, so it gets replaced.
     const key = failed.current?.text === t ? failed.current.key : `m-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
     failed.current = null;
-    try { await api.send(agent.id, t, true, key); if (busy) toast(`Queued for ${agent.name}`); } catch { setText(t); failed.current = { key, text: t }; }
+    try { await api.send(agent.id, t, true, key); } catch { setText(t); failed.current = { key, text: t }; }
     ta.current?.focus();
   };
 
