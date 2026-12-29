@@ -4,12 +4,13 @@ import { getState as getStateForLabels, useStore as useStoreForSync } from './st
 import { CAP_CHOICES, DEFAULT_CAP_MIN, DEFAULT_SILENCE_S, SILENCE_CHOICES } from './silence.ts';
 
 // ---------- routing (hash, so the phone's back button and push links just work) ----------
-export type Route = { tab: 'inbox' | 'agents' | 'monitor' | 'files' | 'settings'; agent: string | null; pane: 'chat' | 'changes' | 'files' | 'artifacts' | 'terminal' };
+export type Route = { tab: 'inbox' | 'agents' | 'monitor' | 'files' | 'settings'; agent: string | null; pane: 'chat' | 'work' | 'files' | 'terminal' };
 
 export function parseHash(h = location.hash): Route {
   const parts = h.replace(/^#\/?/, '').split('/').filter(Boolean);
   if (parts[0] === 'agent' && parts[1]) {
-    const pane = parts[2] === 'terminal' || parts[2] === 'changes' || parts[2] === 'files' || parts[2] === 'artifacts' ? parts[2] : 'chat';
+    // Changes and Artifacts became Work; links to them (old pushes, replies) still land there.
+    const pane = parts[2] === 'terminal' || parts[2] === 'files' ? parts[2] : parts[2] === 'work' || parts[2] === 'changes' || parts[2] === 'artifacts' ? 'work' : 'chat';
     const tab = (sessionStorage.getItem('ccc.tab') as Route['tab']) || 'inbox';
     return { tab, agent: decodeURIComponent(parts[1]), pane };
   }

@@ -83,6 +83,12 @@ A soft amber pool sits behind the Needs-you group and behind a waiting agent's h
 - Text meant for the model (relay footers, CCC Link and @tag frames) is taken off for display only, by exact match (`web/src/frames.ts`).
 - A message from someone is a "from" tab whose name is a link. A pop-up about an agent has Open.
 
+## An agent's screen: Chat, Work, Terminal (owner, 29 Dec 2026)
+- **Chat** holds the conversation. Under a finished reply sit up to four rows, one per page, picture or file that turn made or changed; each opens the thing itself. More than four: three and "N more in Work". What the reply already shows or links is not repeated.
+- **Work** replaces Changes and Artifacts: Made, Changed, Project (All files), then its processes. Old links to those tabs land here.
+- **Laptop:** Work sits beside the chat from 1180 px, Terminal from 1360 px. Its tab opens and closes it; Chat closes whichever is open. The choice is remembered.
+- A declined step waits inside "Worked for…". A blocked one keeps its amber line. Removed lines are grey; red is for trouble.
+
 ## Files: colour by meaning (owner, 4 Dec 2026)
 The icon carries the kind; the name is coloured only when it matters. All hues are the code palette below, the state tokens, or ink, so nothing new enters Vanta Pearl.
 | Meaning | How it shows |
