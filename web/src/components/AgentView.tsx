@@ -724,12 +724,15 @@ function Composer({ agent, desktop, onQueued, dropPending }: { agent: A; desktop
     if (!body && !ready.length) return;
     const t = messageWith(body, ready);
     setText(''); setVoiceNote(agent.id, null);
+    // The saved draft too, and not only through the effect on `text`: a voice note's Send saves its words and sends them
+    // in one go, so `text` goes '' → '' and the effect never runs. The sent words were back on the next visit.
+    saveDraft(agent.id, '');
     navigator.vibrate?.(8);
     const asleepNow = agent.status === 'closed' || agent.status === 'starting';
     if (asleepNow || busy) onQueued?.(t);
     // The composer is the source of truth: what Claude had in its box is in here too, so it gets replaced.
     // Sent once: a retry over Funnel after the direct socket dropped with the answer can't arrive twice (sendOnce).
-    try { await sendOnce(agent.id, t); } catch { setText(t); }
+    try { await sendOnce(agent.id, t); } catch { saveDraft(agent.id, t); setText(t); } // saved here as well: this chat may be closed by now
     ta.current?.focus();
   };
 
