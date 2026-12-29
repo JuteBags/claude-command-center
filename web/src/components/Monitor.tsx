@@ -11,6 +11,7 @@ import { HostTiles } from '@/ui/monitor-tiles';
 import { Segmented } from '@/ui/segmented';
 import { TilesSkeleton } from '@/ui/skeleton';
 import { Previews } from './Previews.tsx';
+import { ComputersMonitor } from './Computers.tsx';
 
 const kb = (k: number) => (k >= 1048576 ? `${(k / 1048576).toFixed(1)} GB` : k >= 1024 ? `${Math.round(k / 1024)} MB` : `${k} KB`);
 const bytes = (b: number) => (b >= 1e9 ? `${(b / 1e9).toFixed(1)} GB` : b >= 1e6 ? `${(b / 1e6).toFixed(1)} MB` : b >= 1e3 ? `${Math.round(b / 1e3)} KB` : `${Math.round(b)} B`);
@@ -132,6 +133,8 @@ export function Monitor() {
           {!m.agents.length ? <p className="faint small pad">No agents running.</p> : null}
         </div>
       </section>
+
+      <ComputersMonitor />
 
       {m.gpu.length ? (
         <section aria-labelledby="h-mon-gpu">

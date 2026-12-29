@@ -1,33 +1,120 @@
 // Settings → Computers (CCC Link): the owner's other machines, the projects they share, and which agents may write to them.
 import { useEffect, useState } from 'react';
-import { api, type LinksView } from '../api.ts';
+import { api, type LinkMsg, type LinksView } from '../api.ts';
 import { listPasskeys } from '../auth.ts';
 import { toast, useStore } from '../store.ts';
 import { ago } from '../util.ts';
 import { Icon } from './Icon.tsx';
 import { ReauthSheet } from './Security.tsx';
+import { Sheet } from './Sheet.tsx';
 
 const MODE: Record<string, string> = { default: 'looks only', acceptEdits: 'may edit files', auto: 'auto' };
 
-export function ComputersSection() {
-  const agents = useStore((s) => s.agents);
-  const [v, setV] = useState<LinksView | null>(null);
-  const [code, setCode] = useState<null | { code: string; until: number; host: string | null }>(null);
-  const [rm, setRm] = useState<string | null>(null);
-  const [open, setOpen] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [reauth, setReauth] = useState<null | { resolve: () => void; reject: () => void; passkeys: boolean }>(null);
+type Computer = LinksView['computers'][number];
+const when = (t: number) => (ago(t) === 'now' ? 'just now' : `${ago(t)} ago`);
+const openNow = (c: Computer) => (c.online ? (c.info?.projects ?? []).flatMap((p) => p.sessions.filter((s) => s.live).map((s) => ({ ...s, project: p.name }))) : []);
 
+function useLinks() {
+  const [v, setV] = useState<LinksView | null>(null);
   useEffect(() => {
     const load = () => void api.linkState().then(setV).catch(() => {});
     load();
     window.addEventListener('ccc:links', load);
     return () => window.removeEventListener('ccc:links', load);
   }, []);
+  return [v, setV] as const;
+}
+
+/** One computer in a list; the whole row opens it. */
+function ComputerRow({ c, onOpen }: { c: Computer; onOpen: () => void }) {
+  const n = openNow(c).length, p = c.info?.projects.length ?? 0;
+  return (
+    <button className="sec-row comp-row" onClick={onOpen}>
+      <Icon name="laptop" size={20} />
+      <span className="grow">
+        <span className="sw-label">{c.name}{c.online ? <span className="pill p-done tiny">online</span> : null}</span>
+        <span className="faint small">
+          {!c.online ? `Offline · seen ${when(c.lastSeen)}` : !c.info ? 'Connecting…' : `${n ? `${n} session${n === 1 ? '' : 's'} open · ` : ''}${p} project${p === 1 ? '' : 's'}`}
+          {c.online && c.info && !c.info.claude ? ' · Claude not found' : ''}{c.waiting ? ` · ${c.waiting} unfinished` : ''}
+        </span>
+      </span>
+      <Icon name="next" size={18} />
+    </button>
+  );
+}
+
+const LIVE = { busy: ['working', 'p-work'], waiting: ['needs you', 'p-need'], idle: ['idle', ''] } as const;
+const Live = ({ s }: { s: 'busy' | 'idle' | 'waiting' }) => <span className={`pill tiny ${LIVE[s][1]}`}>{LIVE[s][0]}</span>;
+
+/** What is on a computer: open sessions, shared projects with their sessions, and what was said over the link. */
+function ComputerSheet({ c, onClose, onRemove }: { c: Computer; onClose: () => void; onRemove?: () => Promise<void> }) {
+  const [msgs, setMsgs] = useState<LinkMsg[] | null>(null);
+  const [rm, setRm] = useState(false);
+  useEffect(() => { void api.linkRecent(c.id).then(setMsgs).catch(() => setMsgs([])); }, [c]);
+  const live = openNow(c);
+  return (
+    <Sheet title={c.name} onClose={onClose} wide>
+      <div className="comp-sheet">
+        <p className="faint small">{c.online ? 'Online' : `Offline · seen ${when(c.lastSeen)}`}{c.info ? ` · Claude ${MODE[c.info.mode] ?? c.info.mode} · ${c.info.relay ? 'agents here may write to open sessions' : 'open sessions are off limits'}` : ''}</p>
+        <h3 className="sec-sub">Open now</h3>
+        {live.length ? <ul className="comp-list">{live.map((s) => <li key={s.id}><span className="comp-line"><b>{s.title}</b><Live s={s.live!} /></span><span className="faint small">{s.project}</span></li>)}</ul>
+          : <p className="faint small">{c.online ? 'No Claude session is open in a shared project.' : 'Shown when it is online.'}</p>}
+        <h3 className="sec-sub">Projects</h3>
+        {c.info?.projects.length ? <div className="comp-projs">{c.info.projects.map((p) => (
+          <details key={p.name}>
+            <summary><span className="comp-line"><b>{p.name}</b>{p.busy ? <span className="pill p-work tiny">answering</span> : null}<span className="faint small push">{p.sessions.length} session{p.sessions.length === 1 ? '' : 's'}</span></span></summary>
+            <p className="faint small comp-path">{p.folder}</p>
+            <ul className="comp-list">{p.sessions.map((s) => <li key={s.id}><span className="comp-line"><span>{s.title}</span>{c.online && s.live ? <Live s={s.live} /> : <span className="faint small push">{ago(s.at)}</span>}</span></li>)}</ul>
+          </details>
+        ))}</div> : <p className="faint small">No project shared.</p>}
+        <h3 className="sec-sub">Messages</h3>
+        {!msgs ? <p className="faint small">Loading…</p> : msgs.length ? <div className="comp-projs">{msgs.map((m) => (
+          <details key={m.id}>
+            <summary><span className="comp-line"><b>{m.from} → {m.to}</b><span className="faint small push">{m.state === 'failed' ? 'failed · ' : m.state !== 'done' ? 'waiting · ' : ''}{ago(m.created)}</span></span><span className="faint small comp-clip">{m.text}</span></summary>
+            <p className="comp-text">{m.text}</p>
+            {m.reply || m.error ? <p className="comp-text comp-reply">{m.error || m.reply}</p> : null}
+            {m.denied ? <p className="faint small">Refused there: {m.denied}</p> : null}
+          </details>
+        ))}</div> : <p className="faint small">None yet.</p>}
+        {onRemove ? (rm ? (
+          <div className="sec-confirm">
+            <p>Remove <b>{c.name}</b>? It is disconnected now and has to be paired again to come back.</p>
+            <div className="actions"><button className="btn small ghost" onClick={() => setRm(false)}>Keep it</button><button className="btn small danger-btn" onClick={() => void onRemove()}>Remove</button></div>
+          </div>
+        ) : <button className="chip danger" onClick={() => setRm(true)}>Remove this computer</button>) : null}
+      </div>
+    </Sheet>
+  );
+}
+
+/** The same computers in Monitor, once there is one. */
+export function ComputersMonitor() {
+  const [v] = useLinks();
+  const [open, setOpen] = useState<string | null>(null);
+  if (!v?.computers.length) return null;
+  const c = v.computers.find((x) => x.id === open);
+  return (
+    <section aria-labelledby="h-mcomp">
+      <h2 id="h-mcomp" className="sec-h">Computers</h2>
+      <div className="card sec-card"><div className="list">{v.computers.map((x) => <ComputerRow key={x.id} c={x} onOpen={() => setOpen(x.id)} />)}</div></div>
+      {c ? <ComputerSheet c={c} onClose={() => setOpen(null)} /> : null}
+    </section>
+  );
+}
+
+export function ComputersSection() {
+  const agents = useStore((s) => s.agents);
+  const [v, setV] = useLinks();
+  const [code, setCode] = useState<null | { code: string; until: number; host: string | null }>(null);
+  const [open, setOpen] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [reauth, setReauth] = useState<null | { resolve: () => void; reject: () => void; passkeys: boolean }>(null);
+
   // The code was used (or cancelled) on the box: put it away.
   const count = v?.computers.length ?? 0;
   useEffect(() => { if (code && v && !v.code) setCode(null); }, [v]);
   if (!v) return null;
+  const shown = v.computers.find((c) => c.id === open);
 
   const guarded = async (f: () => Promise<void>) => {
     if (busy) return;
@@ -50,38 +137,7 @@ export function ComputersSection() {
       <h2 id="h-comp" className="sec-h">Computers</h2>
       <div className="card sec-card">
         <div className="list">
-          {v.computers.map((c) => (
-            <div key={c.id} className="sec-row-wrap">
-              <div className="sec-row">
-                <Icon name="laptop" size={20} />
-                <span className="grow">
-                  <span className="sw-label">{c.name}{c.online ? <span className="pill p-done tiny">online</span> : null}</span>
-                  <span className="faint small">
-                    {c.online ? '' : `Offline · seen ${ago(c.lastSeen) === 'now' ? 'just now' : `${ago(c.lastSeen)} ago`} · `}
-                    {c.info ? `${c.info.projects.length} project${c.info.projects.length === 1 ? '' : 's'} · ${MODE[c.info.mode] ?? c.info.mode}` : 'not connected yet'}
-                    {c.info && !c.info.claude ? ' · Claude not found' : ''}
-                    {c.waiting ? ` · ${c.waiting} unfinished` : ''}
-                  </span>
-                </span>
-                <button className="icon-btn" onClick={() => { setOpen(open === c.id ? null : c.id); setRm(null); }} aria-label={`Details of ${c.name}`} aria-expanded={open === c.id}><Icon name="more" size={18} /></button>
-              </div>
-              {open === c.id ? (rm === c.id ? (
-                <div className="sec-confirm">
-                  <p>Remove <b>{c.name}</b>? It is disconnected now and has to be paired again to come back.</p>
-                  <div className="actions"><button className="btn small ghost" onClick={() => setRm(null)}>Keep it</button>
-                    <button className="btn small danger-btn" disabled={busy} onClick={() => void guarded(async () => { setV(await api.linkRemove(c.id)); setRm(null); toast(`${c.name} removed`); })}>Remove</button></div>
-                </div>
-              ) : (
-                <div className="comp-more">
-                  {c.info?.projects.length ? <ul className="comp-projects">{c.info.projects.map((p) => (
-                    <li key={p.name}><b>{p.name}</b>{p.busy ? <span className="pill p-done tiny">working</span> : null}<span className="faint small">{p.folder} · {p.sessions.length} session{p.sessions.length === 1 ? '' : 's'}</span></li>
-                  ))}</ul> : <p className="faint small">No project shared.</p>}
-                  {c.info?.relay ? <p className="faint small">Can also write to any session open there.</p> : null}
-                  <button className="chip danger" onClick={() => setRm(c.id)}>Remove this computer</button>
-                </div>
-              )) : null}
-            </div>
-          ))}
+          {v.computers.map((c) => <ComputerRow key={c.id} c={c} onOpen={() => setOpen(c.id)} />)}
           {!count && !code ? <p className="faint small pad">Pair your laptop, and agents here and Claude there can message each other.</p> : null}
         </div>
         {code ? (
@@ -107,6 +163,7 @@ export function ComputersSection() {
         </div>
         <p className="faint small">Leave out agents that read messages from other people, such as chat agents. This guards against slips: agents share this machine, so it is no hard wall. What Claude may do on a computer is set on that computer.</p>
       </div>
+      {shown ? <ComputerSheet c={shown} onClose={() => setOpen(null)} onRemove={async () => { await guarded(async () => { setV(await api.linkRemove(shown.id)); toast(`${shown.name} removed`); }); setOpen(null); }} /> : null}
       {reauth ? <ReauthSheet hasPasskeys={reauth.passkeys} onDone={reauth.resolve} onCancel={() => reauth.reject()} /> : null}
     </section>
   );
