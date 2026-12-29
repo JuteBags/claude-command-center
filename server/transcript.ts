@@ -17,8 +17,9 @@ export type ChatItem =
   | { kind: 'peer'; id: string; ts: string; from: string; text: string }
   /** End of one turn (Claude's own turn_duration record). */
   | { kind: 'turn'; id: string; ts: string; ms: number }
-  /** Something the owner should see inline: a blocked or denied tool call. */
-  | { kind: 'notice'; id: string; ts: string; level: 'block' | 'ask' | 'info'; text: string };
+  /** A tool call that didn't run. `what` in plain words, `why` as Claude Code put it. `declined`: someone said no or
+   *  stopped it, so nothing is wrong; otherwise a rule, hook or safety check blocked it. */
+  | { kind: 'notice'; id: string; ts: string; level: 'block' | 'ask' | 'info'; text: string; what?: string; why?: string; declined?: boolean };
 
 const BLOCK_RE = /(permission.{0,40}denied|denied by|blocked by|was blocked|not allowed|has been denied|user doesn't want to proceed|rejected)/i;
 
@@ -77,6 +78,28 @@ export function summarizeTool(name: string, input: Record<string, unknown> | und
     case 'TodoWrite': return 'update todo list';
     default: return clip(JSON.stringify(i), 160);
   }
+}
+
+/** What a tool call does, in plain words for the owner: Claude's own description of a command, never the command. */
+export function describeTool(name: string, input: Record<string, unknown> | undefined): string {
+  const str = (k: string) => (typeof input?.[k] === 'string' ? (input[k] as string).replace(/\s+/g, ' ').trim() : '');
+  const file = () => (str('file_path') || str('notebook_path')).split(/[\\/]/).pop() || 'a file';
+  switch (name) {
+    case 'Bash': case 'PowerShell': case 'Monitor': return clip(str('description'), 120) || 'Running a command';
+    case 'Read': return `Reading ${file()}`;
+    case 'Write': return `Writing ${file()}`;
+    case 'Edit': case 'MultiEdit': case 'NotebookEdit': return `Editing ${file()}`;
+    case 'Glob': case 'Grep': return 'Searching the files';
+    case 'WebFetch': return 'Reading a web page';
+    case 'WebSearch': return clip(`Searching the web: ${str('query')}`, 120);
+    case 'Agent': case 'Task': return clip(str('description'), 120) || 'Running a sub-agent';
+    case 'TodoWrite': return 'Updating its to-do list';
+    case 'SendMessage': return 'Messaging another agent';
+    case 'AskUserQuestion': return 'Asking you a question';
+  }
+  // mcp__claude_ai_Google_Drive__read_file: the service is what means something to the owner.
+  const service = /^mcp__(?:claude_ai_|plugin_)?(.+?)__/.exec(name)?.[1].replace(/[_-]+/g, ' ').trim();
+  return service ? `Using ${service}` : `Using ${name}`;
 }
 
 function toolResultText(content: unknown): string {
@@ -315,11 +338,17 @@ export class TranscriptReader {
     }
   }
 
-  private learnAddrs(t: string) {
+  private learnAddrs(t: string, updated: ChatItem[]) {
     if (!t.includes('<cross-session-message')) return;
     for (const m of t.matchAll(/<cross-session-message\b([^>]*)>/g)) {
       const from = /\bfrom="([^"]*)"/.exec(m[1])?.[1]; const name = /\bfrom-name="([^"]*)"/.exec(m[1])?.[1];
-      if (from && name && from !== name) this.addrs.set(from, name);
+      if (!from || !name || from === name || this.addrs.get(from) === name) continue;
+      this.addrs.set(from, name);
+      // Messages already sent there (a chat read from its tail can miss the one that gave the name): name them too.
+      for (const x of this.tools.values()) {
+        const input = x.input as { to?: unknown } | undefined;
+        if (x.name === 'SendMessage' && input?.to === from) { x.input = { ...input, to: name }; updated.push(x); }
+      }
     }
   }
   private push(item: ChatItem, added: ChatItem[]) { this.items.push(item); added.push(item); }
@@ -366,7 +395,7 @@ export class TranscriptReader {
       });
     } else if (rec.type === 'user' && msg) {
       const content = msg.content;
-      this.learnAddrs(rawUserText(content));
+      this.learnAddrs(rawUserText(content), updated);
       // After a compaction Claude Code writes its summary as a user record. It is not the owner's words:
       // fold it into the compaction row instead of showing it as a giant user message.
       const after = this.compacted;
@@ -407,9 +436,10 @@ export class TranscriptReader {
             t.result = clip(toolResultText(c.content), 4000);
             t.error = !!c.is_error;
             if (!added.includes(t)) updated.push(t);
-            if (t.error && BLOCK_RE.test(t.result)) {
+            // A command that ran and failed ("Exit code 1 … rejected") wasn't blocked, whatever its output says.
+            if (t.error && !/^Exit code \d/.test(t.result) && BLOCK_RE.test(t.result)) {
               const why = t.result.split(/\r?\n/).find((x) => x.trim())?.trim() ?? 'blocked';
-              this.push({ kind: 'notice', id: `${t.id}:block`, ts, level: 'block', text: `Blocked: ${t.name} ${t.summary}`.slice(0, 200) + ` · ${why}`.slice(0, 300) }, added);
+              this.push({ kind: 'notice', id: `${t.id}:block`, ts, level: 'block', text: `Blocked: ${t.name} ${t.summary}`.slice(0, 200) + ` · ${why}`.slice(0, 300), what: describeTool(t.name, t.input as Record<string, unknown>), why: why.slice(0, 400), ...(/user doesn't want to proceed/i.test(why) ? { declined: true } : {}) }, added);
             }
           }
         } else if (c.type === 'text' && c.text?.trim()) {
@@ -425,7 +455,7 @@ export class TranscriptReader {
       const a = rec.attachment;
       const kind = a.origin?.kind;
       const text = userText(a.prompt);
-      this.learnAddrs(text);
+      this.learnAddrs(text, updated);
       if (kind === 'peer' || (kind !== 'human' && /^\s*<cross-session-message\b/.test(text))) {
         const body = typeof a.origin?.body === 'string' ? a.origin.body.trim() : '';
         const from = String(a.origin?.name ?? '') || peerMessages(text)[0]?.from || 'another agent';

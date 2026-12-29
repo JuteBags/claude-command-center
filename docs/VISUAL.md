@@ -75,6 +75,13 @@ A soft amber pool sits behind the Needs-you group and behind a waiting agent's h
    - Inputs are 16px, so iOS doesn't zoom on focus.
    - WCAG AA on every text, including over glass and in the solid fallback.
 
+## Calm by default (owner, 29 Dec 2026)
+- Amber and red mean something is wrong or waits on the owner. Routine facts are grey text, or out of sight until opened.
+- An errored step in a finished turn is counted in grey inside the opened steps, not on the turn. A declined or stopped step is one grey line; one blocked by a rule or check keeps an amber shield, since it can be why an agent is stuck.
+- Status lines say what an agent is doing in plain words (`doing`), never a raw command. The command is in the steps, and at Detail: Detailed.
+- Text meant for the model (relay footers, CCC Link and @tag frames) is taken off for display only, by exact match (`web/src/frames.ts`).
+- A message from someone is a "from" tab whose name is a link. A pop-up about an agent has Open.
+
 ## Files: colour by meaning (owner, 4 Dec 2026)
 The icon carries the kind; the name is coloured only when it matters. All hues are the code palette below, the state tokens, or ink, so nothing new enters Vanta Pearl.
 | Meaning | How it shows |

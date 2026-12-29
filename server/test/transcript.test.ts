@@ -293,3 +293,36 @@ test('a SendMessage reply addressed to a session socket shows the sender\'s name
   assert.equal((tools[0].input as { to: string }).to, 'Vm-Manager');
   assert.equal((tools[1].input as { to: string }).to, 'uds:/run/user/1001/cc-socks/99.sock', 'unknown address left for the UI ("another agent")');
 });
+
+test('a step that did not run says what and why; a command that merely failed is not "blocked"', () => {
+  const call = (id: string, name: string, input: object) => rec({ type: 'assistant', message: { content: [{ type: 'tool_use', id, name, input }] } });
+  const err = (id: string, content: string) => rec({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: id, is_error: true, content }] } });
+  write('s-notrun', [
+    user('go'),
+    call('t1', 'Bash', { command: 'rm -rf .cache', description: 'Clear the test cache' }), err('t1', "The user doesn't want to proceed with this tool use. The tool use was rejected."),
+    call('t2', 'Bash', { command: 'git push' }), err('t2', 'Exit code 1\n! [rejected] main -> main (fetch first)'),
+    call('t3', 'Edit', { file_path: '/w/.env' }), err('t3', 'File is in a directory that is denied by your permission settings.'),
+  ]);
+  const n = read('s-notrun').r.items.filter((i) => i.kind === 'notice') as Extract<Item, { kind: 'notice' }>[];
+  assert.deepEqual(n.map((x) => [x.what, !!x.declined]), [['Clear the test cache', true], ['Editing .env', false]]);
+  assert.match(n[1].why!, /denied by your permission settings/);
+});
+
+test('describeTool: plain words, never the command itself', async () => {
+  const { describeTool } = await import('../transcript.ts');
+  assert.equal(describeTool('Bash', { command: 'pytest -q', description: ' Run the\n tests ' }), 'Run the tests');
+  assert.equal(describeTool('Bash', { command: 'curl -H "token: x"' }), 'Running a command');
+  assert.equal(describeTool('Read', { file_path: 'C:\\w\\app.css' }), 'Reading app.css');
+  assert.equal(describeTool('mcp__claude_ai_Google_Drive__read_file_content', {}), 'Using Google Drive');
+  assert.equal(describeTool('mcp__claude-in-chrome__computer', {}), 'Using claude in chrome');
+});
+
+test('a message sent before its receiver was named shows the name once it is known', () => {
+  const to = 'uds:/run/user/1001/cc-socks/7.sock';
+  write('s-late', [
+    rec({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'm1', name: 'SendMessage', input: { to, message: 'done' } }] } }),
+    user(`<cross-session-message from="${to}" from-name="Vm-Manager">\nThanks\n</cross-session-message>`, { isMeta: true }),
+  ]);
+  const sent = read('s-late').r.items.find((i) => i.kind === 'tool') as Extract<Item, { kind: 'tool' }>;
+  assert.deepEqual(sent.input, { to: 'Vm-Manager', message: 'done' });
+});

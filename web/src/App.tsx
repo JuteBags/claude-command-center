@@ -43,7 +43,6 @@ export function App() {
   const host = useStore((s) => s.config?.hostLabel ?? s.host?.label ?? '');
   const approvals = useStore(pendingApprovals);
   const dialogs = useStore((s) => s.agents.filter((a) => a.dialog && !s.approvals.some((p) => p.agentId === a.id && s.decisions[p.id]?.state !== 'sending')).length);
-  const agentsCount = useStore((s) => s.agents.filter((a) => a.status !== 'closed').length);
   const needs = approvals.length + dialogs;
   const syncing = useSyncing();
   const anyAgents = useStore((s) => s.agents.length > 0);
@@ -180,7 +179,7 @@ export function App() {
         <span className="tb-icon"><Icon name="inbox" size={22} />{needs ? <span className="badge num">{needs}</span> : null}</span><span>Inbox</span>
       </a>
       <a href="#/agents" onClick={pickTab('agents')} aria-current={tab === 'agents' ? 'page' : undefined}>
-        <span className="tb-icon"><Icon name="agents" size={22} />{agentsCount ? <span className="badge num quiet-badge" aria-label={`${agentsCount} awake`}>{agentsCount}</span> : null}</span><span>Agents</span>
+        <span className="tb-icon"><Icon name="agents" size={22} /></span><span>Agents</span>
       </a>
       <a href="#/monitor" onClick={pickTab('monitor')} aria-current={tab === 'monitor' ? 'page' : undefined}>
         <span className="tb-icon"><Icon name="pulse" size={22} /></span><span>Monitor</span>
@@ -291,7 +290,7 @@ function Welcome({ onNew, needs }: { onNew: () => void; needs: number }) {
     <div className="board">
       <header className="board-head">
         <h1>{needs ? `${needs} waiting on you` : working ? `${working} working` : 'All quiet'}</h1>
-        <p className="muted">{[working && `${working} working`, `${awake.length} awake`, asleep.length && `${asleep.length} asleep`].filter(Boolean).join(' · ')}</p>
+        <p className="muted">{[needs && working && `${working} working`, `${awake.length} awake`, asleep.length && `${asleep.length} asleep`].filter(Boolean).join(' · ')}</p>
       </header>
       <div className="tiles">{awake.map((a) => <Tile key={a.id} a={a} waiting={approvals.some((p) => p.agentId === a.id) || !!a.dialog} line={a.unread && a.status === 'idle' ? 'New result' : statusLine(a, approvals)} detail={approvals.find((p) => p.agentId === a.id)?.summary ?? a.dialog?.options.map((o) => o.label).join(' · ')} />)}</div>
       {asleep.length ? (<>

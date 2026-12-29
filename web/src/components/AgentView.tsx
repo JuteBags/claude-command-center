@@ -5,7 +5,8 @@ import { useAttachments, loadDraft, saveDraft, attach as attachFiles, take as ta
 import { api, attachmentText, loadChat, loadOlder, setFocus, type Upload } from '../api.ts';
 import { getState, pendingApprovals, toast, useStore } from '../store.ts';
 import { MODE_LABEL, MODE_HINT, type AgentView as A, type ChatItem, type PermissionMode } from '../types.ts';
-import { ago, base, byAttention, changes, clock, diffCount, getVoiceSilence, useVoiceCap, go, kTokens, pendingLabel, waitLabel, prettyActivity, shortPath, statusLine, toolDiff, useMedia, useTick, useVerbosity, useSyncing } from '../util.ts';
+import { ago, base, byAttention, changes, clock, diffCount, getVoiceSilence, useVoiceCap, go, kTokens, pendingLabel, waitLabel, doingLine, prettyActivity, shortPath, statusLine, toolDiff, useMedia, useTick, useVerbosity, useSyncing } from '../util.ts';
+import { unframe } from '../frames.ts';
 import { insertAt, mirrorBox, type Span } from '../sync.ts';
 import { Avatar } from './Avatar.tsx';
 import { DialogCard, Diff } from './Cards.tsx';
@@ -43,7 +44,9 @@ export function AgentView({ id, pane, desktop }: { id: string; pane: Pane; deskt
   const agent = useStore((s) => s.agents.find((a) => a.id === id || a.name === id));
   const all = useStore((s) => s.agents);
   const approvals = useStore(pendingApprovals);
-  const chat = useStore((s) => (agent ? s.chats[agent.id] : undefined));
+  const held = useStore((s) => (agent ? s.chats[agent.id] : undefined));
+  // Messages as the owner reads them, without the frames meant for Claude (frames.ts).
+  const chat = useMemo(() => held?.map((c) => unframe(c, stripNotes)), [held]);
   const timeout = useStore((s) => s.config?.approvalTimeoutSec);
   const wide = useMedia('(min-width: 1360px)');
   const [menu, setMenu] = useState(false);
@@ -327,7 +330,7 @@ function Chat({ items, agent, pending = [], starting, onWake }: { items: ChatIte
     <div className="chat" ref={scroller} onScroll={onScroll}>
       <div className="chat-inner">
         {!items ? <ChatSkeleton /> : null}
-        {items && !items.length ? (
+        {items && !items.length && agent.status !== 'working' ? (
           <div className="chat-empty">
             <Avatar agent={agent} size={56} />
             <p className="muted">{starting ? 'Starting…' : agent.status === 'closed' ? 'Asleep. Wake it, or just send a message.' : 'Nothing yet. Say what it should do.'}</p>
@@ -386,7 +389,7 @@ function TurnView({ t, agent, running }: { t: Turn; agent: A; running: boolean }
   return (
     <section className="turn">
       {t.ask ? <Msg it={t.ask} fileBase={fileBase} /> : null}
-      {t.notices.map((n) => n.kind === 'notice' ? <p key={n.id} className={`notice n-${n.level}`}><Icon name="shield" size={15} />{n.text}</p> : null)}
+      {t.notices.map((n) => n.kind === 'notice' ? <NotRun key={n.id} n={n} /> : null)}
       {running ? (
         <>
           <Progress agent={agent} steps={tools.length} since={t.ask?.ts} open={open} onToggle={() => setOpen(!open)} />
@@ -419,11 +422,9 @@ const peerLabel = (to: string) => (/^(uds:|\/)/.test(to) ? 'another agent' : to.
 
 function WorkSummary({ tools }: { tools: Tool[] }) {
   const diff = tools.reduce((acc, t) => { const d = toolDiff(t.name, t.input); if (d) { const c = diffCount(d); acc.add += c.add; acc.del += c.del; } return acc; }, { add: 0, del: 0 });
-  const errs = tools.filter((t) => t.error).length;
   return (
     <>
-      {diff.add || diff.del ? <span className="num small"><span className="plus">+{diff.add}</span> <span className="minus">−{diff.del}</span></span> : null}
-      {errs ? <span className="err small">{errs} failed</span> : null}
+      {diff.add || diff.del ? <span className="num small">{diff.add ? <span className="plus">+{diff.add}</span> : null}{diff.del ? <span className="minus">{diff.add ? ' ' : ''}−{diff.del}</span> : null}</span> : null}
     </>
   );
 }
@@ -438,7 +439,7 @@ function Progress({ agent, steps, since, open, onToggle }: { agent: A; steps: nu
     <button className={`progress ${waiting ? 'paused' : ''}`} onClick={onToggle} disabled={!onToggle} aria-expanded={open}>
       {waiting ? <span className="st-dot" /> : <span className="spin" />}
       {/* While it waits, say so in the dock's amber, so the strip and the dock read as one wait, not "Paused". */}
-      <span className="progress-now">{waiting ? 'Waiting on you' : v !== 'minimal' && agent.activity ? prettyActivity(agent.activity, agent.cwd) : 'Working'}</span>
+      <span className="progress-now">{waiting ? 'Waiting on you' : v === 'detailed' && agent.activity ? prettyActivity(agent.activity, agent.cwd) : doingLine(agent)}</span>
       <span className="faint small num">{[steps ? `${steps} step${steps > 1 ? 's' : ''}` : '', elapsed > 1500 ? dur(elapsed) : ''].filter(Boolean).join(' · ')}</span>
       {onToggle && steps ? <Icon name={open ? 'up' : 'down'} size={14} /> : null}
       {!waiting ? <span className="progress-bar" /> : null}
@@ -457,11 +458,31 @@ function Timeline({ work, agent }: { work: ChatItem[]; agent: A }) {
   );
 }
 
+/** The owner's own message, sent from another agent's chat with an @tag: a link back to that chat. */
+function TaggedFrom({ name }: { name: string }) {
+  const from = useStore((st) => st.agents.find((a) => a.name === name));
+  return <>{from ? <button className="tagged-from" onClick={() => go(`agent/${from.id}`)}>from your chat with {name}</button> : `from your chat with ${name}`} · </>;
+}
+
+/** A step that didn't run. Declined or stopped is routine, so it's one grey line; blocked by a rule or a check may be why
+ *  the agent is stuck, so it keeps the shield in amber and full-strength text. Either way, tap for the reason. */
+function NotRun({ n }: { n: Extract<ChatItem, { kind: 'notice' }> }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <div className={`not-run ${n.declined ? 'declined' : ''}`}>
+      <button onClick={() => setOpen(!open)} aria-expanded={open}>
+        <Icon name="shield" size={15} /><span className="trunc">{n.what ? `${n.declined ? 'Declined' : 'Blocked'}: ${n.what}` : n.text}</span><Icon name={open ? 'up' : 'down'} size={14} />
+      </button>
+      {open ? <p className="small">{n.text}</p> : null}
+    </div>
+  );
+}
+
 function Msg({ it, fileBase, interim }: { it: ChatItem; fileBase: string; interim?: boolean }) {
-  if (it.kind === 'user') return <div className="msg user"><div className="bubble"><Md text={stripNotes(it.text)} fileBase={fileBase} /></div><time className="faint small">{it.midTurn ? 'sent mid-turn · ' : ''}{clock(it.ts)}</time><NotesTab text={it.text} agentId={fileBase ?? ''} /></div>;
+  if (it.kind === 'user') return <div className="msg user"><div className="bubble"><Md text={stripNotes(it.text)} fileBase={fileBase} /></div><time className="faint small">{it.taggedFrom ? <TaggedFrom name={it.taggedFrom} /> : null}{it.midTurn ? 'sent mid-turn · ' : ''}{clock(it.ts)}</time><NotesTab text={it.text} agentId={fileBase ?? ''} /></div>;
   if (it.kind === 'assistant') return <div className={`msg assistant ${interim ? 'interim' : ''}`}><Reply text={it.text} fileBase={fileBase} /></div>;
   if (it.kind === 'command') return <div className="msg command"><span className="cmd-chip">{it.text}</span></div>;
-  if (it.kind === 'peer') return <PeerBubble dir="in" name={it.from} text={it.text} ts={it.ts} fileBase={fileBase} />;
+  if (it.kind === 'peer') return <><PeerBubble dir="in" name={it.from} via={it.via} text={it.text} ts={it.ts} fileBase={fileBase} />{it.notes ? <NotesTab text={it.notes} agentId={fileBase ?? ''} /> : null}</>;
   if (it.kind === 'system' && it.compact) return <Compacted it={it} fileBase={fileBase} />;
   if (it.kind === 'system') return <p className="msg system faint small">{it.text}</p>;
   return null;
@@ -471,16 +492,17 @@ function Msg({ it, fileBase, interim }: { it: ChatItem; fileBase: string; interi
  * A message between agents: "↘ from CCC-Tester" (it came in) or "↗ to Vm-Manager" (this agent's SendMessage).
  * Collapsed to its first line; tap to read it all. The name opens that agent when it is one of ours.
  */
-function PeerBubble({ dir, name, text, summary, ts, fileBase }: { dir: 'in' | 'out'; name: string; text: string; summary?: string; ts: string; fileBase: string }) {
+function PeerBubble({ dir, name, via, text, summary, ts, fileBase }: { dir: 'in' | 'out'; name: string; via?: string; text: string; summary?: string; ts: string; fileBase: string }) {
   const [open, setOpen] = useState(false);
-  const peer = useStore((st) => st.agents.find((a) => a.name === name));
+  // From a computer: its name may match an agent here, but it isn't that agent. The link goes to the computers.
+  const peer = useStore((st) => (via ? undefined : st.agents.find((a) => a.name === name)));
   const first = (summary || text.split('\n').find((l) => l.trim()) || '').trim();
   return (
     <div className={`peer-msg ${dir} ${open ? 'open' : ''}`}>
       <div className="peer-head">
         <span className="peer-dir" aria-hidden="true">{dir === 'in' ? '↘' : '↗'}</span>
         <span className="faint small">{dir === 'in' ? 'from' : 'to'}</span>
-        {peer ? <button className="peer-name" onClick={() => go(`agent/${peer.id}`)} title={`Open ${peer.name}`}><Avatar agent={peer} size={18} />{name}</button> : <b className="peer-name">{name}</b>}
+        {peer ? <button className="peer-name" onClick={() => go(`agent/${peer.id}`)} title={`Open ${peer.name}`}><Avatar agent={peer} size={18} />{name}</button> : via ? <button className="peer-name" onClick={() => go('settings/computers')} title={`On ${via}: open Computers`}><Icon name="laptop" size={16} /><span className="peer-who">{name}</span><span className="faint peer-via trunc">{via}</span></button> : <b className="peer-name">{name}</b>}
         <time className="faint small">{clock(ts)}</time>
       </div>
       <button className="peer-body" onClick={() => setOpen(!open)} aria-expanded={open} aria-label={open ? 'Collapse message' : 'Expand message'}>
@@ -521,8 +543,8 @@ function Steps({ items, cwd }: { items: Tool[]; cwd: string }) {
       <button className="steps-head" onClick={() => setOpen(!open)} aria-expanded={open}>
         <span>{items.length} steps</span>
         <span className="faint">{[...counts].map(([n, c]) => `${TOOL_WORD[n] ?? n.replace(/^mcp__/, '')}${c > 1 ? ` ×${c}` : ''}`).join(' · ')}</span>
-        {diff.add || diff.del ? <span className="num small"><span className="plus">+{diff.add}</span> <span className="minus">−{diff.del}</span></span> : null}
-        {errs ? <span className="err small">{errs} failed</span> : null}
+        {diff.add || diff.del ? <span className="num small">{diff.add ? <span className="plus">+{diff.add}</span> : null}{diff.del ? <span className="minus">{diff.add ? ' ' : ''}−{diff.del}</span> : null}</span> : null}
+        {errs ? <span className="faint small err-count">{errs} error{errs > 1 ? 's' : ''}</span> : null}
         <Icon name={open ? 'up' : 'down'} size={15} />
       </button>
       {open ? <div className="steps-list">{items.map((t) => <Step key={t.id} t={t} cwd={cwd} />)}</div> : null}
@@ -933,7 +955,7 @@ function Composer({ agent, desktop, onQueued, dropPending }: { agent: A; desktop
         <textarea ref={ta} rows={1} value={text} onChange={(e) => { setText(e.target.value); caret.current = e.target.selectionStart; }}
           onSelect={(e) => { caret.current = e.currentTarget.selectionStart; }}
           onPaste={(e) => { const fl = Array.from(e.clipboardData.files); if (fl.length) { e.preventDefault(); void attach(fl); } }}
-          placeholder={asleep ? `Message wakes ${agent.name}` : busy ? `Queue a message for ${agent.name}` : `Message ${agent.name}`}
+          placeholder={asleep ? `Message wakes ${agent.name}` : busy && !coarse ? `Queue a message for ${agent.name}` : `Message ${agent.name}`}
           aria-label={`Message ${agent.name}`} enterKeyHint={coarse ? 'enter' : 'send'}
           aria-autocomplete="list" aria-expanded={open}
           onKeyDown={(e) => {
@@ -1118,7 +1140,7 @@ function AgentMenu({ agent, onClose, peers }: { agent: A; onClose: () => void; p
         <button className="menu-item" onClick={() => setEdit('mode')}><Icon name="shield" />Change mode<span className="faint small push">{MODE_LABEL[agent.mode]}</span></button>
         <button className="menu-item" onClick={() => void run(() => navigator.clipboard.writeText(`cd "${agent.cwd}" && claude --resume ${agent.sessionId}`), 'Resume command copied')}><Icon name="copy" />Copy resume command</button>
         <div className="menu-sep" />
-        {!asleep ? <button className="menu-item" onClick={() => void run(() => api.close(agent.id), `${agent.name} is going to sleep`)}><Icon name="moon" />Sleep<span className="faint small push">sends /exit</span></button> : null}
+        {!asleep ? <button className="menu-item" onClick={() => void run(() => api.close(agent.id), `${agent.name} is going to sleep`)}><Icon name="moon" />Sleep<span className="faint small push">keeps the conversation</span></button> : null}
         {!asleep ? <button className="menu-item danger" onClick={() => void run(() => api.close(agent.id, 'kill'), `${agent.name} killed`)}><Icon name="x" />Kill now</button> : null}
         {asleep ? <button className="menu-item" onClick={() => void run(async () => { await api.archive(agent.id); go('agents'); }, `${agent.name} hidden`)}><Icon name="archive" />Hide from list</button> : null}
       </div>
