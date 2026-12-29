@@ -2,7 +2,7 @@
 //   name · line 2: state ("2 waiting", or what it is doing) then the model · the context ring with % · ⋯
 // The release label, the connection and prev/next agent live in the ⋯ sheet. A red connection chip still shows here
 // when the link is slow or down, so an outage is never hidden on this screen.
-// Tabs: Base UI Tabs (line, with an indicator and roving focus) and Badge counts; all five fit down to 360 px.
+// Tabs: Base UI Tabs (a segmented pill that slides, with roving focus): Chat, Work, Terminal. Files opens from Work.
 import { Tabs } from '@base-ui/react/tabs';
 import { ChevronLeft, Ellipsis, PanelLeft, Power } from 'lucide-react';
 import { useSideOpen } from '@/ui/side';
@@ -11,11 +11,10 @@ import { statusLine } from '../util.ts';
 import { Avatar } from '../components/Avatar.tsx';
 import { Ring } from '../components/Usage.tsx';
 import { PingChip, usePing } from '../components/Ping.tsx';
-import { Badge } from '@/ui/badge';
 import { Button } from '@/ui/button';
 import { cn } from '@/ui/utils';
 
-export type Pane = 'chat' | 'changes' | 'files' | 'artifacts' | 'terminal';
+export type Pane = 'chat' | 'work' | 'files' | 'terminal';
 
 const icon = 'size-11 rounded-[14px] text-muted-foreground hover:text-foreground';
 
@@ -75,21 +74,19 @@ export function AgentHeader({ agent, mine, approvals, desktop, starting, onBack,
 }
 
 export function AgentTabs({ active, beside, counts, onPick }: { active: Pane; beside?: Pane; counts: Partial<Record<Pane, number>>; onPick: (p: Pane) => void }) {
-  const items: [Pane, string, string?][] = [['chat', 'Chat'], ['changes', 'Changes'], ['files', 'Files'], ['artifacts', 'Artifacts'], ['terminal', 'Terminal', 'Terminal  T']];
+  const items: [Pane, string, string?][] = [['chat', 'Chat'], ['work', 'Work'], ['terminal', 'Terminal', 'Terminal  T']];
   return (
-    <Tabs.Root value={active}>
+    <Tabs.Root value={active === 'files' ? 'work' : active} className="tabs-wrap">
       {/* Each tab acts on click (and Enter/Space after arrow keys), so tapping the open Terminal tab still toggles the split. */}
-      <Tabs.List aria-label="View" className="tabs v2 relative flex gap-0.5 px-2">
+      <Tabs.List aria-label="View" className="tabs seg3">
+        <Tabs.Indicator className="seg3-on" />
         {items.map(([p, label, title]) => (
-          <Tabs.Tab key={p} value={p} title={beside === p ? 'Terminal is open beside the chat: click to close  T' : title} data-beside={beside === p ? '' : undefined} onClick={() => onPick(p)}
-            className="flex h-11 min-w-0 flex-auto items-center justify-center gap-1 px-1.5 text-[14px] font-[560] whitespace-nowrap text-muted-foreground outline-none transition-colors duration-150 hover:text-foreground focus-visible:rounded-[10px] focus-visible:ring-2 focus-visible:ring-ring data-active:text-foreground min-[900px]:flex-none min-[900px]:px-3">
-            {label}
-            {/* Open beside the main pane (desktop split): a small dot, the tab stays clickable to close it. */}
+          <Tabs.Tab key={p} value={p} title={beside === p ? `${label} is open beside the chat: click to close` : title} data-beside={beside === p ? '' : undefined} onClick={() => onPick(p)} className="seg3-tab">
+            {label}{counts[p] ? <span className="seg3-n num">{counts[p]}</span> : null}
+            {/* Open beside the chat (laptop): a small dot, the tab stays clickable to close it. */}
             {beside === p ? <span className="tab-beside" aria-label="(open beside)" /> : null}
-            {counts[p] ? <Badge className="h-5 min-w-5 rounded-full bg-white/10 px-1.5 text-[12px] font-[680] text-foreground tabular-nums">{counts[p]}</Badge> : null}
           </Tabs.Tab>
         ))}
-        <Tabs.Indicator className="absolute bottom-0 left-(--active-tab-left) h-0.5 w-(--active-tab-width) rounded-full bg-primary transition-[left,width] duration-200 ease-ccc motion-reduce:transition-none" />
       </Tabs.List>
     </Tabs.Root>
   );

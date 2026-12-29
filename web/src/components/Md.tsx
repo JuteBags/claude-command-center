@@ -58,10 +58,10 @@ export function Link({ text, href, base }: { text: ReactNode; href: string; base
 const base_ = (p: string) => p.split(/[\\/]/).pop() ?? p;
 function ArtLink({ text, href, base }: { text: ReactNode; href: string; base: string }) {
   return (
-    <a href={href} title="Preview in Artifacts" onClick={(e) => {
+    <a href={href} title="Preview in Work" onClick={(e) => {
       e.preventDefault();
       try { sessionStorage.setItem(`ccc.art.${base}`, href); } catch { /* ignore */ }
-      go(`agent/${base}/artifacts`);
+      go(`agent/${base}/work`);
     }}>{text}</a>
   );
 }

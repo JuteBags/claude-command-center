@@ -9,12 +9,10 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { api, WORKSPACE, type LocalArtifact, type PublishedArtifact } from '../api.ts';
 import { toast } from '../store.ts';
 import type { ChatItem } from '../types.ts';
-import { ago, base, shortPath } from '../util.ts';
-import { AgentProcs } from './Procs.tsx';
+import { ago, base } from '../util.ts';
 import { Icon } from './Icon.tsx';
 import { Md } from './Md.tsx';
 import { Sheet } from './Sheet.tsx';
-import { ListSkeleton } from '@/ui/skeleton';
 
 export interface Artifact { key: string; kind: 'link' | 'html' | 'md' | 'pdf' | 'image' | 'svg' | 'published'; title: string; ref: string; ts: string | number; pub?: PublishedArtifact; /** Whose files: the agent's, or the work folder's (a file outside the agent's folder). */ root?: string }
 
@@ -72,13 +70,13 @@ function usePublished(agentId: string) {
   return { list, reload: load };
 }
 
-const ICON: Record<Artifact['kind'], string> = { link: 'link', published: 'globe', html: 'globe', md: 'files', pdf: 'files', svg: 'image', image: 'image' };
-const LABEL: Record<Artifact['kind'], string> = { link: 'Opens in Claude', published: 'Artifact', html: 'Web page', md: 'Document', pdf: 'PDF', svg: 'Image', image: 'Image' };
-const tsOf = (t: string | number) => (typeof t === 'number' ? t : Date.parse(t));
+export const ICON: Record<Artifact['kind'], string> = { link: 'link', published: 'globe', html: 'globe', md: 'files', pdf: 'files', svg: 'image', image: 'image' };
+export const LABEL: Record<Artifact['kind'], string> = { link: 'Opens in Claude', published: 'Artifact', html: 'Web page', md: 'Document', pdf: 'PDF', svg: 'Image', image: 'Image' };
+export const tsOf = (t: string | number) => (typeof t === 'number' ? t : Date.parse(t));
 
 /**
  * An agent's artifacts: the box's local files, published ones and claude.ai links in the chat, newest first. The
- * tab and its count share it. `refresh`: a value that changes when the box's list may have (the chat growing in
+ * Work tab, its count and the links under replies share it. `refresh`: a value that changes when the box's list may have (the chat growing in
  * the tab; a turn ending for the count, so a closed tab doesn't ask on every message).
  */
 export function useArtifactList(agentId: string, cwd: string, items: ChatItem[] | undefined, refresh: number) {
@@ -96,47 +94,6 @@ export function useArtifactList(agentId: string, cwd: string, items: ChatItem[] 
   return { list, pubs, files, reload };
 }
 
-export function Artifacts({ agentId, cwd, items, desktop }: { agentId: string; cwd: string; items: ChatItem[] | undefined; desktop: boolean }) {
-  const { list, pubs, files, reload } = useArtifactList(agentId, cwd, items, items?.length ?? 0);
-  const key = `ccc.art.${agentId}`;
-  const [sel, setSel] = useState<string | null>(() => sessionStorage.getItem(key));
-  const pick = (k: string | null) => { setSel(k); try { if (k) sessionStorage.setItem(key, k); else sessionStorage.removeItem(key); } catch { /* ignore */ } };
-  const cur = list.find((a) => a.key === sel || (a.kind === 'published' && sel && sameLink(a.ref, sel))) ?? (desktop ? list[0] : undefined);
-
-  if (!items && !pubs.length && !files?.length) return <div className="arts"><ListSkeleton rows={3} label="Loading the artifacts" /></div>;
-  if (!list.length) {
-    return (
-      <div className="arts empty-state">
-        <AgentProcs agentId={agentId} />
-        <Icon name="image" size={30} />
-        <p className="quiet-big">Nothing to preview yet</p>
-        <p className="muted">Artifacts, web pages, documents and images this agent makes show up here.</p>
-      </div>
-    );
-  }
-  const listView = (
-    <div className="arts-list">
-      <AgentProcs agentId={agentId} />
-      <div role="list">
-      {list.map((a) => (
-        <button key={a.key} role="listitem" className={`art-row ${cur?.key === a.key ? 'sel' : ''}`} onClick={() => pick(a.key)}>
-          <span className={`art-icon k-${a.kind}`}><Icon name={ICON[a.kind]} size={18} /></span>
-          <span className="art-text"><span className="art-title trunc">{a.title}</span><span className="faint small trunc">{LABEL[a.kind]}{a.kind === 'published' || a.kind === 'link' ? '' : ` · ${shortPath(a.ref, cwd)}`}</span></span>
-          <span className="faint small">{ago(tsOf(a.ts))}</span>
-        </button>
-      ))}
-      </div>
-    </div>
-  );
-  if (!desktop && cur) return <div className="arts"><Preview a={cur} agentId={agentId} onBack={() => pick(null)} onReload={reload} /></div>;
-  return (
-    <div className={`arts ${desktop ? 'desk' : ''}`}>
-      {listView}
-      {desktop && cur ? <div className="arts-view"><Preview a={cur} agentId={agentId} onReload={reload} /></div> : null}
-    </div>
-  );
-}
-
 /** The published page itself: a sandboxed frame (html) or rendered Markdown. */
 export function PublishedFrame({ pub }: { pub: PublishedArtifact }) {
   const [md, setMd] = useState<string | null>(null);
@@ -150,7 +107,7 @@ export function PublishedFrame({ pub }: { pub: PublishedArtifact }) {
   return <div className="art-zoom"><iframe key={pub.viewUrl} className="art-frame" src={pub.viewUrl} sandbox="allow-scripts allow-popups allow-forms" title={pub.title} /></div>;
 }
 
-function Preview({ a, agentId: chatId, onBack, onReload }: { a: Artifact; agentId: string; onBack?: () => void; onReload: () => void }) {
+export function Preview({ a, agentId: chatId, onBack, onReload }: { a: Artifact; agentId: string; onBack?: () => void; onReload: () => void }) {
   const agentId = a.root ?? chatId;
   const [md, setMd] = useState<string | null>(null);
   useEffect(() => {

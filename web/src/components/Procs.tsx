@@ -234,7 +234,7 @@ export function AgentProcs({ agentId }: { agentId: string }) {
   return (
     <section className="arts-procs" aria-labelledby={`h-procs-${agentId}`}>
       <h2 id={`h-procs-${agentId}`} className="sec-h">Processes and previews</h2>
-      <ProcList agentId={agentId} from="the Artifacts tab" />
+      <ProcList agentId={agentId} from="the Work tab" />
       {waiting.length ? <details className="notes-wait"><summary>Goes along with your next message ({waiting.length})</summary><ul>{waiting.map((n) => <li key={n.id}>{shortNote(n.text)}</li>)}</ul></details> : null}
     </section>
   );
@@ -281,7 +281,7 @@ export function NotesTab({ text, agentId }: { text: string; agentId: string }) {
       {open ? (
         <div className="notes-list">
           <ul>{l.map((t, i) => <li key={i}>{t}</li>)}</ul>
-          <a href={`#/agent/${agentId}/artifacts`}>All its processes</a>
+          <a href={`#/agent/${agentId}/work`}>All its processes</a>
         </div>
       ) : null}
     </>

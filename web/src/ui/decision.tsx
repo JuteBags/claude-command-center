@@ -165,7 +165,7 @@ export function ApprovalDecision({ a, agent, of, hotkeys, timeoutSec }: {
         {diff ? <Diff lines={diff} max={14} /> : !isCmd && !path ? <InputView input={a.input} /> : null}
         {reasonText || tag ? (
           <p className="m-0 flex items-start gap-2 text-[13px] text-muted-foreground">
-            <span className="min-w-0 flex-1">{reasonText}</span>
+            {reasonText ? <span className="min-w-0 flex-1">{reasonText}</span> : null}
             {tag ? (
               <Badge className={cn('h-6 shrink-0 rounded-full px-2.5 text-[12px] font-[560]', DANGER.includes(tag) ? 'bg-bad-soft text-[color-mix(in_oklab,var(--bad)_55%,white)]' : 'bg-white/8 text-muted-foreground')}>
                 {RISK_LABEL[tag].replace(/^./, (c) => c.toUpperCase())}

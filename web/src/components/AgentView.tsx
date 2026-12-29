@@ -1,4 +1,4 @@
-// Depth 1: one agent. Header (who, what it's doing), panes Chat · Changes · Terminal, then what waits on
+// Depth 1: one agent. Header (who, what it's doing), panes Chat · Work · Terminal, then what waits on
 // you docked above the composer so your thumb finds it in the same place every time.
 import { Fragment, lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useAttachments, loadDraft, saveDraft, attach as attachFiles, take as takeAttachments, remove as removeAttachment, retry as retryAttachment } from '../attachments.ts';
@@ -10,7 +10,7 @@ import { unframe } from '../frames.ts';
 import { insertAt, mirrorBox, type Span } from '../sync.ts';
 import { Avatar } from './Avatar.tsx';
 import { DialogCard, Diff } from './Cards.tsx';
-import { DockedDecision } from '@/ui/decision';
+import { DockedDecision, headTitle } from '@/ui/decision';
 import { Icon } from './Icon.tsx';
 import { reportEvent } from '../report.ts';
 import { Reply } from './Mdx.tsx';
@@ -25,14 +25,18 @@ import { PanelRightClose } from 'lucide-react';
 import { toggleSide } from '@/ui/side';
 import { Sheet } from './Sheet.tsx';
 import { Files } from './Files.tsx';
-import { Artifacts, useArtifactList } from './Artifacts.tsx';
+import { useArtifactList, type Artifact } from './Artifacts.tsx';
+import { MadeLinks, Work } from './Work.tsx';
 import { CAP_WARN_MS, HINT_MS, UPLOAD_CAP_MIN } from '../silence.ts';
 import { VoiceRefused, retryLiveVoice, startLiveVoice, startRecording, voiceSupported, type LiveVoice, type LiveVoiceState, type Recorder } from '../voice.ts';
-import { ChatSkeleton, Empty, ListSkeleton } from '@/ui/skeleton';
+import { ChatSkeleton } from '@/ui/skeleton';
 const TerminalLazy = lazy(() => import('./Terminal.tsx').then((m) => ({ default: m.Terminal })));
 const Terminal = (p: { id: string; running: boolean; onWake: () => void }) => <Suspense fallback={<div className="term-wrap" />}><TerminalLazy {...p} /></Suspense>;
 
-type Pane = 'chat' | 'changes' | 'files' | 'artifacts' | 'terminal';
+type Pane = 'chat' | 'work' | 'files' | 'terminal';
+/** Laptop: what sits beside the chat. Remembered; "chat only" is remembered too. */
+type Beside = 'work' | 'term' | 'none';
+const besideNow = (): Beside => { const v = localStorage.getItem('ccc.beside'); return v === 'work' || v === 'term' || v === 'none' ? v : localStorage.getItem('ccc.split') === '1' ? 'term' : 'work'; };
 
 function splitLayout() {
   try { const l = JSON.parse(localStorage.getItem('ccc.splitLayout') ?? ''); return l && typeof l.main === 'number' && typeof l.term === 'number' ? l : undefined; } catch { return undefined; }
@@ -49,10 +53,12 @@ export function AgentView({ id, pane, desktop }: { id: string; pane: Pane; deskt
   const chat = useMemo(() => held?.map((c) => unframe(c, stripNotes)), [held]);
   const timeout = useStore((s) => s.config?.approvalTimeoutSec);
   const wide = useMedia('(min-width: 1360px)');
+  const roomy = useMedia('(min-width: 1180px)');
   const [menu, setMenu] = useState(false);
   const v = useVerbosity();
-  const [split, setSplit] = useState(() => localStorage.getItem('ccc.split') === '1');
-  const setSplitTo = (v: boolean) => { setSplit(v); localStorage.setItem('ccc.split', v ? '1' : '0'); };
+  const [beside, setBesideS] = useState<Beside>(besideNow);
+  const setBeside = (b: Beside) => { setBesideS(b); localStorage.setItem('ccc.beside', b); };
+  const [viewing, setViewing] = useState(false); // a picture, page or diff is open in Work
 
   useEffect(() => {
     if (!agent) return;
@@ -89,7 +95,7 @@ export function AgentView({ id, pane, desktop }: { id: string; pane: Pane; deskt
   // without the agent (still syncing), then with it, and React needs the same hooks both times.
   // The tab's count is the list it shows (the box's files too), refreshed as turns end.
   const turns = useMemo(() => (chat ?? []).filter((i) => i.kind === 'turn').length, [chat]);
-  const arts = useArtifactList(agent?.id ?? '', agent?.cwd ?? '', chat, turns).list.length;
+  const arts = useArtifactList(agent?.id ?? '', agent?.cwd ?? '', chat, pane === 'work' ? chat?.length ?? 0 : turns);
   // Waking: from Wake, or from a message sent while asleep. "Starting…" until it's really up (10–30 s on a
   // long conversation). Messages sent meanwhile show as pending until they land in the conversation.
   const [waking, setWaking] = useState(false);
@@ -120,14 +126,22 @@ export function AgentView({ id, pane, desktop }: { id: string; pane: Pane; deskt
   const mine = approvals.filter((p) => p.agentId === agent.id).sort((a, b) => a.createdAt - b.createdAt);
   const dockTotal = docked.length + (agent.dialog && !docked.length ? 1 : 0);
   const files = changes(chat ?? []);
+  const canBeside = (b: Beside) => desktop && (b === 'term' ? wide : b === 'work' ? roomy : false);
   const setPaneTo = (p: Pane) => {
-    if (p === 'terminal' && wide && desktop) { setSplitTo(!split); if (pane === 'terminal') go(`agent/${agent.id}`, true); return; }
-    // Chat only (owner, 6 Dec 2026): Chat while the chat is already the main pane closes the terminal beside it.
-    // From Changes or Files, Chat just switches the main pane and the terminal stays.
-    if (p === 'chat' && pane === 'chat' && split) { setSplitTo(false); return; }
+    const b: Beside | null = p === 'terminal' ? 'term' : p === 'work' ? 'work' : null;
+    // With room, Terminal and Work open beside the chat, and the same tab closes them again.
+    if (b && canBeside(b)) {
+      if (pane === 'chat') setBeside(beside === b ? 'none' : b);
+      else { setBeside(b); if (pane !== 'files' || b === 'work') go(`agent/${agent.id}`, true); }
+      return;
+    }
+    // Chat only (owner, 6 Dec 2026): Chat while the chat is already the main pane closes what is beside it.
+    if (p === 'chat' && pane === 'chat' && canBeside(beside)) { setBeside('none'); return; }
+    if (p === 'work') { sessionStorage.removeItem(`ccc.art.${agent.id}`); setViewing(false); }
     go(`agent/${agent.id}${p === 'chat' ? '' : `/${p}`}`, true);
   };
-  const showSplit = split && wide && desktop;
+  const showSplit = beside === 'term' && canBeside('term');
+  const showWork = beside === 'work' && canBeside('work') && pane === 'chat';
   // The tab bar shows the main pane; the Terminal tab carries an "open beside" mark while the split is on.
   const starting = !up && (waking || agent.status === 'starting');
   const wake = () => { setWaking(true); navigator.vibrate?.(10); void api.open(agent.id, undefined, agent.name).catch(() => setWaking(false)); };
@@ -153,21 +167,20 @@ export function AgentView({ id, pane, desktop }: { id: string; pane: Pane; deskt
         {agent.background ? <span>{agent.background}</span> : null}
       </div> : null}
 
-      <AgentTabs active={pane} beside={showSplit ? 'terminal' : undefined} counts={{ changes: files.length, artifacts: arts }} onPick={setPaneTo} />
+      <AgentTabs active={pane} beside={showSplit ? 'terminal' : showWork ? 'work' : undefined} counts={{ work: arts.list.length + files.filter((f) => !arts.list.some((a) => a.ref === f.path)).length }} onPick={setPaneTo} />
 
       {/* Chat | terminal, with a drag handle between them (shadcn Resizable = react-resizable-panels). One tree either way,
           so opening or closing the terminal never remounts the chat (its scroll and the composer text stay). The split
           is remembered, and the terminal keeps at least ~MIN_COLS columns. */}
       <Group orientation="horizontal" className="agent-body" onLayoutChanged={(l) => { if (showSplit) localStorage.setItem('ccc.splitLayout', JSON.stringify(l)); }}>
-        <Panel id="main" minSize={showSplit ? '420px' : undefined} className="agent-panel">
+        <Panel id="main" minSize={showSplit || showWork ? '420px' : undefined} className="agent-panel">
           <div className="agent-main">
             {pane === 'terminal' && !showSplit
               ? <Terminal id={agent.id} running={agent.running} onWake={wake} />
-              : pane === 'changes' ? <Changes files={files} cwd={agent.cwd} loading={!chat} />
+              : pane === 'work' ? <Work agentId={agent.id} cwd={agent.cwd} arts={arts} files={files} loading={!chat} desktop={desktop} onView={setViewing} />
               : pane === 'files' ? <Files agentId={agent.id} cwd={agent.cwd} desktop={desktop} />
-              : pane === 'artifacts' ? <Artifacts agentId={agent.id} cwd={agent.cwd} items={chat} desktop={desktop} />
-              : <Chat items={chat} agent={agent} pending={pending} starting={starting} onWake={wake} />}
-            {(pane !== 'terminal' || showSplit) && pane !== 'files' && pane !== 'artifacts' ? (
+              : <Chat items={chat} arts={arts.list} agent={agent} pending={pending} starting={starting} onWake={wake} />}
+            {pane === 'chat' || (pane === 'terminal' && showSplit) || (pane === 'work' && !desktop && !viewing) ? (
               <div className="dock">
                 {docked[0] ? (
                   <DockedDecision key={docked[0].id} a={docked[0]} agent={agent} of={dockTotal > 1 ? `1 of ${dockTotal}` : undefined} hotkeys={desktop} timeoutSec={timeout} />
@@ -179,13 +192,18 @@ export function AgentView({ id, pane, desktop }: { id: string; pane: Pane; deskt
             ) : null}
           </div>
         </Panel>
-        {showSplit ? <Separator className="split-sep" /> : null}
+        {showSplit || showWork ? <Separator className="split-sep" /> : null}
+        {showWork ? (
+          <Panel id="work" minSize="280px" maxSize="480px" defaultSize="340px" className="agent-panel">
+            <Work beside agentId={agent.id} cwd={agent.cwd} arts={arts} files={files} loading={!chat} desktop />
+          </Panel>
+        ) : null}
         {showSplit ? (
           <Panel id="term" minSize="380px" defaultSize={`${splitLayout()?.term ?? 46}%`} className="agent-panel">
             <aside className="agent-term">
               <div className="term-head">
                 <span>Terminal</span>
-                <button className="icon-btn term-close" onClick={() => setSplitTo(false)} title="Close the terminal: chat only  (T)" aria-label="Close the terminal"><PanelRightClose size={17} /></button>
+                <button className="icon-btn term-close" onClick={() => setBeside('none')} title="Close the terminal: chat only  (T)" aria-label="Close the terminal"><PanelRightClose size={17} /></button>
               </div>
               <Terminal id={agent.id} running={agent.running} onWake={wake} />
             </aside>
@@ -258,7 +276,7 @@ const WINDOW = 30;
 /** A message sent while the agent can't take it yet; `voice` is a voice note still being written down. */
 interface Pending { text: string; at: number; voice?: boolean }
 
-function Chat({ items, agent, pending = [], starting, onWake }: { items: ChatItem[] | undefined; agent: A; pending?: Pending[]; starting?: boolean; onWake?: () => void }) {
+function Chat({ items, arts, agent, pending = [], starting, onWake }: { items: ChatItem[] | undefined; arts: Artifact[]; agent: A; pending?: Pending[]; starting?: boolean; onWake?: () => void }) {
   const scroller = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
   const [below, setBelow] = useState(false);
@@ -340,7 +358,7 @@ function Chat({ items, agent, pending = [], starting, onWake }: { items: ChatIte
         {items?.length && (ts.length > win || more) ? <button className="chat-older faint small" onClick={earlier} disabled={older}>{older ? <><span className="spin" /> Loading earlier messages…</> : 'Earlier messages'}</button> : null}
         {shown.map((t, i) => (
           // Notes for this agent (a process of its stopped) sit in time order: before the first turn after them.
-          <Fragment key={t.id}><TurnView t={t} agent={agent} running={live && i === shown.length - 1 && !t.done} /></Fragment>
+          <Fragment key={t.id}><TurnView t={t} arts={arts} agent={agent} running={live && i === shown.length - 1 && !t.done} /></Fragment>
         ))}
         {pending.map((p) => (
           <div key={p.at} className="msg user pending"><div className="bubble">{p.voice ? <span className="voice-pending"><Icon name="mic" size={15} />{p.text}</span> : <Md text={p.text} fileBase={agent.id} />}</div>
@@ -368,11 +386,10 @@ function NextUp({ current }: { current: string }) {
   const next = useStore((s) => s.agents.filter((a) => a.id !== current && (a.dialog || approvals.some((p) => p.agentId === a.id)))
     .sort((a, b) => (a.needsSince ?? a.lastActive) - (b.needsSince ?? b.lastActive))[0]);
   if (!next) return null;
-  const n = approvals.filter((p) => p.agentId === next.id).length;
+  const first = approvals.filter((p) => p.agentId === next.id).sort((a, b) => a.createdAt - b.createdAt)[0];
   return (
-    <button className="next-up" onClick={() => go(`agent/${next.id}`, true)}>
-      <Avatar agent={next} size={26} waiting /><span>Next: {next.name}</span>
-      <span className="pill p-need">{waitLabel(next)}</span><Icon name="next" size={15} />
+    <button className="next-up" onClick={() => go(`agent/${next.id}`, true)} title={`${next.name}: ${waitLabel(next)}`}>
+      <Avatar agent={{ id: next.id, status: 'idle', unread: false }} size={24} /><span className="trunc"><b>Next:</b> {next.name}, {first ? headTitle(first) : next.dialog?.title ?? waitLabel(next)}</span><Icon name="next" size={15} />
     </button>
   );
 }
@@ -382,18 +399,21 @@ function latestNote(work: ChatItem[]): string | null {
   return null;
 }
 
-function TurnView({ t, agent, running }: { t: Turn; agent: A; running: boolean }) {
+function TurnView({ t, arts, agent, running }: { t: Turn; arts: Artifact[]; agent: A; running: boolean }) {
   const [open, setOpen] = useState(false);
   const tools = t.work.filter((w): w is Tool => w.kind === 'tool');
   const fileBase = agent.id;
+  // A step you declined is routine: it waits inside the work. One that was blocked may be why the agent is stuck, so it shows.
+  const notes = t.notices.filter((n): n is Extract<ChatItem, { kind: 'notice' }> => n.kind === 'notice');
+  const loud = t.work.length ? notes.filter((n) => !n.declined) : notes, quiet = t.work.length ? notes.filter((n) => n.declined) : [];
   return (
     <section className="turn">
       {t.ask ? <Msg it={t.ask} fileBase={fileBase} /> : null}
-      {t.notices.map((n) => n.kind === 'notice' ? <NotRun key={n.id} n={n} /> : null)}
+      {loud.map((n) => <NotRun key={n.id} n={n} />)}
       {running ? (
         <>
           <Progress agent={agent} steps={tools.length} since={t.ask?.ts} open={open} onToggle={() => setOpen(!open)} />
-          {open ? <Timeline work={t.work} agent={agent} /> : null}
+          {open ? <Timeline work={t.work} agent={agent} notes={quiet} /> : null}
           {/* While it runs (or waits on you), its latest note stays readable: it often says why it stopped. */}
           {!open && latestNote(t.work) ? <div className="msg assistant latest"><Reply text={latestNote(t.work)!} fileBase={fileBase} /></div> : null}
         </>
@@ -403,9 +423,8 @@ function TurnView({ t, agent, running }: { t: Turn; agent: A; running: boolean }
             <Icon name={open ? 'down' : 'next'} size={14} />
             <span>Worked{took(t) ? ` for ${dur(took(t))}` : ''}</span>
             {tools.length ? <span className="faint">· {tools.length} step{tools.length > 1 ? 's' : ''}</span> : null}
-            <WorkSummary tools={tools} />
           </button>
-          {open ? <Timeline work={t.work} agent={agent} /> : null}
+          {open ? <Timeline work={t.work} agent={agent} notes={quiet} /> : null}
         </div>
       ) : null}
       {/* What this agent told other agents (its SendMessage calls), visible without opening the steps. */}
@@ -413,21 +432,13 @@ function TurnView({ t, agent, running }: { t: Turn; agent: A; running: boolean }
         <PeerBubble key={`${x.id}:out`} dir="out" name={peerLabel(String(x.input.to))} text={String(x.input.message ?? '')} summary={typeof x.input.summary === 'string' ? x.input.summary : undefined} ts={x.ts} fileBase={fileBase} />
       ))}
       {t.final ? <div className="msg assistant final"><Reply text={t.final.text} fileBase={fileBase} /></div> : null}
+      {t.final && !running ? <MadeLinks work={t.work} from={t.ask && 'ts' in t.ask ? t.ask.ts : undefined} to={t.final.ts} reply={t.final.text} arts={arts} agentId={agent.id} cwd={agent.cwd} /> : null}
     </section>
   );
 }
 
 /** A SendMessage target as a name: drop a "[ref]" suffix; a raw session address the reader couldn't name reads "another agent". */
 const peerLabel = (to: string) => (/^(uds:|\/)/.test(to) ? 'another agent' : to.replace(/\s*\[[^\]]*\]$/, ''));
-
-function WorkSummary({ tools }: { tools: Tool[] }) {
-  const diff = tools.reduce((acc, t) => { const d = toolDiff(t.name, t.input); if (d) { const c = diffCount(d); acc.add += c.add; acc.del += c.del; } return acc; }, { add: 0, del: 0 });
-  return (
-    <>
-      {diff.add || diff.del ? <span className="num small">{diff.add ? <span className="plus">+{diff.add}</span> : null}{diff.del ? <span className="minus">{diff.add ? ' ' : ''}−{diff.del}</span> : null}</span> : null}
-    </>
-  );
-}
 
 /** The live strip while a turn runs: what it is doing now, how long, how many steps. Tap for the timeline. */
 function Progress({ agent, steps, since, open, onToggle }: { agent: A; steps: number; since?: string; open?: boolean; onToggle?: () => void }) {
@@ -448,12 +459,13 @@ function Progress({ agent, steps, since, open, onToggle }: { agent: A; steps: nu
 }
 
 /** Everything between your message and the final reply, in order: interim notes and tool steps. */
-function Timeline({ work, agent }: { work: ChatItem[]; agent: A }) {
+function Timeline({ work, agent, notes = [] }: { work: ChatItem[]; agent: A; notes?: Extract<ChatItem, { kind: 'notice' }>[] }) {
   return (
     <div className="timeline">
       {blocks(work).map((b) => (b.kind === 'steps'
         ? <Steps key={b.id} items={b.items} cwd={agent.cwd} />
         : <Msg key={b.item.id} it={b.item} fileBase={agent.id} interim />))}
+      {notes.map((n) => <NotRun key={n.id} n={n} />)}
     </div>
   );
 }
@@ -580,31 +592,6 @@ function Step({ t, cwd }: { t: Extract<ChatItem, { kind: 'tool' }>; cwd: string 
 }
 
 // ---------- changes ----------
-
-function Changes({ files, cwd, loading }: { files: ReturnType<typeof changes>; cwd: string; loading: boolean }) {
-  const [open, setOpen] = useState<string | null>(null);
-  if (loading) return <div className="changes"><ListSkeleton label="Loading the changes" /></div>;
-  if (!files.length) return <div className="changes"><Empty title="No changes yet">Files this agent edits or creates in this conversation show up here, with their diffs.</Empty></div>;
-  const tot = files.reduce((a, f) => ({ add: a.add + f.add, del: a.del + f.del }), { add: 0, del: 0 });
-  return (
-    <div className="changes">
-      <p className="changes-sum"><span>{files.length} file{files.length > 1 ? 's' : ''}</span><span className="num"><span className="plus">+{tot.add}</span> <span className="minus">−{tot.del}</span></span></p>
-      <div className="list">
-        {files.map((f) => (
-          <div key={f.path} className={`file ${open === f.path ? 'open' : ''}`}>
-            <button className="file-head" onClick={() => setOpen(open === f.path ? null : f.path)} aria-expanded={open === f.path}>
-              <span className="file-name">{base(f.path)}</span>
-              <span className="file-dir faint">{shortPath(f.path, cwd).replace(/[^/\\]*$/, '')}</span>
-              <span className="num small"><span className="plus">+{f.add}</span> <span className="minus">−{f.del}</span></span>
-              <span className="faint small">{ago(f.last)}</span>
-            </button>
-            {open === f.path ? <div className="file-body">{f.edits.map((e) => <Diff key={e.id} lines={e.diff} />)}</div> : null}
-          </div>
-        ))}
-      </div>
-    </div>
-  );
-}
 
 // ---------- composer ----------
 
