@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { madeIn } from '../src/ui/made.ts';
+import { byKind, madeIn } from '../src/ui/made.ts';
 import { parseHash } from '../src/util.ts';
 
 const a = (ref: string, ts: string, kind = 'image') => ({ key: ref, ref, title: ref, kind, ts });
@@ -17,4 +17,9 @@ test('a page it wrote is listed once, as made; a plain file as changed; no times
 test('old links to Changes and Artifacts open Work; Files and Terminal stay', () => {
   (globalThis as any).sessionStorage ??= { getItem: () => null };
   for (const [h, p] of [['changes', 'work'], ['artifacts', 'work'], ['work', 'work'], ['files', 'files'], ['terminal', 'terminal'], ['', 'chat']]) assert.equal(parseHash(`#/agent/x/${h}`).pane, p);
+});
+test('what was made is grouped by what it is, in one order, empty groups left out', () => {
+  const g = byKind(['md', 'image', 'published', 'video', 'svg', 'pdf', 'html', 'link'].map((kind) => ({ kind })));
+  assert.deepEqual(g.map((x) => [x.title, x.arts.map((a) => a.kind).join()]), [['Pictures', 'image,svg'], ['Videos', 'video'], ['Pages', 'published,html,link'], ['Documents', 'md,pdf']]);
+  assert.deepEqual(byKind([{ kind: 'md' }]).map((x) => x.id), ['documents']);
 });

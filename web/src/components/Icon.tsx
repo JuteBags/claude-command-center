@@ -9,6 +9,7 @@ const P: Record<string, string> = {
   check: 'M5 12.5l4.5 4.5L19 7',
   send: 'M12 19V5M6 11l6-6 6 6',
   stop: 'M8 8h8v8H8z',
+  play: 'M5 6h14v12H5zM10.5 9.5v5l4-2.5z',
   more: 'M5 12h.01M12 12h.01M19 12h.01',
   terminal: 'M5 7l5 5-5 5M12 17h7',
   chat: 'M5 6h14v10H9l-4 3z',

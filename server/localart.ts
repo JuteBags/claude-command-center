@@ -1,4 +1,4 @@
-// Local files an agent made, for its Artifacts tab (#49 part 3): web pages, documents, PDFs and images it produced in
+// Local files an agent made, for its Artifacts tab (#49 part 3): web pages, documents, PDFs, images and videos it produced in
 // its current session, wherever in its folder (or the work folder) they ended up.
 //
 // Precision over recall: only files this agent produced. That is the paths of its Write/Edit calls, and in its shell
@@ -14,11 +14,11 @@ import path from 'node:path';
 import os from 'node:os';
 import { tailStart } from './transcript.ts';
 
-export type LocalKind = 'html' | 'md' | 'pdf' | 'svg' | 'image';
+export type LocalKind = 'html' | 'md' | 'pdf' | 'svg' | 'image' | 'video';
 export interface LocalArtifact { path: string; kind: LocalKind; title: string; mtime: number; size: number; via: 'wrote' | 'shell' | 'mentioned' | 'folder' }
 
-const EXT = /\.(html?|md|markdown|pdf|svg|png|jpe?g|gif|webp)$/i;
-const PATHS = /(?:~|\.{1,2})?(?:\/?[\w@%+=:,.-]+\/)*[\w@%+=,.-]+\.(?:html?|md|markdown|pdf|svg|png|jpe?g|gif|webp)\b/gi;
+const EXT = /\.(html?|md|markdown|pdf|svg|png|jpe?g|gif|webp|mp4|webm|mov|m4v|mkv)$/i;
+const PATHS = /(?:~|\.{1,2})?(?:\/?[\w@%+=:,.-]+\/)*[\w@%+=,.-]+\.(?:html?|md|markdown|pdf|svg|png|jpe?g|gif|webp|mp4|webm|mov|m4v|mkv)\b/gi;
 /** Names never listed, even when written by the agent. */
 const SECRET = /^(\.env|secrets?|credentials?|id_)|\.(key|pem)$/i;
 const MAX_FILES = 100;
@@ -26,7 +26,7 @@ const MAX_FILES = 100;
 const changed = (s: fs.Stats) => Math.max(s.mtimeMs, s.ctimeMs);
 
 export const kindOf = (p: string): LocalKind =>
-  /\.html?$/i.test(p) ? 'html' : /\.(md|markdown)$/i.test(p) ? 'md' : /\.pdf$/i.test(p) ? 'pdf' : /\.svg$/i.test(p) ? 'svg' : 'image';
+  /\.html?$/i.test(p) ? 'html' : /\.(md|markdown)$/i.test(p) ? 'md' : /\.pdf$/i.test(p) ? 'pdf' : /\.svg$/i.test(p) ? 'svg' : /\.(mp4|webm|mov|m4v|mkv)$/i.test(p) ? 'video' : 'image';
 
 const unq = (s: string) => s.replace(/^["']|["']$/g, '');
 const home = (p: string) => (p.startsWith('~') ? path.join(os.homedir(), p.slice(1)) : p);

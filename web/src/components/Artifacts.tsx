@@ -14,11 +14,11 @@ import { Icon } from './Icon.tsx';
 import { Md } from './Md.tsx';
 import { Sheet } from './Sheet.tsx';
 
-export interface Artifact { key: string; kind: 'link' | 'html' | 'md' | 'pdf' | 'image' | 'svg' | 'published'; title: string; ref: string; ts: string | number; pub?: PublishedArtifact; /** Whose files: the agent's, or the work folder's (a file outside the agent's folder). */ root?: string }
+export interface Artifact { key: string; kind: 'link' | 'html' | 'md' | 'pdf' | 'image' | 'svg' | 'video' | 'published'; title: string; ref: string; ts: string | number; pub?: PublishedArtifact; /** Whose files: the agent's, or the work folder's (a file outside the agent's folder). */ root?: string }
 
 const LINK = /https?:\/\/claude\.ai\/(?:code\/)?artifact\/[A-Za-z0-9_-]+/g;
 const FILE = /\.(html?|md|markdown|svg|png|jpe?g|gif|webp)$/i;
-const kindOf = (p: string): Artifact['kind'] => (/\.html?$/i.test(p) ? 'html' : /\.(md|markdown)$/i.test(p) ? 'md' : /\.svg$/i.test(p) ? 'svg' : 'image');
+const kindOf = (p: string): Artifact['kind'] => (/\.html?$/i.test(p) ? 'html' : /\.(md|markdown)$/i.test(p) ? 'md' : /\.svg$/i.test(p) ? 'svg' : /\.(mp4|webm|mov|m4v|mkv)$/i.test(p) ? 'video' : 'image');
 const sameLink = (a: string, b: string) => a.replace(/\/+$/, '') === b.replace(/\/+$/, '');
 
 export function collectArtifacts(items: ChatItem[], files = true): Artifact[] {
@@ -70,8 +70,8 @@ function usePublished(agentId: string) {
   return { list, reload: load };
 }
 
-export const ICON: Record<Artifact['kind'], string> = { link: 'link', published: 'globe', html: 'globe', md: 'files', pdf: 'files', svg: 'image', image: 'image' };
-export const LABEL: Record<Artifact['kind'], string> = { link: 'Opens in Claude', published: 'Artifact', html: 'Web page', md: 'Document', pdf: 'PDF', svg: 'Image', image: 'Image' };
+export const ICON: Record<Artifact['kind'], string> = { link: 'link', published: 'globe', html: 'globe', md: 'files', pdf: 'files', svg: 'image', image: 'image', video: 'play' };
+export const LABEL: Record<Artifact['kind'], string> = { link: 'Opens in Claude', published: 'Artifact', html: 'Web page', md: 'Document', pdf: 'PDF', svg: 'Image', image: 'Image', video: 'Video' };
 /** A file the box says this agent made; outside its folder it is read through the work folder. */
 export const boxArtifact = (f: LocalArtifact, agentId: string, cwd: string): Artifact => ({ key: f.path, kind: f.kind, title: f.title, ref: f.path, ts: f.mtime, root: f.path.startsWith(cwd.replace(/\/+$/, '') + '/') ? agentId : WORKSPACE });
 export const pubArtifact = (p: PublishedArtifact): Artifact => ({ key: p.url, kind: 'published', title: p.title || 'Artifact', ref: p.url, ts: p.updatedAt, pub: p });
@@ -132,6 +132,7 @@ export function Preview({ a, agentId: chatId, onBack, onReload }: { a: Artifact;
           : a.kind === 'html' ? <div className="art-zoom"><iframe className="art-frame" src={api.fileViewUrl(agentId, a.ref)} sandbox="allow-scripts" title={a.title} /></div>
           : a.kind === 'pdf' ? <PdfView url={api.fileViewUrl(agentId, a.ref)} title={a.title} />
           : a.kind === 'md' ? (md === null ? <p className="faint center pad">Opening…</p> : <div className="fx-md"><Md text={md} fileBase={agentId} /></div>)
+          : a.kind === 'video' ? <div className="fx-media"><video controls playsInline preload="metadata" src={api.fileUrl(agentId, a.ref)} /></div>
           : a.kind === 'image' || a.kind === 'svg' ? <div className="fx-img"><img src={api.fileUrl(agentId, a.ref)} alt={a.title} /></div>
           : (
             <div className="art-link">

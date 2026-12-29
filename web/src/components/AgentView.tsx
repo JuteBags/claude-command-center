@@ -59,7 +59,7 @@ export function AgentView({ id, pane, desktop }: { id: string; pane: Pane; deskt
   const [menu, setMenu] = useState(false);
   const v = useVerbosity();
   const [beside, setBesideS] = useState<Beside>(besideNow);
-  const setBeside = (b: Beside) => { setBesideS(b); localStorage.setItem('ccc.beside', b); };
+  const setBeside = (b: Beside) => { setBesideS(b); localStorage.setItem('ccc.beside', b); if (b !== 'none') localStorage.setItem('ccc.besideLast', b); };
   const [viewing, setViewing] = useState(false); // a picture, page or diff is open in Work
 
   useEffect(() => {
@@ -144,6 +144,9 @@ export function AgentView({ id, pane, desktop }: { id: string; pane: Pane; deskt
   };
   const showSplit = beside === 'term' && canBeside('term');
   const showWork = beside === 'work' && canBeside('work') && pane === 'chat';
+  // One button at the end of the tab row closes the panel beside the chat, and brings back the one closed last.
+  const last: Beside = localStorage.getItem('ccc.besideLast') === 'term' && canBeside('term') ? 'term' : 'work';
+  const side = (pane === 'chat' || showSplit) && canBeside('work') ? { open: showSplit || showWork, label: showSplit || (!showWork && last === 'term') ? 'terminal' : 'work', onToggle: () => setBeside(showSplit || showWork ? 'none' : last) } : undefined;
   // The tab bar shows the main pane; the Terminal tab carries an "open beside" mark while the split is on.
   const starting = !up && (waking || agent.status === 'starting');
   const wake = () => { setWaking(true); navigator.vibrate?.(10); void api.open(agent.id, undefined, agent.name).catch(() => setWaking(false)); };
@@ -169,7 +172,7 @@ export function AgentView({ id, pane, desktop }: { id: string; pane: Pane; deskt
         {agent.background ? <span>{agent.background}</span> : null}
       </div> : null}
 
-      <AgentTabs active={pane} beside={showSplit ? 'terminal' : showWork ? 'work' : undefined} counts={{ work: arts.list.length + files.filter((f) => !arts.list.some((a) => a.ref === f.path)).length }} onPick={setPaneTo} />
+      <AgentTabs active={pane} beside={showSplit ? 'terminal' : showWork ? 'work' : undefined} counts={{ work: arts.list.length + files.filter((f) => !arts.list.some((a) => a.ref === f.path)).length }} onPick={setPaneTo} side={side} />
 
       {/* Chat | terminal, with a drag handle between them (shadcn Resizable = react-resizable-panels). One tree either way,
           so opening or closing the terminal never remounts the chat (its scroll and the composer text stay). The split
