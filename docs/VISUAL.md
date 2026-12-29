@@ -18,15 +18,15 @@ A matte black instrument with one pearl control. The field is Vanta black with f
 | ink / ink-2 / ink-3 | #F3F2EE / #B4B5B9 / #96979C | text; ink-3 is never used on panels |
 | pearl (primary) | #EEEAE2 on #0A0A0B | one primary action per view |
 | needs | #F5BE4F | waiting on you; the amber band of the gauges below |
-| working | #8CB8FF | working; the blue band of the plan-limit rings |
+| working | #8CB8FF | working |
 | done | #62D6A0 | new result, additions; healthy ping, the green band of the plan-limit rings |
 | failed | #FF7A70 | errors, deletions, risk tags, offline or very slow ping, the red band of the plan-limit rings (mixed 55% with white for text) |
 
-## Gauges: always coloured (owner override, 4 Dec 2026)
+## Gauges: green until it matters (owner, 29 Dec 2026; replaces the 4 Dec bands)
 These two gauges show a colour at every level, not grey until something's wrong. They reuse the state tokens and add no new colours.
-- **Plan limits (5h, wk)**, in the top bar rings and the Settings bars: blue under 20%, green 20 to 40%, amber 40 to 60%, red from 60%. The ring arc (or bar) and its label take the colour; the top bar shows the number from 40%. A window that has reset is grey.
+- **Plan limits (5h, wk)**, in the top bar rings and the Settings bars: green under 80%, amber from 80%, red from 95%. The ring arc (or bar) and its label take the colour; the top bar shows the number from 40%. A window that has reset is grey.
 - **Ping**, everywhere it shows (top bar, agent header, its sheet, Settings > Connection), through one rule, `pingTone()`: green under 150 ms, amber up to 400 ms, red above that or offline. Grey only while the first round trip is measured.
-- An agent's context ring keeps its own scale: green under 50%, amber from 50%, red from 70%.
+- An agent's context ring uses the same scale: green under 80%, amber from 80%, red from 95%.
 
 ## Materials
 - **Matte:** the field and all panels. Panels have no blur; a test showed blur adds nothing on near-black.
