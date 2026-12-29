@@ -68,7 +68,7 @@ function peek(file, size) {
       if (d.type === 'ai-title') ai = d.aiTitle ?? ai;
       if (!first && d.type === 'user' && !d.isMeta) { const c = d.message?.content; const t = typeof c === 'string' ? c : c?.find?.((x) => x.type === 'text')?.text; if (t && !t.startsWith('<')) first = t; }
     }
-    return { cwd, title: String(title || ai || first).replace(/\s+/g, ' ').trim().slice(0, 100), side };
+    return { cwd, title: String(first.startsWith('[CCC Link]') ? 'CCC Link (background)' : title || ai || first).replace(/\s+/g, ' ').trim().slice(0, 100), side };
   } finally { fs.closeSync(fd); }
 }
 /** Every folder Claude has worked in here, with its latest sessions; most recent first. */
