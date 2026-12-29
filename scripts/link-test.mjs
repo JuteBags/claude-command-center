@@ -52,7 +52,7 @@ try {
   const s1 = r.j?.args.at(-1); r = await answer('lap/my-shop', 'and?'); check('the next one continues that session', r.j?.args.join(' ').includes(`--resume ${s1}`), r.j?.args);
   r = await answer('lap/my-shop', 'x', OLD); check("a session of the owner's is copied, not written to", r.j?.args.join(' ').includes(`--resume ${OLD} --fork-session --session-id`), JSON.stringify(r));
   r = await answer('lap/my-shop', 'x', OLD.replace('1', '9')); check('an unknown session is refused', /no such session/.test(r.error ?? ''), r.error);
-  r = await answer('lap/ccc-link', 'pass this on'); check('the ccc-link agent only gets the messaging tools', r.j?.args.join(' ').includes('--permission-mode default --allowedTools ListAgents,SendMessage') && /agent$/.test(r.j.cwd), JSON.stringify(r));
+  r = await answer('lap/ccc-link', 'pass this on'); check('the ccc-link agent only gets the messaging tools', r.j?.args.join(' ').includes('--permission-mode default --setting-sources project --allowedTools ListAgents,SendMessage') && /agent$/.test(r.j.cwd), JSON.stringify(r));
   check('it has its own instructions', /You pass messages/.test(fs.readFileSync(path.join(home, 'agent', 'CLAUDE.md'), 'utf8')));
   r = await answer('lap/my-shop', 'DENY'); check('a refused tool is reported', r.denied === 'Bash: del x', r.denied);
   r = await answer('lap/my-shop', 'BREAK'); check('a Claude error is reported as one', r.state === 'failed', r.state);
