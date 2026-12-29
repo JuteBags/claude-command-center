@@ -1,0 +1,50 @@
+name: link-app
+
+# CCC Link's Windows app (Rust, GPUI): built, tested and photographed on a real Windows machine.
+on:
+  push:
+    branches: [main, link-app]
+    paths: ['link-app/**', 'scripts/link-test.mjs', '.github/workflows/link-app.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: link-app
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            link-app/target
+          key: link-app-${{ hashFiles('link-app/Cargo.lock') }}
+          restore-keys: link-app-
+      - run: rustup toolchain install stable --profile minimal
+      - run: cargo build --release --locked
+      - name: Open the window and take its picture
+        shell: pwsh
+        run: |
+          $p = Start-Process target\release\ccc-link-app.exe -PassThru
+          Start-Sleep 12
+          if ($p.HasExited) { throw "it closed by itself: $($p.ExitCode)" }
+          $p.Refresh(); "memory: $([int]($p.WorkingSet64/1MB)) MB, private $([int]($p.PrivateMemorySize64/1MB)) MB, cpu $($p.CPU) s"
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+          $i = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+          [System.Drawing.Graphics]::FromImage($i).CopyFromScreen(0, 0, 0, 0, $i.Size)
+          $i.Save("$pwd\shot.png"); Stop-Process $p
+          Get-ChildItem target\release\*.exe | Select-Object Name, Length
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: link-app
+          path: |
+            link-app/shot*.png
+            link-app/target/release/*.exe
