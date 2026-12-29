@@ -20,7 +20,7 @@ import crypto from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
 import readline from 'node:readline';
 
-export const VERSION = '1';
+export const VERSION = '2';
 const DIR = process.env.CCC_LINK_HOME || path.join(os.homedir(), '.ccc-link');
 const CONF = path.join(DIR, 'config.json'), STATE = path.join(DIR, 'state.json'), LOG = path.join(DIR, 'link.log');
 const MODES = ['default', 'acceptEdits', 'auto'];
@@ -90,6 +90,21 @@ export function scan(perProject = 10) {
   for (const p of list) p.sessions = p.sessions.sort((a, b) => b.at - a.at).slice(0, perProject);
   return list;
 }
+const inside = (dir, f) => { const a = norm(dir), b = norm(f); return b === a || b.startsWith(a.endsWith(path.sep) ? a : a + path.sep); };
+/** Sessions running now, from the small status file Claude keeps for each (never the key files next to them). */
+export function running() {
+  const dir = path.join(CLAUDE_DIR, 'sessions'), out = [];
+  let files = []; try { files = fs.readdirSync(dir).filter((f) => /^\d+\.json$/.test(f)); } catch { return out; }
+  for (const f of files) {
+    const s = readJson(path.join(dir, f), null);
+    if (!s || !UUID.test(String(s.sessionId)) || typeof s.cwd !== 'string' || inside(DIR, s.cwd)) continue;
+    try { process.kill(s.pid, 0); } catch (e) { if (e.code !== 'EPERM') continue; } // left behind by one that has gone
+    out.push({ id: s.sessionId, cwd: s.cwd, name: String(s.name ?? '').slice(0, 100), live: s.status === 'busy' ? 'busy' : s.status === 'waiting' ? 'waiting' : 'idle', at: Number(s.statusUpdatedAt ?? s.startedAt) || 0 });
+  }
+  return out;
+}
+/** Not worth offering: temporary folders, Windows' own, and the whole user folder. */
+const odd = (f) => [os.tmpdir(), process.env.TEMP, process.env.SystemRoot, process.env.LOCALAPPDATA && path.join(process.env.LOCALAPPDATA, 'Claude-Data')].some((d) => d && inside(d, f)) || norm(f) === norm(os.homedir()) || path.dirname(f) === f;
 const brief = (folder) => { for (const f of ['CLAUDE.md', path.join('.claude', 'CLAUDE.md'), 'README.md']) { try { const t = fs.readFileSync(path.join(folder, f), 'utf8').trim(); if (t) return t.slice(0, 1500); } catch { /* next */ } } return ''; };
 /** Short unique names for the shared folders ("ccc-link" is the relay's). */
 function named(folders) {
@@ -174,7 +189,23 @@ export function run() {
   let send = () => {}, wait = 1000, beat = null, last = 0;
   const info = () => ({ host: os.hostname(), os: `${os.type()} ${os.release()} ${os.arch()}`, node: process.version, claude, version: VERSION, mode: c.mode ?? 'default', relay: c.relay === true,
     projects: projects() });
-  const projects = () => { const all = scan(); return c.projects.map((p) => ({ ...p, brief: brief(p.folder), busy: [...busy.keys()].some((k) => k.split('@')[0] === p.name), sessions: all.find((x) => norm(x.folder) === norm(p.folder))?.sessions ?? [] })); };
+  let saved = null, savedAt = 0;
+  const projects = () => {
+    if (!saved || Date.now() - savedAt > 5 * 60_000) { saved = scan(); savedAt = Date.now(); } // reads many files: not on every tick
+    const live = running(), home = (s) => c.projects.filter((p) => inside(p.folder, s.cwd)).sort((a, b) => b.folder.length - a.folder.length)[0];
+    return c.projects.map((p) => {
+      const now = live.filter((s) => home(s) === p).map((s) => ({ id: s.id, title: s.name || '(no name)', at: s.at, live: s.live }));
+      const old = (saved.find((x) => norm(x.folder) === norm(p.folder))?.sessions ?? []).filter((s) => !now.some((n) => n.id === s.id));
+      return { ...p, brief: brief(p.folder), busy: [...busy.keys()].some((k) => k.split('@')[0] === p.name), sessions: [...now, ...old].slice(0, 20) };
+    });
+  };
+  // Every 15 s: did a session open, close or change state, or did the owner change the settings? Two or three small reads.
+  let was = '', confAt = 0;
+  setInterval(() => {
+    try { const t = fs.statSync(CONF).mtimeMs; if (confAt && t !== confAt) { c = { ...conf(), noPrompts }; savedAt = 0; was = ''; log(`settings changed: mode ${c.mode}, sharing ${c.projects.map((p) => p.name).join(', ')}`); } confAt = t; } catch { return; }
+    const is = JSON.stringify(running().map((s) => [s.id, s.live, s.name]));
+    if (is !== was) { was = is; send({ t: 'info', info: info() }); }
+  }, Number(process.env.CCC_LINK_TICK) || 15_000).unref();
   const finish = (id, r) => { st.outbox[id] = { t: 'reply', id, text: r.text ?? '', error: r.error ?? '', denied: r.denied ?? '' }; held.delete(id); save(); send(st.outbox[id]); };
 
   const next = () => {
@@ -260,15 +291,15 @@ function once(c, hello, first, want, ms) {
 
 /** Which projects the box may see and write to. */
 async function pick(given, now = []) {
-  const all = scan();
+  const had = new Set(now.map((p) => norm(p.folder)));
+  const all = scan().filter((p) => !odd(p.folder) || had.has(norm(p.folder)));
   if (given !== undefined) return named(given === 'none' ? [] : given.split(path.delimiter).map((f) => fs.realpathSync(f)));
   if (!all.length) { console.log('No Claude projects found on this computer yet. Add some later with: projects'); return []; }
-  const had = new Set(now.map((p) => norm(p.folder)));
   console.log('\nClaude has worked in these folders here:\n');
   all.slice(0, 40).forEach((p, i) => console.log(`${String(i + 1).padStart(3)}  ${had.has(norm(p.folder)) ? '* ' : ''}${p.folder}\n       ${p.sessions.length} session${p.sessions.length === 1 ? '' : 's'}, last ${new Date(p.at).toLocaleDateString()}: ${p.sessions[0].title.slice(0, 60)}`));
   console.log('\nFor each one you share, the box gets its name, folder, the start of its CLAUDE.md, and the names and ids of its latest sessions.\nAgents there can then ask Claude about anything in that folder, and about what was said in those sessions.');
   const a = await question('Which to share? Numbers with commas, "all", or Enter for none: ');
-  const n = a.toLowerCase() === 'all' ? all.slice(0, 40).map((_, i) => i) : a.split(/[\s,]+/).filter(Boolean).map((x) => Number(x) - 1);
+  const n = a.toLowerCase() === 'all' ? all.slice(0, 40).flatMap((p, i) => (odd(p.folder) ? [] : [i])) : a.split(/[\s,]+/).filter(Boolean).map((x) => Number(x) - 1);
   if (n.some((i) => !all[i])) throw new Error('that is not a number from the list');
   return named([...new Set(n)].map((i) => all[i].folder));
 }
@@ -312,7 +343,7 @@ async function main() {
   if (cmd === 'mode' || cmd === 'projects' || cmd === 'open-sessions') {
     const c = conf();
     if (cmd === 'mode') { if (!MODES.includes(pos[0])) throw new Error(`one of: ${MODES.join(', ')}`); c.mode = pos[0]; } else if (cmd === 'open-sessions') { if (!['yes', 'no'].includes(pos[0])) throw new Error('yes or no'); c.relay = pos[0] === 'yes'; } else c.projects = await pick(pos.length ? pos.join(' ') : undefined, c.projects);
-    writeJson(CONF, c); writeRelay(c); return console.log('Saved. It applies when CCC Link next starts (sign in again, or run the installer again).');
+    writeJson(CONF, c); writeRelay(c); return console.log('Saved. It applies within a few seconds.');
   }
   console.log(fs.readFileSync(new URL(import.meta.url), 'utf8').split('\n').slice(1, 19).map((l) => l.replace(/^\/\/ ?/, '')).join('\n'));
 }

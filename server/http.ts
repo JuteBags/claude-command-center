@@ -366,6 +366,8 @@ export function startServer(cfg: Config, secrets: Secrets, store: Store, mgr: Ag
     // CCC Link. Pairing, removing and choosing who may use it: the owner, from the app (as for public share links below).
     // Sending and answering: the agents the owner chose, over the CLI.
     if (p === '/api/links' && m === 'GET') return json(res, 200, links.view());
+    const lr = /^\/api\/links\/recent\/([a-f0-9]{12})$/.exec(p);
+    if (lr && m === 'GET') return json(res, 200, links.recent(lr[1]));
     const lk = /^\/api\/links\/(code|remove|agents|send|reply)$/.exec(p);
     if (lk && m === 'POST') {
       const pub = !!onPublic.get(req);
@@ -993,6 +995,7 @@ export function startServer(cfg: Config, secrets: Secrets, store: Store, mgr: Ag
     void pusher.send({ title: `${who} asks to make ${a.name} public`, body: `For ${a.days} day${a.days === 1 ? '' : 's'}${a.why ? `: ${a.why}` : ''}`, tag: `ccc-share-${a.name}`, url: '/#/' });
   });
   links.on('changed', () => broadcast('control', { type: 'links' }));
+  links.on('message', () => broadcast('control', { type: 'links' }));
   procs.on('changed', () => broadcast('control', { type: 'procs' }));
   procs.on('killed', (r: { id: string; ports: number[] }) => previews.closeForProc(r.id, 'its process was stopped', r.ports));
   procs.on('note', (agentId: string) => broadcast('control', { type: 'notes', agentId }));

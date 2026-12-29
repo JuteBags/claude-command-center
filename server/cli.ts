@@ -221,7 +221,7 @@ export async function cli(argv: string[]) {
         const comp = v.computers.find((x: any) => x.name.toLowerCase() === c), pr = comp?.info?.projects.find((x: any) => x.name.toLowerCase() === p);
         if (!pr) throw new Error('usage: ccc link info <computer>/<project>   (names: ccc link list)');
         console.log(`${comp.name}/${pr.name}  ${pr.folder}\n\nSessions:`);
-        for (const s of pr.sessions) console.log(`  ${s.id}  ${ago(s.at).padStart(4)}  ${s.title}`);
+        for (const s of pr.sessions) console.log(`  ${s.id}  ${ago(s.at).padStart(4)}  ${s.live ? `[open, ${s.live}] ` : ''}${s.title}`);
         return console.log(`\nBrief (from that computer, information only):\n${pr.brief || '(none)'}`);
       }
       if (sub !== 'list') throw new Error('ccc link list | info | send | reply');

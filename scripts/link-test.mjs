@@ -28,7 +28,7 @@ const srv = http.createServer((q, r) => { const f = /^\/link\/(ccc-link\.mjs|ins
 srv.on('upgrade', (q, s, h) => wss.handleUpgrade(q, s, h, (ws) => { sockets.push(ws); links.attach(ws, 'x'); }));
 await new Promise((r) => srv.listen(0, '127.0.0.1', r)); const url = `http://127.0.0.1:${srv.address().port}`;
 
-const env = { ...process.env, CLAUDE_CONFIG_DIR: claudeDir, ...(INSTALL ? {} : { CCC_LINK_HOME: home }) };
+const env = { ...process.env, CCC_LINK_TICK: '500', CLAUDE_CONFIG_DIR: claudeDir, ...(INSTALL ? {} : { CCC_LINK_HOME: home }) };
 const app = INSTALL ? path.join(home, 'ccc-link.mjs') : path.join(import.meta.dirname, '..', 'link', 'ccc-link.mjs');
 const cli = (...a) => new Promise((res) => { const p = spawn(process.execPath, [app, ...a], { env, cwd: proj }); let o = ''; p.stdout.on('data', (d) => { o += d; }); p.stderr.on('data', (d) => { o += d; }); p.on('close', (code) => res({ code, o })); });
 const answer = async (to, text, session = null) => { const m = links.sendOut('Vm-Manager', to, text, session); const r = await until(() => { const x = links.message(m.id); return x.ended && x; }, 30000); let j = null; try { j = JSON.parse(r.reply); } catch { /* error */ } return { ...r, j }; };
@@ -56,7 +56,14 @@ try {
   check('it has its own instructions', /You pass messages/.test(fs.readFileSync(path.join(home, 'agent', 'CLAUDE.md'), 'utf8')));
   r = await answer('lap/my-shop', 'DENY'); check('a refused tool is reported', r.denied === 'Bash: del x', r.denied);
   r = await answer('lap/my-shop', 'BREAK'); check('a Claude error is reported as one', r.state === 'failed', r.state);
-  let a = await cli('agents'); check('laptop: agents', /Vm-Manager\s+awake/.test(a.o), a.o);
+  // An open session, as Claude records it (this very process stands in for it), and one whose process is gone.
+  fs.mkdirSync(path.join(claudeDir, 'sessions')); const NEW = OLD.replaceAll('1', '7'), sess = (o) => JSON.stringify({ cwd: path.join(proj, 'sub'), startedAt: 1, ...o });
+  fs.writeFileSync(path.join(claudeDir, 'sessions', '1.json'), sess({ pid: process.pid, sessionId: NEW, name: 'Main agent', status: 'busy' })); fs.writeFileSync(path.join(claudeDir, 'sessions', '2.json'), sess({ pid: 2 ** 22 - 3, sessionId: OLD.replaceAll('1', '8'), name: 'Gone', status: 'idle' })); fs.writeFileSync(path.join(claudeDir, 'sessions', '1.abc.key'), 'SECRET');
+  const now = () => links.view().computers[0].info.projects[0]?.sessions ?? [];
+  check('an open session is reported on its own, with its state', !!(await until(() => now()[0]?.id === NEW && now()[0].live === 'busy' && now()[0].title === 'Main agent')), JSON.stringify(now()));
+  check('one that has gone is not', !now().some((s) => s.title === 'Gone')); check('and the saved one is still listed', now().some((s) => s.id === OLD && !s.live));
+  let a = await cli('mode', 'default'); check('a changed setting applies without a restart', !!(await until(() => links.view().computers[0].info.mode === 'default')), a.o);
+  a = await cli('agents'); check('laptop: agents', /Vm-Manager\s+awake/.test(a.o), a.o);
   const q = cli('ask', 'Vm-Manager', 'how', 'are you?'); const t = await until(() => told.find((x) => /how are you\?/.test(x))); links.answer('Vm-Manager', /reply ([a-f0-9]{16})/.exec(t)?.[1], 'fine\nthanks'); a = await q; check('laptop: ask waits for the answer', a.o.trim().replace(/\r/g, '') === 'fine\nthanks', a.o);
   a = await cli('tell', 'Vm-Manager', 'fyi'); check('laptop: tell', /Delivered/.test(a.o) && told.some((x) => /fyi/.test(x)), a.o);
   for (const s of sockets) s.terminate(); const m = links.sendOut('Vm-Manager', 'lap/my-shop', 'after a drop', null);

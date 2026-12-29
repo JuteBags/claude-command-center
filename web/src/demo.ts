@@ -175,8 +175,8 @@ function demoFiles(method: string, path: string, body: any): unknown {
 
 const LINKS: LinksView = { agents: ['notebook'], code: null, computers: [{ id: 'c1', name: 'work-laptop', online: true, createdAt: now - 60 * min, lastSeen: now, waiting: 0,
   info: { os: 'Windows_NT 10.0 x64', claude: '2.1.358 (Claude Code)', mode: 'acceptEdits', relay: true, projects: [
-    { name: 'shop-app', folder: 'C:\\Users\\me\\code\\shop-app', brief: '', busy: true, sessions: [{ id: 's1', title: 'Checkout page', at: now }, { id: 's2', title: 'Fix login', at: now }] },
-    { name: 'notes', folder: 'C:\\Users\\me\\notes', brief: '', busy: false, sessions: [{ id: 's3', title: 'Weekly notes', at: now }] }] } }] };
+    { name: 'shop-app', folder: 'C:\\Users\\me\\code\\shop-app', brief: '', busy: true, sessions: [{ id: 's1', title: 'Checkout page', at: now, live: 'busy' }, { id: 's4', title: 'shop-ui-ux', at: now - 4 * min, live: 'idle' }, { id: 's2', title: 'Fix login', at: now - 900 * min }] },
+    { name: 'notes', folder: 'C:\\Users\\me\\notes', brief: '', busy: false, sessions: [{ id: 's3', title: 'Weekly notes', at: now - 3000 * min }] }] } }] };
 export async function demoApi(method: string, path: string, body: any): Promise<unknown> {
   await wait(120);
   const files = demoFiles(method, path, body);
@@ -187,6 +187,9 @@ export async function demoApi(method: string, path: string, body: any): Promise<
   if (path === '/api/links/code') { LINKS.code = { until: Date.now() + 10 * min }; return { code: 'K7QM-4XHP', until: LINKS.code.until, host: 'ccc-box.example.ts.net' }; }
   if (path === '/api/links/remove') LINKS.computers = LINKS.computers.filter((c) => c.id !== body?.id);
   if (path === '/api/links/agents') LINKS.agents = body?.agents ?? [];
+  if (path.startsWith('/api/links/recent')) return [
+    { id: 'm2', dir: 'in', from: 'Claude in shop-app', to: 'notebook', text: 'Which chart type fits monthly sales by region?', state: 'done', created: now - 6 * min, reply: 'Small multiples: one line per region, same scale.', error: null, denied: null },
+    { id: 'm1', dir: 'out', from: 'notebook', to: 'shop-app', text: 'Is the checkout page ready for a review?', state: 'done', created: now - 25 * min, reply: 'Almost. The error state for a declined card is missing; the rest is done and tested at phone size.', error: null, denied: null }];
   if (path.startsWith('/api/links')) return structuredClone(LINKS);
   if (path === '/api/update/log') return { log: ['git pull', 'npm ci', 'restarting ccc…'].join('\n') };
   if (files !== undefined) return files;

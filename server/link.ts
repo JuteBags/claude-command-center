@@ -30,7 +30,7 @@ const str = (v: unknown, max: number) => (typeof v === 'string' ? v.slice(0, max
 const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 export const NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$/;
 
-export interface LinkedSession { id: string; title: string; at: number }
+export interface LinkedSession { id: string; title: string; at: number; live?: 'busy' | 'idle' | 'waiting' }
 export interface LinkedProject { name: string; folder: string; brief: string; busy: boolean; sessions: LinkedSession[] }
 interface Info { host: string; os: string; node: string; claude: string | null; version: string; mode: string; relay: boolean; projects: LinkedProject[] }
 interface Computer { id: string; name: string; hash: string; createdAt: number; lastSeen: number; info: Info | null }
@@ -103,6 +103,11 @@ export class Links extends EventEmitter {
       code: this.code && this.code.until > this.now() ? { until: this.code.until } : null,
       computers: this.computers().map((c) => ({ id: c.id, name: c.name, online: this.live.has(c.id), createdAt: c.createdAt, lastSeen: c.lastSeen, info: c.info, waiting: this.open(c.id).filter((m) => m.dir === 'out').length })),
     };
+  }
+
+  /** What went back and forth with a computer lately, newest first (for the owner to read). */
+  recent(link: string, n = 30): LinkMsg[] {
+    return this.store.db.prepare('SELECT * FROM link_msgs WHERE link=? ORDER BY created DESC LIMIT ?').all(link, n).map((r) => { const m = this.row(r); return { ...m, text: m.text.slice(0, 1500), reply: m.reply?.slice(0, 3000) ?? null }; });
   }
 
   // ---------- the owner, from the app ----------
@@ -304,7 +309,7 @@ function info(v: any): Info {
     host: str(v?.host, 80), os: str(v?.os, 80), node: str(v?.node, 20), claude: str(v?.claude, 60) || null, version: str(v?.version, 20), mode: str(v?.mode, 30), relay: v?.relay === true,
     projects: list(v?.projects).map((p: any) => ({
       name: str(p?.name, 40), folder: str(p?.folder, 400), brief: str(p?.brief, 2000), busy: p?.busy === true,
-      sessions: list(p?.sessions).slice(0, 10).map((s: any) => ({ id: str(s?.id, 40), title: str(s?.title, 120), at: Number(s?.at) || 0 })).filter((s) => UUID.test(s.id)),
+      sessions: list(p?.sessions).slice(0, 20).map((s: any) => ({ id: str(s?.id, 40), title: str(s?.title, 120), at: Number(s?.at) || 0, ...(['busy', 'idle', 'waiting'].includes(s?.live) ? { live: s.live } : {}) })).filter((s) => UUID.test(s.id)),
     })).filter((p) => NAME.test(p.name)),
   };
 }
