@@ -62,6 +62,7 @@ function openFolder(a: AgentView | null, workRoot: string) {
 export function Made() {
   const groups = useMade();
   const agents = useStore((s) => s.agents);
+  const none = useStore((s) => s.conn === 'live' && !s.agents.length); // no agents: nothing made, not "loading"
   const workRoot = useStore((s) => s.config?.workRoot ?? '');
   const [q, setQ] = useState('');
   const has = (s: string) => s.toLowerCase().includes(q.trim().toLowerCase());
@@ -82,7 +83,7 @@ export function Made() {
       <label className="search"><Icon name="search" size={18} /><input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Find a page, picture or project" aria-label="Find a page, picture or project" /></label>
       <section aria-labelledby="h-made">
         <h2 id="h-made" className="sec-h">Made for you</h2>
-        {!groups ? <ListSkeleton rows={4} label="Loading what your agents made" /> : made.length ? (
+        {!groups && !none ? <ListSkeleton rows={4} label="Loading what your agents made" /> : made.length ? (
           <div className="slips">{made.slice(0, q ? 20 : 6).map(({ a, arts }) => (
             <div key={a.id} className="wk-list made-slip">
               <a className="from-head" href={`#/agent/${a.id}`}><span className="from-who"><span>from</span><Avatar agent={{ id: a.id, status: 'idle', unread: false }} size={26} /><b className="trunc">{a.name}</b></span><span className="from-time num">{ago(tsOf(arts[0].ts))}</span></a>

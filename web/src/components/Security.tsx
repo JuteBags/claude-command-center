@@ -33,7 +33,7 @@ export function useSecurityLine(): string | null {
     const setLine = (t: string) => { lastLine = t; setLineS(t); };
     const say = (k: number, s: number) => setLine(`${k} passkey${k === 1 ? '' : 's'}, ${s} device${s === 1 ? '' : 's'} signed in`);
     if (isDemo()) { say(DEMO_KEYS.length, DEMO_SESSIONS.length); return; }
-    void authStatus().then(async (st) => { if (!st) return; const [k, s] = await Promise.all([listPasskeys().catch(() => []), listSessions().catch(() => [])]); say(k.length, s.length); }).catch(() => {});
+    void authStatus().then(async (st) => { if (!st) return; const [k, s] = await Promise.all([listPasskeys(), listSessions()]); say(k.length, s.length); }).catch(() => {}); // failed: say nothing, never "0 passkeys"
   }, []);
   return line;
 }
