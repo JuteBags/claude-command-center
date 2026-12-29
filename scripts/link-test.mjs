@@ -35,7 +35,7 @@ const answer = async (to, text, session = null) => { const m = links.sendOut('Vm
 let daemon = null; const boot = () => { daemon = spawn(process.execPath, [app, 'run'], { env, stdio: 'ignore' }); };
 const real = (f) => fs.realpathSync.native(f).toLowerCase();
 try {
-  const code = links.newCode().code, args = ['--code', code, '--name', 'lap', '--mode', 'acceptEdits', '--projects', proj, '--claude', fake];
+  const code = links.newCode().code, args = ['--code', code, '--name', 'lap', '--mode', 'acceptEdits', '--relay', 'yes', '--projects', proj, '--claude', fake];
   if (INSTALL) {
     const r = await new Promise((res) => { const p = spawn('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', `irm ${url}/link/install.ps1 | iex`], { env: { ...env, CCC_LINK_URL: url, CCC_LINK_ARGS: args.join('|') } }); let o = ''; p.stdout.on('data', (d) => { o += d; }); p.stderr.on('data', (d) => { o += d; }); p.on('exit', () => res(o)); });
     console.log(r.trim()); check('the installer finished', /OK: this computer is paired as "lap"/.test(r) && /Done\./.test(r));

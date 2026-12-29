@@ -16,7 +16,7 @@ function make() {
   const l = new Links(store, { agents: () => agents, tell: (i, t) => told.push([i, t]), note: (i, t) => notes.push([i, t]), audit() {}, alert() {}, now: () => now });
   const conn = (o: unknown) => { const s = new Sock(); l.attach(s as any, '1.1.1.1'); s.say(o); return s; };
   const pair = () => { const w = conn({ t: 'pair', code: l.newCode().code.toLowerCase(), name: 'My Laptop' }).last('welcome'); return { id: w.id, token: w.token, name: w.name }; };
-  const info = { mode: 'default', projects: [{ name: 'shop', folder: 'C:\\shop', brief: 'b', sessions: [] }] };
+  const info = { mode: 'default', relay: false, projects: [{ name: 'shop', folder: 'C:\\shop', brief: 'b', sessions: [] }] };
   const up = (p: { id: string; token: string }) => conn({ t: 'auth', role: 'daemon', ...p, info });
   return { l, conn, pair, up, told, notes, agents, store, tick: (ms: number) => { now += ms; } };
 }
@@ -43,6 +43,7 @@ test('box → laptop: allowed agents only, shared projects only, answer comes ba
   assert.throws(() => x.l.sendOut('WhatsApp', 'My-Laptop/shop', 'hi', null), /not allowed/);
   assert.throws(() => x.l.sendOut('Vm-Manager', 'My-Laptop/secret', 'hi', null), /not shared/);
   assert.throws(() => x.l.sendOut('Vm-Manager', 'My-Laptop/shop', 'hi', '--x'), /full id/);
+  assert.throws(() => x.l.sendOut('Vm-Manager', 'My-Laptop/ccc-link', 'hi', null), /did not allow/);
   const m = x.l.sendOut('Vm-Manager', 'my-laptop/shop', 'hi', null);
   assert.deepEqual(s.last('send'), { t: 'send', id: m.id, agent: 'shop', session: null, from: 'Vm-Manager', text: 'hi' });
   s.say({ t: 'got', id: m.id }); assert.equal(x.l.message(m.id)!.state, 'working');

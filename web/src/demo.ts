@@ -174,7 +174,7 @@ function demoFiles(method: string, path: string, body: any): unknown {
 }
 
 const LINKS: LinksView = { agents: ['notebook'], code: null, computers: [{ id: 'c1', name: 'work-laptop', online: true, createdAt: now - 60 * min, lastSeen: now, waiting: 0,
-  info: { os: 'Windows_NT 10.0 x64', claude: '2.1.358 (Claude Code)', mode: 'acceptEdits', projects: [
+  info: { os: 'Windows_NT 10.0 x64', claude: '2.1.358 (Claude Code)', mode: 'acceptEdits', relay: true, projects: [
     { name: 'shop-app', folder: 'C:\\Users\\me\\code\\shop-app', brief: '', busy: true, sessions: [{ id: 's1', title: 'Checkout page', at: now }, { id: 's2', title: 'Fix login', at: now }] },
     { name: 'notes', folder: 'C:\\Users\\me\\notes', brief: '', busy: false, sessions: [{ id: 's3', title: 'Weekly notes', at: now }] }] } }] };
 export async function demoApi(method: string, path: string, body: any): Promise<unknown> {

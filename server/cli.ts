@@ -228,7 +228,7 @@ export async function cli(argv: string[]) {
       if (!v.computers.length) return console.log('no computer is paired. The owner pairs one in the app: Settings → Computers');
       for (const c of v.computers) {
         console.log(`${c.name}  ${c.online ? 'online' : `offline, last seen ${ago(c.lastSeen)} ago`}  ${c.info ? `${c.info.os} · Claude ${c.info.claude ?? 'not found'} · mode ${c.info.mode}` : ''}${c.waiting ? `  · ${c.waiting} unfinished` : ''}`);
-        console.log(`  ${c.name}/ccc-link  (passes messages on to open sessions)`);
+        if (c.info?.relay) console.log(`  ${c.name}/ccc-link  (passes messages on to open sessions)`);
         for (const p of c.info?.projects ?? []) console.log(`  ${c.name}/${p.name}${p.busy ? '  busy' : ''}  ${p.folder}  · ${p.sessions.length} sessions`);
       }
       return;

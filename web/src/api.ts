@@ -15,7 +15,7 @@ export interface FileEntry {
 export interface LinksView {
   agents: string[]; code: { until: number } | null;
   computers: { id: string; name: string; online: boolean; createdAt: number; lastSeen: number; waiting: number;
-    info: null | { os: string; claude: string | null; mode: string; projects: { name: string; folder: string; brief: string; busy: boolean; sessions: { id: string; title: string; at: number }[] }[] } }[];
+    info: null | { os: string; claude: string | null; mode: string; relay: boolean; projects: { name: string; folder: string; brief: string; busy: boolean; sessions: { id: string; title: string; at: number }[] }[] } }[];
 }
 export interface FileList { root: string; path: string; parent: string | null; entries: FileEntry[] }
 

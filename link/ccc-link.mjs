@@ -8,9 +8,10 @@
 //   node ccc-link.mjs ask <agent> <text…|->            ask an agent on the box and print its answer ("-": from stdin)
 //   node ccc-link.mjs tell <agent> <text…|->           tell it something, without waiting
 //   node ccc-link.mjs mode <default|acceptEdits|auto>  what Claude may do here without you
+//   node ccc-link.mjs open-sessions <yes|no>           may the box also write to sessions you have open (any of them)
 //
-// What the box can do here: send text to a project you shared, or to "ccc-link", an agent with its own folder that passes
-// messages on to Claude sessions you have open. The mode, the projects and the Claude command come only from this
+// What the box can do here: send text to a project you shared (so it can learn what is in it) and, if you said yes to that,
+// to "ccc-link", an agent that passes messages on to any Claude session you have open. The mode, the projects and the Claude command come only from this
 // computer's config file; nothing the box sends changes them. Sessions are Claude's own (`claude -p`).
 import fs from 'node:fs';
 import os from 'node:os';
@@ -123,7 +124,7 @@ function runClaude(c, agent, msg, onChild) {
     const bin = findClaude(c);
     if (!bin) return resolve({ error: 'Claude Code was not found on this computer' });
     const mode = MODES.includes(c.mode) ? c.mode : 'default';
-    const args = ['-p', '--output-format', 'json', '--permission-mode', agent.relay ? 'default' : mode, ...(agent.relay ? ['--setting-sources', 'project', '--allowedTools', 'ListAgents,SendMessage'] : []),
+    const args = ['-p', '--output-format', 'json', ...(c.noPrompts ? ['--permission-prompts', 'none'] : []), '--permission-mode', agent.relay ? 'default' : mode, ...(agent.relay ? ['--setting-sources', 'project', '--allowedTools', 'ListAgents,SendMessage'] : []),
       // A session of the owner's is copied (forked), never written to: they may have it open.
       ...(agent.started ? ['--resume', agent.session] : [...(agent.from ? ['--resume', agent.from, '--fork-session'] : []), '--session-id', agent.session])];
     const env = { ...process.env, CCC_LINK_AGENT: agent.name };
@@ -167,8 +168,11 @@ export function run() {
   const save = () => writeJson(STATE, st);
   const busy = new Map(), queue = [], held = new Set();
   const claude = claudeVersion(findClaude(c));
+  // Nobody can answer a permission question here. Newer versions of Claude can be told so.
+  const noPrompts = (() => { const b = findClaude(c); return !!b && /--permission-prompts/.test(spawnSync(...start(b, ['--help'], { encoding: 'utf8', timeout: 20_000, windowsHide: true })).stdout ?? ''); })();
+  c.noPrompts = noPrompts;
   let send = () => {}, wait = 1000, beat = null, last = 0;
-  const info = () => ({ host: os.hostname(), os: `${os.type()} ${os.release()} ${os.arch()}`, node: process.version, claude, version: VERSION, mode: c.mode ?? 'default',
+  const info = () => ({ host: os.hostname(), os: `${os.type()} ${os.release()} ${os.arch()}`, node: process.version, claude, version: VERSION, mode: c.mode ?? 'default', relay: c.relay === true,
     projects: projects() });
   const projects = () => { const all = scan(); return c.projects.map((p) => ({ ...p, brief: brief(p.folder), busy: [...busy.keys()].some((k) => k.split('@')[0] === p.name), sessions: all.find((x) => norm(x.folder) === norm(p.folder))?.sessions ?? [] })); };
   const finish = (id, r) => { st.outbox[id] = { t: 'reply', id, text: r.text ?? '', error: r.error ?? '', denied: r.denied ?? '' }; held.delete(id); save(); send(st.outbox[id]); };
@@ -180,6 +184,7 @@ export function run() {
       const key = p && (m.session && !relay ? `${p.name}@${m.session}` : p.name);
       if (p && (busy.has(key) || busy.size >= 3)) continue;
       queue.splice(i--, 1);
+      if (relay && !c.relay) { finish(m.id, { error: 'the owner did not allow messages to open sessions on this computer' }); continue; }
       if (!p) { finish(m.id, { error: `"${m.agent}" is not shared on this computer` }); continue; }
       if (!fs.existsSync(p.folder)) { finish(m.id, { error: 'that folder is gone' }); continue; }
       if (m.session && !relay && !scan(1000).find((x) => norm(x.folder) === norm(p.folder))?.sessions.some((x) => x.id === m.session)) { finish(m.id, { error: 'no such session in that project' }); continue; }
@@ -205,7 +210,7 @@ export function run() {
   };
 
   const open = () => {
-    c = conf();
+    c = { ...conf(), noPrompts };
     const { ws } = connect(c, { t: 'auth', role: 'daemon', id: c.id, token: c.token, info: info() }, (m, s) => {
       last = Date.now();
       if (m.t === 'welcome') { send = s; wait = 1000; log(`connected as ${m.name}`); for (const r of Object.values(st.outbox)) s(r); }
@@ -261,7 +266,7 @@ async function pick(given, now = []) {
   const had = new Set(now.map((p) => norm(p.folder)));
   console.log('\nClaude has worked in these folders here:\n');
   all.slice(0, 40).forEach((p, i) => console.log(`${String(i + 1).padStart(3)}  ${had.has(norm(p.folder)) ? '* ' : ''}${p.folder}\n       ${p.sessions.length} session${p.sessions.length === 1 ? '' : 's'}, last ${new Date(p.at).toLocaleDateString()}: ${p.sessions[0].title.slice(0, 60)}`));
-  console.log('\nFor each one you share, the box gets its name, folder, the start of its CLAUDE.md, and the names and ids of its latest sessions.');
+  console.log('\nFor each one you share, the box gets its name, folder, the start of its CLAUDE.md, and the names and ids of its latest sessions.\nAgents there can then ask Claude about anything in that folder, and about what was said in those sessions.');
   const a = await question('Which to share? Numbers with commas, "all", or Enter for none: ');
   const n = a.toLowerCase() === 'all' ? all.slice(0, 40).map((_, i) => i) : a.split(/[\s,]+/).filter(Boolean).map((x) => Number(x) - 1);
   if (n.some((i) => !all[i])) throw new Error('that is not a number from the list');
@@ -279,11 +284,12 @@ async function setup(flags) {
     mode = { 1: 'default', 2: 'acceptEdits', 3: 'auto' }[(await question('1, 2 or 3 [1]: ')) || '1'];
   }
   if (!MODES.includes(mode)) throw new Error(`the mode must be one of ${MODES.join(', ')}`);
+  const relay = (flags.relay ?? (await question('\nMay agents on the box also send messages to Claude sessions you have OPEN on this computer?\nThat is any open session, not only the shared projects, and each acts under its own permission mode. (y/n) [n]: '))).toLowerCase().startsWith('y');
   const code = flags.code || (await question('Code from CCC (Settings > Computers > Pair a computer): '));
   const m = await once({ url: u.origin }, { t: 'pair', code, name: flags.name || os.hostname() }, null, 'welcome', 20_000);
-  writeJson(CONF, { url: u.origin, id: m.id, token: m.token, name: m.name, projects, mode, ...(flags.claude ? { claude: flags.claude } : {}) });
+  writeJson(CONF, { url: u.origin, id: m.id, token: m.token, name: m.name, projects, mode, relay, ...(flags.claude ? { claude: flags.claude } : {}) });
   fs.rmSync(STATE, { force: true });
-  console.log(`\nPaired as "${m.name}". Sharing: ${projects.map((p) => p.name).join(', ') || 'no project'}. Mode: ${mode}. Claude: ${claudeVersion(findClaude(conf())) ?? 'NOT FOUND (install Claude Code and sign in)'}`);
+  console.log(`\nPaired as "${m.name}". Sharing: ${projects.map((p) => p.name).join(', ') || 'no project'}. Mode: ${mode}. Open sessions: ${relay ? 'yes' : 'no'}. Claude: ${claudeVersion(findClaude(conf())) ?? 'NOT FOUND (install Claude Code and sign in)'}`);
 }
 
 async function main() {
@@ -303,11 +309,11 @@ async function main() {
     const m = await once(c, h, { t: 'ask', to, text, from: process.env.CCC_LINK_AGENT || `Claude in ${path.basename(process.cwd())}`, wait: cmd === 'ask' }, cmd === 'ask' ? 'answer' : 'asked', cmd === 'ask' ? 30 * 60_000 : 20_000);
     return console.log(cmd === 'ask' ? m.text : 'Delivered.');
   }
-  if (cmd === 'mode' || cmd === 'projects') {
+  if (cmd === 'mode' || cmd === 'projects' || cmd === 'open-sessions') {
     const c = conf();
-    if (cmd === 'mode') { if (!MODES.includes(pos[0])) throw new Error(`one of: ${MODES.join(', ')}`); c.mode = pos[0]; } else c.projects = await pick(pos.length ? pos.join(' ') : undefined, c.projects);
+    if (cmd === 'mode') { if (!MODES.includes(pos[0])) throw new Error(`one of: ${MODES.join(', ')}`); c.mode = pos[0]; } else if (cmd === 'open-sessions') { if (!['yes', 'no'].includes(pos[0])) throw new Error('yes or no'); c.relay = pos[0] === 'yes'; } else c.projects = await pick(pos.length ? pos.join(' ') : undefined, c.projects);
     writeJson(CONF, c); writeRelay(c); return console.log('Saved. It applies when CCC Link next starts (sign in again, or run the installer again).');
   }
-  console.log(fs.readFileSync(new URL(import.meta.url), 'utf8').split('\n').slice(1, 18).map((l) => l.replace(/^\/\/ ?/, '')).join('\n'));
+  console.log(fs.readFileSync(new URL(import.meta.url), 'utf8').split('\n').slice(1, 19).map((l) => l.replace(/^\/\/ ?/, '')).join('\n'));
 }
 if (process.argv[1] && fs.realpathSync(process.argv[1]) === fs.realpathSync(new URL(import.meta.url))) main().catch((e) => { console.error(`ccc-link: ${e.message}`); process.exit(1); });

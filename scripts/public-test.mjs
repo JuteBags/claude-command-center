@@ -9,7 +9,7 @@ import http from 'node:http';
 import crypto from 'node:crypto';
 
 const HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'ccc-public-'));
-const PRIV = 7731, PUB = 7732, HOST = 'ccc-box.example.ts.net';
+const PRIV = Number(process.env.TEST_PORT ?? 7731), PUB = PRIV + 1, HOST = 'ccc-box.example.ts.net';
 fs.writeFileSync(path.join(HOME, 'config.json'), JSON.stringify({ port: PRIV, publicPort: PUB, publicHosts: [HOST], workRoot: HOME, backend: 'pty' }));
 
 const { newTotpSecret, hotp, base32Decode, writeAuth, newRecoveryCodes } = await import('../server/auth.ts');
@@ -65,6 +65,20 @@ try {
 
   r = await req(PUB, 'GET', '/api/auth/status', { headers: browser('9.9.9.1') });
   check('auth status: signed out, code set up, no passkeys', r.s === 200 && r.j.signedIn === false && r.j.code === true && r.j.passkeys === 0, JSON.stringify(r.j));
+
+  // CCC Link: its own socket and its two public files; nothing else opens without a sign-in.
+  r = await req(PUB, 'GET', '/link/install.ps1');
+  check('the link installer is served, with this https address filled in', r.s === 200 && r.b.includes(`'https://${HOST}'`) && !r.b.includes('__CCC_URL__'), r.s);
+  r = await req(PUB, 'GET', '/link/ccc-link.mjs'); check('the link program is served', r.s === 200 && /CCC Link, the laptop side/.test(r.b), r.s);
+  r = await req(PUB, 'GET', '/link/../server/link.ts'); check('no other file is', !/class Links/.test(r.b), r.s);
+  r = await req(PUB, 'POST', '/api/links/code', { headers: browser('9.9.9.1'), body: {} }); check('a pairing code needs a sign-in (401)', r.s === 401, r.s);
+  const { WebSocket: WS } = await import('ws');
+  const link = (headers, first) => new Promise((res) => { const w = new WS(`ws://127.0.0.1:${PUB}/ws/link`, { headers: { host: HOST, ...headers } }); w.on('open', () => w.send(first)); w.on('message', (d) => { res(JSON.parse(String(d))); w.close(); }); w.on('error', () => res('no')); w.on('close', () => res('closed')); });
+  check('link socket: a wrong token is refused', (await link({}, '{"t":"auth","id":"x","token":"y"}')).t === 'refused');
+  check('link socket: no code, no pairing', (await link({}, '{"t":"pair","code":"AAAAAAAA"}')).t === 'refused');
+  check('link socket: not for browsers', await link({ origin: `https://${HOST}` }, '{}') === 'no');
+  check('link socket: unknown Host', await link({ host: 'evil.example' }, '{}') === 'no');
+  check('and the server still runs', (await req(PUB, 'GET', '/api/auth/status', { headers: browser('9.9.9.1') })).s === 200);
 
   const good = code();
   r = await req(PUB, 'POST', '/api/login', { headers: browser('9.9.9.1'), body: { code: good } });

@@ -76,6 +76,7 @@ export function ComputersSection() {
                   {c.info?.projects.length ? <ul className="comp-projects">{c.info.projects.map((p) => (
                     <li key={p.name}><b>{p.name}</b>{p.busy ? <span className="pill p-done tiny">working</span> : null}<span className="faint small">{p.folder} · {p.sessions.length} session{p.sessions.length === 1 ? '' : 's'}</span></li>
                   ))}</ul> : <p className="faint small">No project shared.</p>}
+                  {c.info?.relay ? <p className="faint small">Can also write to any session open there.</p> : null}
                   <button className="chip danger" onClick={() => setRm(c.id)}>Remove this computer</button>
                 </div>
               )) : null}
@@ -104,7 +105,7 @@ export function ComputersSection() {
             return <button key={n} className={`chip ${on ? 'on' : ''}`} aria-pressed={on} disabled={busy} onClick={() => void guarded(async () => setV(await api.linkAgents(on ? v.agents.filter((x) => x !== n) : [...v.agents, n])))}>{on ? <Icon name="check" size={13} /> : null}{n}</button>;
           })}
         </div>
-        <p className="faint small">Keep out agents that read messages from other people, such as chat agents. What Claude may do on a computer is set on that computer.</p>
+        <p className="faint small">Leave out agents that read messages from other people, such as chat agents. This guards against slips: agents share this machine, so it is no hard wall. What Claude may do on a computer is set on that computer.</p>
       </div>
       {reauth ? <ReauthSheet hasPasskeys={reauth.passkeys} onDone={reauth.resolve} onCancel={() => reauth.reject()} /> : null}
     </section>
