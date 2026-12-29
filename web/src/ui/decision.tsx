@@ -321,7 +321,7 @@ export function QuestionDecision({ a, of }: { a: ApprovalView; of?: string }) {
  * replaced the one answered here, ignores taps for ARRIVE_MS and shows its buttons dimmed meanwhile; after that a tap
  * counts only if the press began on this same decision.
  */
-function Guarded({ id, children }: { id: string; children: React.ReactNode }) {
+export function Guarded({ id, children }: { id: string; children: React.ReactNode }) {
   const g = useRef<DecisionGuard | null>(null);
   if (!g.current) g.current = new DecisionGuard(id, performance.now());
   g.current.show(id, performance.now());
@@ -340,11 +340,11 @@ function Guarded({ id, children }: { id: string; children: React.ReactNode }) {
   );
 }
 
-/** An approval or a question, whichever this is. */
+/** An approval or a question, whichever this is. Keyed by request: the next one never starts with this one's step, ticks or typed reason. */
 export function Decision(props: { a: ApprovalView; agent?: AgentView; of?: string; hotkeys?: boolean; timeoutSec?: number }) {
   return (
     <Guarded id={props.a.id}>
-      {props.a.tool === 'AskUserQuestion' ? <QuestionDecision a={props.a} of={props.of} /> : <ApprovalDecision {...props} />}
+      {props.a.tool === 'AskUserQuestion' ? <QuestionDecision key={props.a.id} a={props.a} of={props.of} /> : <ApprovalDecision key={props.a.id} {...props} />}
     </Guarded>
   );
 }

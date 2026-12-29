@@ -8,7 +8,7 @@ import { ago, go, useTick } from '../util.ts';
 import { Avatar } from '../components/Avatar.tsx';
 import { DialogCard } from '../components/Cards.tsx';
 import { ShareAskCard } from '../components/Share.tsx';
-import { Decision } from '@/ui/decision';
+import { Decision, Guarded } from '@/ui/decision';
 import { inDeckOrder } from '@/ui/deck-order';
 
 export function Deck({ asks: open, onAsked, hotkeys, timeoutSec }: { asks: ShareAsk[]; onAsked: (previewId: string) => void; hotkeys: boolean; timeoutSec?: number }) {
@@ -37,9 +37,9 @@ export function Deck({ asks: open, onAsked, hotkeys, timeoutSec }: { asks: Share
                 {agent ? <a className="from-who" href={`#/agent/${agent.id}`}><span>from</span><Avatar agent={agent} size={26} /><b className="trunc">{agent.name}</b></a> : null}
                 <span className="from-time num">{ago(top.at)}</span>
               </header>
-              {'ask' in top && top.ask ? <ShareAskCard key={top.id} ask={top.ask} onAnswered={() => onAsked(top.ask.previewId)} />
+              {'ask' in top && top.ask ? <Guarded id={top.id}><ShareAskCard key={top.id} ask={top.ask} onAnswered={() => onAsked(top.ask.previewId)} /></Guarded>
                 : 'approval' in top && top.approval ? <Decision a={top.approval} agent={agent} hotkeys={hotkeys} timeoutSec={timeoutSec} />
-                : agent?.dialog ? <DialogCard agent={agent} dialog={agent.dialog} /> : null}
+                : agent?.dialog ? <Guarded id={top.id}><DialogCard key={top.id} agent={agent} dialog={agent.dialog} /></Guarded> : null}
             </article>
           <footer className="deck-foot">
             {n > 1 ? <button type="button" onClick={() => setLater([...later.filter((x) => x !== top.id), top.id])}>Later</button> : <span />}
