@@ -97,7 +97,7 @@ try {
     check('bad requests are refused', bad === 4, bad);
     await ipc({ op: 'pause', on: true }); check('pause drops the connection', !!(await until(() => !online())) && (await snap()).state === 'paused');
     const w = links.sendOut('Vm-Manager', 'lap/my-shop', 'while paused', null); await new Promise((r) => setTimeout(r, 1500)); check('paused: the message waits', !links.message(w.id).ended);
-    await ipc({ op: 'pause', on: false }); check('resume: it is answered', !!(await until(() => links.message(w.id).ended)));
+    await ipc({ op: 'pause', on: false }); for (const relay of [false, true, false, true, false]) await ipc({ op: 'set', relay }); check('a change made while it connects arrives', !!(await until(() => online() && links.view().computers[0].info.relay === false)) && !(await new Promise((r) => setTimeout(() => r(links.view().computers[0].info.relay), 700)))); await ipc({ op: 'set', relay: true }); check('resume: it is answered', !!(await until(() => links.message(w.id).ended)));
     await ipc({ op: 'set', folders: [proj, home, T, path.join(claudeDir, 'projects')] }); s = await snap(); check("folders holding CCC Link's or Claude's settings are never shared", s.projects.length === 1 && s.projects[0].name === 'My-Shop', JSON.stringify(s.projects.map((x) => x.folder)));
     const cf = path.join(home, 'config.json'), j = JSON.parse(fs.readFileSync(cf, 'utf8')); j.projects.push({ name: 'all', folder: T }); fs.writeFileSync(cf, JSON.stringify(j)); await until(async () => (await snap()).projects.length === 2); s = await snap();
     check('not even when written into the settings file', !!s.projects[1]?.blocked && !links.view().computers[0].info.projects.some((x) => x.name === 'all'));

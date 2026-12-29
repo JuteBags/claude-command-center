@@ -65,11 +65,9 @@ fn stop() {
     if !WIN {
         return;
     }
-    let me = std::env::current_exe().unwrap_or_default();
+    let not_me = format!("PID ne {}", std::process::id());
     for n in ["ccc-link.exe", "ccc-linkd.exe", APP] {
-        if me.file_name().is_none_or(|m| !m.eq_ignore_ascii_case(n)) {
-            let _ = quiet(Command::new("taskkill").args(["/F", "/IM", n])).status();
-        }
+        let _ = quiet(Command::new("taskkill").args(["/F", "/FI", &not_me, "/IM", n])).status();
     }
     if dir().join("ccc-link.mjs").exists() {
         let s = "Get-CimInstance Win32_Process -Filter \"Name='node.exe'\" | Where-Object { $_.CommandLine -like '*\\.ccc-link\\ccc-link.mjs*' } | ForEach-Object { Stop-Process -Force -Id $_.ProcessId }";

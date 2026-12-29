@@ -326,7 +326,7 @@ impl Daemon {
                 for r in self.st.outbox.values() {
                     let _ = self.out.send(r.clone());
                 }
-                self.changed();
+                self.tell_box(); // what changed since the hello
             }
             "refused" => {
                 self.state = "refused".into();
