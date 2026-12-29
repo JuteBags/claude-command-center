@@ -9,6 +9,7 @@ import { ago, bytes, setSolidChrome, useSolidChrome, setVerbosity, setVoiceCap, 
 import { CAP_CHOICES, SILENCE_CHOICES } from '../silence.ts';
 import { Icon } from './Icon.tsx';
 import { SecuritySection } from './Security.tsx';
+import { ComputersSection } from './Computers.tsx';
 import { LimitsBar } from './Usage.tsx';
 import { Segmented } from '@/ui/segmented';
 import { ListSkeleton, TilesSkeleton } from '@/ui/skeleton';
@@ -301,6 +302,8 @@ export function Box() {
       <UpdateSection />
 
       <InstallSection />
+
+      <ComputersSection />
 
       <SecuritySection />
 

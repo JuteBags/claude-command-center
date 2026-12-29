@@ -8,6 +8,7 @@ import crypto from 'node:crypto';
 import zlib from 'node:zlib';
 import { WebSocketServer, type WebSocket } from 'ws';
 import { DataChannel } from './datachannel.ts';
+import { Links, LinkError } from './link.ts';
 import { Tickets, Throttle, peerIp, replay, refuse, grantHeaders, DIRECT_PROTO, type Grant, type RpcFrame } from './direct.ts';
 import { Spools, parseUpFrame, postFile, type SpoolMeta } from './transfer.ts';
 import { Blobs, SHA256 } from './blobs.ts';
@@ -178,6 +179,15 @@ export function startServer(cfg: Config, secrets: Secrets, store: Store, mgr: Ag
     audit: (actor, action, target, detail) => store.audit(actor, action, target, detail),
     sessionAlive: (h) => !!store.checkSession(h, sessionIdle),
   }, () => dataChannel.previewHost());
+  // CCC Link: the owner's other computers, each on one outgoing socket of its own (see link.ts).
+  const links = new Links(store, {
+    agents: () => store.agents().filter((a) => !a.archived).map((a) => ({ id: a.id, name: a.name, running: mgr.views().find((v) => v.id === a.id)?.running ?? false })),
+    tell: (id, text, actor) => mgr.send(id, text, actor),
+    note: (id, text) => procs.noteFor(id, text),
+    audit: (actor, action, target, detail) => store.audit(actor, action, target, detail),
+    alert: (title, body) => { void pusher.send({ title, body, tag: 'ccc-link', url: '/#/settings' }); mgr.emit('toast', { level: 'info', text: `${title}: ${body}` }); },
+  });
+  setInterval(() => links.expire(), 10 * 60_000).unref();
   const authed = (req: http.IncomingMessage, pub: boolean) => {
     if (pub) return session(req) !== null;
     const bearer = /^Bearer (.+)$/.exec(req.headers.authorization ?? '')?.[1];
@@ -352,6 +362,38 @@ export function startServer(cfg: Config, secrets: Secrets, store: Store, mgr: Ag
       if (!id) throw new HttpError(404, 'no such agent');
       const day = Date.now() - 86400_000;
       return json(res, 200, store.notes(id).filter((n) => n.delivered_at === null || n.delivered_at > day).map((n) => ({ id: n.id, text: n.text, at: n.created_at, deliveredAt: n.delivered_at })));
+    }
+    // CCC Link. Pairing, removing and choosing who may use it: the owner, from the app (as for public share links below).
+    // Sending and answering: the agents the owner chose, over the CLI.
+    if (p === '/api/links' && m === 'GET') return json(res, 200, links.view());
+    const lk = /^\/api\/links\/(code|remove|agents|send|reply)$/.exec(p);
+    if (lk && m === 'POST') {
+      const pub = !!onPublic.get(req);
+      const asAgent = !pub && typeof req.headers['x-ccc-agent'] === 'string' ? String(req.headers['x-ccc-agent']).slice(0, 60) : null;
+      const b = await readBody(req, 500_000);
+      try {
+        if (lk[1] === 'send' || lk[1] === 'reply') {
+          if (!asAgent) throw new LinkError(403, 'only an agent sends over CCC Link: ask one to');
+          if (lk[1] === 'reply') { links.answer(asAgent, String(b.id ?? ''), String(b.text ?? '')); return json(res, 200, { ok: true }); }
+          return json(res, 201, links.sendOut(asAgent, String(b.to ?? ''), String(b.text ?? ''), typeof b.session === 'string' ? b.session : null));
+        }
+        if (asAgent || (!pub && !req.headers.origin)) throw new LinkError(403, 'only the owner can do that, from the CCC app (Settings → Computers)');
+        if (lk[1] !== 'remove' && pub && !fresh(req)) return json(res, 403, { error: 'confirm it is you first (fingerprint or code)', reauth: true });
+        res.setHeader('cache-control', 'no-store');
+        if (lk[1] === 'code') return json(res, 200, { ...links.newCode(), host: [...publicHosts][0] ?? null });
+        if (lk[1] === 'remove') links.remove(String(b.id ?? '')); else links.setAllowed(b.agents);
+        return json(res, 200, links.view());
+      } catch (e) { if (e instanceof LinkError) throw new HttpError(e.status, e.message); throw e; }
+    }
+    const lm = /^\/api\/links\/messages\/([a-f0-9]{16})$/.exec(p);
+    if (lm && m === 'GET') {
+      const ms = Math.min(25_000, Math.max(0, Number(url.searchParams.get('wait')) || 0));
+      if (ms) links.waiting.add(lm[1]);
+      let gone = false; res.on('close', () => { if (!res.writableFinished) { gone = true; links.waiting.delete(lm[1]); } });
+      const x = await links.wait(lm[1], ms);
+      if (!gone && (!x || x.ended)) setTimeout(() => links.waiting.delete(lm[1]), 1000);
+      if (!x) throw new HttpError(404, 'no such message');
+      return json(res, 200, x);
     }
     // Public share links (proposal §6). Making one public, extending it and reading its link: only the owner, from the
     // app (a signed-in session that proved itself in the last 5 minutes on the public side; the browser app, not the
@@ -762,6 +804,12 @@ export function startServer(cfg: Config, secrets: Secrets, store: Store, mgr: Ag
         const handled = await passkeyRoutes(req, res, url);
         if (handled !== false) return;
       }
+      // The laptop side of CCC Link and its installer: the same public files as in the repo, nothing secret in them.
+      if (req.method === 'GET' && (url.pathname === '/link/ccc-link.mjs' || url.pathname === '/link/install.ps1')) {
+        const f = fs.readFileSync(new URL(`..${url.pathname}`, import.meta.url), 'utf8');
+        res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' });
+        return res.end(f.replace('__CCC_URL__', `${pub ? 'https' : 'http'}://${String(req.headers.host).toLowerCase()}`));
+      }
       if (url.pathname === '/login') {
         if (pub) return json(res, 404, { error: 'not found' });
         if (!eq(url.searchParams.get('token') ?? undefined, secrets.token)) return json(res, 401, { error: 'bad token' });
@@ -797,6 +845,7 @@ export function startServer(cfg: Config, secrets: Secrets, store: Store, mgr: Ag
   // permessage-deflate (#27): chat deltas and catch-ups are JSON, several times smaller compressed on a slow phone link.
   // Frames under 1 KB (pings, status, most terminal output) go as they are; the voice socket carries PCM and stays plain.
   const wss = new WebSocketServer({ noServer: true, maxPayload: 1_000_000, perMessageDeflate: { threshold: 1024, zlibDeflateOptions: { level: 6 }, concurrencyLimit: 4 } });
+  const lss = new WebSocketServer({ noServer: true, maxPayload: 1_000_000 });
   // sized: the agent whose terminal this viewer resized (a phone fits it to its screen).
   interface Client { ws: WebSocket; id: string; chans: Set<Chan>; legacy: boolean; term: string | null; sized?: string | null; voice: { rid: string; take: VoiceTake } | null; alive: boolean }
   const clients = new Set<Client>();
@@ -851,6 +900,11 @@ export function startServer(cfg: Config, secrets: Secrets, store: Store, mgr: Ag
 
   const upgrade = (pub: boolean) => (req: http.IncomingMessage, socket: Duplex, head: Buffer) => {
     const url = new URL(req.url ?? '/', 'http://local');
+    // CCC Link signs in inside the socket (its own token, nothing else accepts it) and sends no Origin: a browser does,
+    // and has no business here.
+    if (url.pathname === '/ws/link' && hostOk(req, pub) && !req.headers.origin) {
+      lss.handleUpgrade(req, socket, head, (ws) => links.attach(ws, clientIp(req))); return;
+    }
     const voice = url.pathname === '/ws/voice';
     const chans = CHANNELS[url.pathname];
     if ((!chans && !voice) || !hostOk(req, pub) || !authed(req, pub) || !originOk(req, pub)) { socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n'); return socket.destroy(); }
@@ -938,6 +992,7 @@ export function startServer(cfg: Config, secrets: Secrets, store: Store, mgr: Ag
     const who = mgr.views().find((v) => v.id === a.by)?.name ?? 'An agent';
     void pusher.send({ title: `${who} asks to make ${a.name} public`, body: `For ${a.days} day${a.days === 1 ? '' : 's'}${a.why ? `: ${a.why}` : ''}`, tag: `ccc-share-${a.name}`, url: '/#/' });
   });
+  links.on('changed', () => broadcast('control', { type: 'links' }));
   procs.on('changed', () => broadcast('control', { type: 'procs' }));
   procs.on('killed', (r: { id: string; ports: number[] }) => previews.closeForProc(r.id, 'its process was stopped', r.ports));
   procs.on('note', (agentId: string) => broadcast('control', { type: 'notes', agentId }));

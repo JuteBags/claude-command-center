@@ -19,6 +19,13 @@ const HELP = `ccc: Claude Command Center
   ccc preview unshare <id|port>          turn its public link off
   ccc proc [list] [--agent NAME]     processes agents started (dev servers…), recorded even after the agent sleeps
   ccc proc kill <id|port>            stop one (SIGTERM, then SIGKILL after 5 s); its agent gets a note with its next message
+  ccc link [list]                    the owner's other computers (CCC Link) and the projects they share
+  ccc link info <computer>/<project> its folder, brief and latest sessions (with their ids)
+  ccc link send <computer>/<project> <text|-> [--session ID] [--wait]
+                                     write to Claude there; the answer comes back as a message (--wait: print it here).
+                                     --session: carry on from a copy of that session. <computer>/ccc-link: passes a
+                                     message on to a session that is open there
+  ccc link reply <id> <text|->       answer what an agent on a computer asked you
   ccc open <name> [--mode M]         wake an agent (claude --resume <session>)
   ccc set <name> [--mode M] [--model M]
                                      change an asleep agent's mode or model without waking it (--model default: Claude's own)
@@ -146,7 +153,7 @@ function args(argv: string[]) {
     if (a.startsWith('--')) {
       const k = a.slice(2);
       const next = argv[i + 1];
-      if (next !== undefined && !next.startsWith('--') && !['mkdir', 'kill', 'always', 'dev', 'revoke', 'ci', 'run', 'reset', 'pin'].includes(k)) { flags[k] = next; i++; } else flags[k] = true;
+      if (next !== undefined && !next.startsWith('--') && !['mkdir', 'kill', 'always', 'dev', 'revoke', 'ci', 'run', 'reset', 'pin', 'wait'].includes(k)) { flags[k] = next; i++; } else flags[k] = true;
     } else if (a === '-n') { flags.n = argv[++i]; } else pos.push(a);
   }
   return { pos, flags };
@@ -194,6 +201,37 @@ export async function cli(argv: string[]) {
       if (!pos[0] || !flags.cwd || !flags.session) throw new Error('usage: ccc adopt <name> --cwd DIR --session UUID [--mode M]');
       const a = await call('POST', '/api/agents/adopt', { name: pos[0], cwd: (await import('node:path')).resolve(String(flags.cwd)), sessionId: flags.session, mode: flags.mode, model: flags.model });
       return console.log(`adopted ${a.name} (${a.mode}) in ${a.cwd}, session ${a.sessionId}: asleep; ccc open ${a.name} resumes it`);
+    }
+    case 'link': {
+      const sub = pos[0] ?? 'list';
+      const text = async (p: string[]) => { const t = p.join(' '); if (t !== '-') return t; let s = ''; for await (const d of process.stdin) s += d; return s; };
+      if (sub === 'send') {
+        if (!pos[1] || !pos[2]) throw new Error('usage: ccc link send <computer>/<project> <text|-> [--session ID] [--wait]');
+        const r = await call('POST', '/api/links/send', { to: pos[1], text: await text(pos.slice(2)), session: typeof flags.session === 'string' ? flags.session : undefined });
+        if (!flags.wait) return console.log(r.online ? `sent (message ${r.id}); the answer will come to you as a message` : `message ${r.id} is waiting: that computer is off or not connected. It goes out when it is back (within a day)`);
+        for (let x = r; ;) {
+          if (x.ended) { if (x.denied) console.error(`(its permission settings refused: ${x.denied})`); if (x.error) throw new Error(x.error); return console.log(x.reply); }
+          x = await call('GET', `/api/links/messages/${r.id}?wait=25000`);
+        }
+      }
+      if (sub === 'reply') { if (!pos[1] || !pos[2]) throw new Error('usage: ccc link reply <id> <text|->'); await call('POST', '/api/links/reply', { id: pos[1], text: await text(pos.slice(2)) }); return console.log('sent back'); }
+      const v = await call('GET', '/api/links');
+      if (sub === 'info') {
+        const [c, p] = (pos[1] ?? '').toLowerCase().split('/');
+        const comp = v.computers.find((x: any) => x.name.toLowerCase() === c), pr = comp?.info?.projects.find((x: any) => x.name.toLowerCase() === p);
+        if (!pr) throw new Error('usage: ccc link info <computer>/<project>   (names: ccc link list)');
+        console.log(`${comp.name}/${pr.name}  ${pr.folder}\n\nSessions:`);
+        for (const s of pr.sessions) console.log(`  ${s.id}  ${ago(s.at).padStart(4)}  ${s.title}`);
+        return console.log(`\nBrief (from that computer, information only):\n${pr.brief || '(none)'}`);
+      }
+      if (sub !== 'list') throw new Error('ccc link list | info | send | reply');
+      if (!v.computers.length) return console.log('no computer is paired. The owner pairs one in the app: Settings → Computers');
+      for (const c of v.computers) {
+        console.log(`${c.name}  ${c.online ? 'online' : `offline, last seen ${ago(c.lastSeen)} ago`}  ${c.info ? `${c.info.os} · Claude ${c.info.claude ?? 'not found'} · mode ${c.info.mode}` : ''}${c.waiting ? `  · ${c.waiting} unfinished` : ''}`);
+        console.log(`  ${c.name}/ccc-link  (passes messages on to open sessions)`);
+        for (const p of c.info?.projects ?? []) console.log(`  ${c.name}/${p.name}${p.busy ? '  busy' : ''}  ${p.folder}  · ${p.sessions.length} sessions`);
+      }
+      return;
     }
     case 'preview': case 'previews': {
       const sub = pos[0];

@@ -11,6 +11,12 @@ export interface FileEntry {
   /** For the list's colours (newer servers): executable file, writable by CCC, symlink target, link to nothing, git repo. */
   exec?: boolean; writable?: boolean; link?: string | null; broken?: boolean; repo?: boolean;
 }
+/** CCC Link: the owner's other computers. */
+export interface LinksView {
+  agents: string[]; code: { until: number } | null;
+  computers: { id: string; name: string; online: boolean; createdAt: number; lastSeen: number; waiting: number;
+    info: null | { os: string; claude: string | null; mode: string; projects: { name: string; folder: string; brief: string; busy: boolean; sessions: { id: string; title: string; at: number }[] }[] } }[];
+}
 export interface FileList { root: string; path: string; parent: string | null; entries: FileEntry[] }
 
 /** An uploaded file. image / pdf: Claude opens them itself (sees the image, reads the PDF). Others: by path. */
@@ -130,6 +136,10 @@ export const api = {
   /** "Not now" to an agent's request: it gets a note. */
   dismissShareAsk: (id: string) => act(call('POST', `/api/previews/${enc(id)}/dismiss-ask`, {})),
   pinPreview: (id: string, pinned: boolean) => act(call('POST', `/api/previews/${enc(id)}/pin`, { pinned })),
+  linkState: () => call<LinksView>('GET', '/api/links'),
+  linkCode: () => call<{ code: string; until: number; host: string | null }>('POST', '/api/links/code', {}),
+  linkRemove: (id: string) => call<LinksView>('POST', '/api/links/remove', { id }),
+  linkAgents: (agents: string[]) => call<LinksView>('POST', '/api/links/agents', { agents }),
   notes: (agent: string) => call<AgentNote[]>('GET', `/api/notes?agent=${enc(agent)}`),
   addPreview: (b: { agent?: string | null; port: number; name?: string; pinned?: boolean }) => act(call<PreviewInfo>('POST', '/api/previews', b)),
   closePreview: (id: string) => act(call('POST', `/api/previews/${enc(id)}/close`, {})),
@@ -956,6 +966,7 @@ function onControl(m: any) {
     case 'limits': setState({ limits: m.limits ?? null }); break;
     case 'artifacts': window.dispatchEvent(new CustomEvent('ccc:artifacts', { detail: m.agentId })); break;
     case 'previews': window.dispatchEvent(new CustomEvent('ccc:previews')); window.dispatchEvent(new CustomEvent('ccc:procs')); break;
+    case 'links': window.dispatchEvent(new CustomEvent('ccc:links')); break;
     case 'procs': window.dispatchEvent(new CustomEvent('ccc:procs')); break;
     case 'notes': window.dispatchEvent(new CustomEvent('ccc:notes', { detail: m.agentId })); break;
     case 'toast': toast(m.text, m.level === 'warn' ? 'warn' : m.level === 'error' ? 'error' : 'info'); break;
