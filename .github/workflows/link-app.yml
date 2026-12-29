@@ -1,24 +1,40 @@
 name: link-app
 
-# CCC Link's Windows app (Rust, GPUI): built, tested and photographed on a real Windows machine.
+# CCC Link's Windows app (Rust, GPUI), on a real Windows machine: its tests, the connection end to end, every screen photographed.
 on:
   push:
     branches: [main, link-app]
-    paths: ['link-app/**', 'scripts/link-test.mjs', '.github/workflows/link-app.yml']
+    paths: ['link-app/**', 'link/**', 'server/link.ts', 'scripts/link-*.mjs', '.github/workflows/link-app.yml']
   workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
-  windows:
+  tests:
     runs-on: windows-latest
     timeout-minutes: 60
-    defaults:
-      run:
-        working-directory: link-app
+    defaults: { run: { working-directory: link-app } }
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            link-app/target
+          key: link-app-test-${{ hashFiles('link-app/Cargo.lock') }}
+          restore-keys: link-app-test-
+      - run: rustup toolchain install stable --profile minimal
+      - run: cargo test --locked
+
+  app:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 24 }
+      - run: npm install --no-save --ignore-scripts ws
       - uses: actions/cache@v4
         with:
           path: |
@@ -28,23 +44,18 @@ jobs:
           restore-keys: link-app-
       - run: rustup toolchain install stable --profile minimal
       - run: cargo build --release --locked
-      - name: Open the window and take its picture
+        working-directory: link-app
+      - name: The program, end to end
+        env: { LINK_BIN: link-app/target/release/ccc-link.exe }
+        run: node scripts/link-test.mjs
+      - name: Every screen
+        if: always()
         shell: pwsh
-        run: |
-          $p = Start-Process target\release\ccc-link-app.exe -PassThru
-          Start-Sleep 12
-          if ($p.HasExited) { throw "it closed by itself: $($p.ExitCode)" }
-          $p.Refresh(); "memory: $([int]($p.WorkingSet64/1MB)) MB, private $([int]($p.PrivateMemorySize64/1MB)) MB, cpu $($p.CPU) s"
-          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
-          $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
-          $i = New-Object System.Drawing.Bitmap $b.Width, $b.Height
-          [System.Drawing.Graphics]::FromImage($i).CopyFromScreen(0, 0, 0, 0, $i.Size)
-          $i.Save("$pwd\shot.png"); Stop-Process $p
-          Get-ChildItem target\release\*.exe | Select-Object Name, Length
+        run: link-app\shots.ps1 -exe "$pwd\link-app\target\release\ccc-link-app.exe" -out "$pwd\shots"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: link-app
           path: |
-            link-app/shot*.png
-            link-app/target/release/*.exe
+            shots
+            link-app/target/release/ccc-link*.exe

@@ -1,5 +1,5 @@
 [workspace]
-members = ["daemon", "app"]
+members = ["core", "daemon", "app"]
 resolver = "3"
 
 [profile.release]

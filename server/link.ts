@@ -118,14 +118,14 @@ export class Links extends EventEmitter {
     this.emit('changed');
     return { code: `${value.slice(0, 4)}-${value.slice(4)}`, until: this.code.until };
   }
-  remove(id: string) {
+  remove(id: string, actor = 'owner') {
     const c = this.computers().find((x) => x.id === id);
     if (!c) throw new LinkError(404, 'no such computer');
     this.save(this.computers().filter((x) => x.id !== id));
     for (const m of this.open(id)) this.setState(m.id, 'failed', { error: 'the computer was removed' });
     this.live.get(id)?.close(4003, 'removed');
     this.live.delete(id);
-    this.deps.audit('owner', 'link-remove', null, { computer: c.name });
+    this.deps.audit(actor, 'link-remove', null, { computer: c.name });
     this.emit('changed');
   }
 
@@ -219,6 +219,7 @@ export class Links extends EventEmitter {
       if (!this.computers().some((c) => c.id === me!.id)) return ws.close(4003, 'removed');
       switch (m.t) {
         case 'ping': return this.sendTo(ws, { t: 'pong', n: m.n ?? null });
+        case 'leave': if (me.daemon) this.remove(me.id, `link:${me.name}`); return; // disconnected by the owner, over there
         case 'info': if (me.daemon) this.patch(me.id, { lastSeen: this.now(), info: info(m.info) }); return;
         case 'got': case 'reply': { // about a message this computer was sent
           if (!me.daemon) return;

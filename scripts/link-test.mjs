@@ -3,7 +3,7 @@
 import http from 'node:http'; import fs from 'node:fs'; import os from 'node:os'; import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process'; import { WebSocketServer } from 'ws';
 import { Links } from '../server/link.ts'; import { Store } from '../server/db.ts';
-const WIN = process.platform === 'win32', INSTALL = process.argv.includes('--install');
+const WIN = process.platform === 'win32', INSTALL = process.argv.includes('--install'), BIN = process.env.LINK_BIN; // LINK_BIN: the Rust program instead of the Node one
 const T = fs.mkdtempSync(path.join(os.tmpdir(), 'ccc link ')); // a space in the path, as in many Windows user names
 const home = INSTALL ? path.join(os.homedir(), '.ccc-link') : path.join(T, 'home'), claudeDir = path.join(T, 'dot-claude'), proj = path.join(T, 'My Shop');
 let pass = 0, fail = 0; const check = (n, ok, i = '') => { ok ? pass++ : fail++; console.log(`${ok ? 'PASS' : 'FAIL'} ${n}${ok ? '' : `  ${i}`}`); };
@@ -30,9 +30,10 @@ await new Promise((r) => srv.listen(0, '127.0.0.1', r)); const url = `http://127
 
 const env = { ...process.env, CCC_LINK_TICK: '500', CLAUDE_CONFIG_DIR: claudeDir, ...(INSTALL ? {} : { CCC_LINK_HOME: home }) };
 const app = INSTALL ? path.join(home, 'ccc-link.mjs') : path.join(import.meta.dirname, '..', 'link', 'ccc-link.mjs');
-const cli = (...a) => new Promise((res) => { const p = spawn(process.execPath, [app, ...a], { env, cwd: proj }); let o = ''; p.stdout.on('data', (d) => { o += d; }); p.stderr.on('data', (d) => { o += d; }); p.on('close', (code) => res({ code, o })); });
+const cmd = (a) => (BIN ? [path.resolve(BIN), a] : [process.execPath, [app, ...a]]);
+const cli = (...a) => new Promise((res) => { const p = spawn(...cmd(a), { env, cwd: proj }); let o = ''; p.stdout.on('data', (d) => { o += d; }); p.stderr.on('data', (d) => { o += d; }); p.on('close', (code) => res({ code, o })); });
 const answer = async (to, text, session = null) => { const m = links.sendOut('Vm-Manager', to, text, session); const r = await until(() => { const x = links.message(m.id); return x.ended && x; }, 30000); let j = null; try { j = JSON.parse(r.reply); } catch { /* error */ } return { ...r, j }; };
-let daemon = null; const boot = () => { daemon = spawn(process.execPath, [app, 'run'], { env, stdio: 'ignore' }); };
+let daemon = null; const boot = () => { daemon = spawn(...cmd(['run']), { env, stdio: 'ignore' }); };
 const real = (f) => fs.realpathSync.native(f).toLowerCase();
 try {
   const code = links.newCode().code, args = ['--code', code, '--name', 'lap', '--mode', 'acceptEdits', '--relay', 'yes', '--projects', proj, '--claude', fake];
@@ -72,7 +73,21 @@ try {
     const k = links.sendOut('Vm-Manager', 'lap/my-shop', 'SLOW', null); await until(() => links.message(k.id).state === 'working'); daemon.kill('SIGKILL'); await new Promise((r) => setTimeout(r, 500)); boot();
     const x = await until(() => links.message(k.id).ended && links.message(k.id), 20000); check('killed while working: reported, not run twice', /restarted while working/.test(x?.error ?? ''), x?.error);
   }
-  links.remove(c.id); a = await cli('status'); check('once removed, it is refused', a.code === 1 && /not paired/.test(a.o), a.o);
+  if (BIN) {
+    const { port, key } = JSON.parse(fs.readFileSync(path.join(home, 'ipc.json'), 'utf8')), { connect } = await import('node:net');
+    const ipc = (o, k = key) => new Promise((res) => { const s = connect(port, '127.0.0.1', () => s.write(JSON.stringify({ key: k, ...o }) + '\n')); let b = ''; s.on('data', (d) => { b += d; }); s.on('close', () => { try { res(JSON.parse(b)); } catch { res(null); } }); s.on('error', () => res(null)); });
+    const snap = async () => (await ipc({ op: 'snapshot' })).ok, online = () => links.view().computers[0]?.online;
+    check('window: a wrong key gets nothing', (await ipc({ op: 'snapshot' }, 'nope')) === null);
+    let s = await snap(); check('window: state, projects and messages', s.state === 'connected' && s.projects[0].name === 'My-Shop' && s.messages.some((x) => x.denied === 'Bash: del x') && s.messages.some((x) => x.dir === 'out' && x.reply === 'fine\nthanks'), JSON.stringify(s).slice(0, 600));
+    await ipc({ op: 'pause', on: true }); check('pause drops the connection', !!(await until(() => !online())) && (await snap()).state === 'paused');
+    const w = links.sendOut('Vm-Manager', 'lap/my-shop', 'while paused', null); await new Promise((r) => setTimeout(r, 1500)); check('paused: the message waits', !links.message(w.id).ended);
+    await ipc({ op: 'pause', on: false }); check('resume: it is answered', !!(await until(() => links.message(w.id).ended)));
+    await ipc({ op: 'set', folders: [proj, home, T, path.join(claudeDir, 'projects')] }); s = await snap(); check("folders holding CCC Link's or Claude's settings are never shared", s.projects.length === 1 && s.projects[0].name === 'My-Shop', JSON.stringify(s.projects.map((x) => x.folder)));
+    const cf = path.join(home, 'config.json'), j = JSON.parse(fs.readFileSync(cf, 'utf8')); j.projects.push({ name: 'all', folder: T }); fs.writeFileSync(cf, JSON.stringify(j)); await until(async () => (await snap()).projects.length === 2); s = await snap();
+    check('not even when written into the settings file', !!s.projects[1]?.blocked && !links.view().computers[0].info.projects.some((x) => x.name === 'all'));
+    await ipc({ op: 'forget' }); check('disconnecting here removes it from the box', !!(await until(() => !links.view().computers.length))); check('and it is unpaired', (await snap()).state === 'unpaired');
+  } else links.remove(c.id);
+  a = await cli('status'); check('once removed, it is refused', a.code === 1 && /not paired|isn't paired/.test(a.o), a.o);
 } catch (e) { check('no crash', false, e.stack); if (fs.existsSync(path.join(home, 'link.log'))) console.log(fs.readFileSync(path.join(home, 'link.log'), 'utf8')); }
 daemon?.kill('SIGKILL');
 console.log(`\n${pass} passed, ${fail} failed`); process.exit(fail ? 1 : 0);
