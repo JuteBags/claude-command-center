@@ -146,3 +146,11 @@ test('a heredoc for cat is content: the files it names are not made; one for pyt
   ].join('\n') + '\n');
   assert.deepEqual(localArtifacts(t, h, path.join(tmp, 'nowork-hd')).map((a) => path.relative(h, a.path)).sort(), ['apex/CLAUDE.md', 'out.html']);
 });
+
+test('a video it recorded is listed as a video', () => {
+  const c = path.join(tmp, 'vid'); fs.mkdirSync(c, { recursive: true });
+  const t = path.join(tmp, 'vid.jsonl');
+  fs.writeFileSync(t, tool('Bash', { command: `ffmpeg -i frames.txt -o demo.mp4` }) + '\n');
+  fs.writeFileSync(path.join(c, 'demo.mp4'), 'x');
+  assert.deepEqual(localArtifacts(t, c, path.join(tmp, 'nowork')).map((a) => [a.title, a.kind]), [['demo.mp4', 'video']]);
+});

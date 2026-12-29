@@ -4,7 +4,7 @@
 // when the link is slow or down, so an outage is never hidden on this screen.
 // Tabs: Base UI Tabs (a segmented pill that slides, with roving focus): Chat, Work, Terminal. Files opens from Work.
 import { Tabs } from '@base-ui/react/tabs';
-import { ChevronLeft, Ellipsis, PanelLeft, Power } from 'lucide-react';
+import { ChevronLeft, Ellipsis, PanelLeft, Power, PanelRightClose, PanelRightOpen } from 'lucide-react';
 import { useSideOpen } from '@/ui/side';
 import type { AgentView, ApprovalView } from '../types.ts';
 import { statusLine } from '../util.ts';
@@ -73,7 +73,7 @@ export function AgentHeader({ agent, mine, approvals, desktop, starting, onBack,
   );
 }
 
-export function AgentTabs({ active, beside, counts, onPick }: { active: Pane; beside?: Pane; counts: Partial<Record<Pane, number>>; onPick: (p: Pane) => void }) {
+export function AgentTabs({ active, beside, counts, onPick, side }: { active: Pane; beside?: Pane; counts: Partial<Record<Pane, number>>; onPick: (p: Pane) => void; /** Laptop: the panel beside the chat, and the one button that opens and closes it. */ side?: { open: boolean; label: string; onToggle: () => void } }) {
   const items: [Pane, string, string?][] = [['chat', 'Chat'], ['work', 'Work'], ['terminal', 'Terminal', 'Terminal  T']];
   return (
     <Tabs.Root value={active === 'files' ? 'work' : active} className="tabs-wrap">
@@ -88,6 +88,7 @@ export function AgentTabs({ active, beside, counts, onPick }: { active: Pane; be
           </Tabs.Tab>
         ))}
       </Tabs.List>
+      {side ? <button type="button" className="side-btn" aria-expanded={side.open} onClick={side.onToggle}>{side.open ? <PanelRightClose size={17} aria-hidden /> : <PanelRightOpen size={17} aria-hidden />}{side.open ? 'Hide' : 'Show'} {side.label}</button> : null}
     </Tabs.Root>
   );
 }

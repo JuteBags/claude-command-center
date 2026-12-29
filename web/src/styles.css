@@ -1703,3 +1703,15 @@ html[data-tab-dir=back]::view-transition-new(tabpane) { animation-name: tab-in-l
 .talk-stop { flex: none; display: inline-flex; align-items: center; gap: 6px; min-height: 44px; padding: 0 14px 0 10px; border-radius: 14px; font-size: 14px; font-weight: 580; background: rgba(255, 255, 255, .09); } .talk-stop:hover { background: rgba(255, 255, 255, .15); }
 .app.desk > .talk { padding: 5px 16px; } .app.desk .talk-text { flex-direction: row; gap: 10px; align-items: baseline; } .app.desk .talk-who { flex: 0 1 auto; margin-right: 12px; }
 @media (prefers-reduced-motion: reduce) { .talk { animation: none; } .talk-lv { box-shadow: none; } }
+/* ---------- Work by kind, and the panel's own button (owner, 29 Dec 2026) ---------- */
+.wk-pics { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+.wk-pic { display: flex; flex-direction: column; gap: 5px; min-width: 0; border-radius: 12px; text-align: left; font-size: 13px; color: var(--muted); } .wk-pic:hover, .wk-pic.sel { color: var(--text); }
+.wk-pic img, .wk-pic-none { width: 100%; aspect-ratio: 4 / 3; border-radius: 12px; object-fit: cover; object-position: top; background: rgba(255, 255, 255, .06); box-shadow: 0 0 0 1px rgba(255, 255, 255, .08); } .wk-pic:hover img { box-shadow: 0 0 0 1px rgba(255, 255, 255, .28); } .wk-pic.sel img { box-shadow: 0 0 0 2px var(--accent); } .wk-pic-none { display: grid; place-items: center; color: var(--faint); }
+.work.beside .wk-pics, .arts.desk .wk-pics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.wk-solo { margin-top: 6px; padding-inline: 4px; border-radius: 12px; }
+.made-slip > .wk-pics { padding: 4px 14px 12px; } .made-slip > .wk-solo { padding-inline: 16px; margin: 0; border-radius: 0; }
+.kind-row { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 14px; }
+.kind-chip { min-height: 44px; padding: 0 15px; border-radius: 13px; font-size: 14px; font-weight: 560; color: var(--muted); background: rgba(255, 255, 255, .05); transition: background-color .14s, color .14s; } .kind-chip:hover { color: var(--text); } .kind-chip.on { color: var(--text); background: #3d3e45; box-shadow: inset 0 1px 0 rgba(255, 255, 255, .12); }
+.side-btn { display: none; }
+@media (min-width: 900px) { .tabs-wrap { display: flex; align-items: center; justify-content: space-between; gap: 16px; } .side-btn { display: inline-flex; align-items: center; gap: 8px; min-height: 36px; padding: 0 12px; border-radius: 11px; font-size: 14px; font-weight: 560; color: var(--muted); white-space: nowrap; } .side-btn:hover { color: var(--text); background: rgba(255, 255, 255, .06); } .kind-chip { min-height: 36px; } }
+@media (max-width: 480px) { .kind-row { gap: 6px; } .kind-chip { padding: 0 10px; flex: 1 0 auto; } }

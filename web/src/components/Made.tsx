@@ -6,7 +6,8 @@ import { getState, useStore } from '../store.ts';
 import type { AgentView } from '../types.ts';
 import { ago, base, go } from '../util.ts';
 import { boxArtifact, collectArtifacts, pubArtifact, tsOf, type Artifact } from './Artifacts.tsx';
-import { ArtRow, openWork } from './Work.tsx';
+import { ArtRow, openWork, PicGrid } from './Work.tsx';
+import { byKind, madeKind, type MadeKind } from '@/ui/made';
 import { Avatar } from './Avatar.tsx';
 import { Icon } from './Icon.tsx';
 import { ListSkeleton } from '@/ui/skeleton';
@@ -65,6 +66,8 @@ export function Made() {
   const none = useStore((s) => s.conn === 'live' && !s.agents.length); // no agents: nothing made, not "loading"
   const workRoot = useStore((s) => s.config?.workRoot ?? '');
   const [q, setQ] = useState('');
+  const [kind, setKind] = useState<MadeKind | null>(null);
+  const kinds = byKind((groups ?? []).flatMap((g) => g.arts));
   const has = (s: string) => s.toLowerCase().includes(q.trim().toLowerCase());
   const projects = useMemo(() => {
     const m = new Map<string, AgentView[]>();
@@ -74,7 +77,8 @@ export function Made() {
   const made = (groups ?? []).flatMap((g) => {
     const a = agents.find((x) => x.id === g.id);
     if (!a) return [];
-    const arts = !q || has(a.name) ? g.arts : g.arts.filter((x) => has(x.title) || has(base(x.ref)));
+    const ofKind = kind ? g.arts.filter((x) => madeKind(x.kind) === kind) : g.arts;
+    const arts = !q || has(a.name) ? ofKind : ofKind.filter((x) => has(x.title) || has(base(x.ref)));
     return arts.length ? [{ a, arts }] : [];
   });
   const places = projects.filter((as) => !q || has(base(as[0].cwd)) || as.some((a) => has(a.name)));
@@ -83,12 +87,15 @@ export function Made() {
       <label className="search"><Icon name="search" size={18} /><input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Find a page, picture or project" aria-label="Find a page, picture or project" /></label>
       <section aria-labelledby="h-made">
         <h2 id="h-made" className="sec-h">Made for you</h2>
+        {kinds.length > 1 ? <div className="kind-row" role="group" aria-label="Show only">
+          {[null, ...kinds.map((k) => k.id)].map((k) => <button key={k ?? 'all'} type="button" className={`kind-chip ${kind === k ? 'on' : ''}`} aria-pressed={kind === k} onClick={() => setKind(k)}>{!k ? 'All' : k === 'documents' ? 'Docs' : kinds.find((x) => x.id === k)!.title}</button>)}
+        </div> : null}
         {!groups && !none ? <ListSkeleton rows={4} label="Loading what your agents made" /> : made.length ? (
           <div className="slips">{made.slice(0, q ? 20 : 6).map(({ a, arts }) => (
             <div key={a.id} className="wk-list made-slip">
               <a className="from-head" href={`#/agent/${a.id}`}><span className="from-who"><span>from</span><Avatar agent={{ id: a.id, status: 'idle', unread: false }} size={26} /><b className="trunc">{a.name}</b></span><span className="from-time num">{ago(tsOf(arts[0].ts))}</span></a>
-              {arts.slice(0, arts.length === ROWS + 1 ? ROWS + 1 : ROWS).map((x) => <ArtRow key={x.key} a={x} agentId={a.id} />)}
-              {arts.length > ROWS + 1 ? <button type="button" className="wk-row wk-more" onClick={() => openWork(a.id, null)}><span>{arts.length - ROWS} more</span><Icon name="next" size={15} /></button> : null}
+              {kind === 'pictures' ? <PicGrid arts={arts} agentId={a.id} /> : arts.slice(0, arts.length === ROWS + 1 ? ROWS + 1 : ROWS).map((x) => <ArtRow key={x.key} a={x} agentId={a.id} />)}
+              {kind !== 'pictures' && arts.length > ROWS + 1 ? <button type="button" className="wk-row wk-more" onClick={() => openWork(a.id, null)}><span>{arts.length - ROWS} more</span><Icon name="next" size={15} /></button> : null}
             </div>
           ))}</div>
         ) : <p className="muted pad">{q ? `Nothing they made matches “${q}”.` : 'Pages, pictures and documents your agents make show up here.'}</p>}

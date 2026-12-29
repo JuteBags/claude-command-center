@@ -13,3 +13,11 @@ export function madeIn<A extends Art, C extends { path: string }>(arts: A[], cha
   const shown = new Set(made.map((a) => a.ref));
   return { made, changed: changed.filter((c) => !shown.has(c.path) && !turn.reply.includes(`](${c.path})`)) };
 }
+
+/** What an agent made, by what it is (owner, 29 Dec 2026): pictures, videos, pages and documents never share a list. */
+export type MadeKind = 'pictures' | 'videos' | 'pages' | 'documents';
+export const MADE: [MadeKind, string][] = [['pictures', 'Pictures'], ['videos', 'Videos'], ['pages', 'Pages'], ['documents', 'Documents']];
+export const madeKind = (kind: string): MadeKind => (kind === 'image' || kind === 'svg' ? 'pictures' : kind === 'video' ? 'videos' : kind === 'md' || kind === 'pdf' ? 'documents' : 'pages');
+export function byKind<A extends { kind: string }>(arts: A[]): { id: MadeKind; title: string; arts: A[] }[] {
+  return MADE.map(([id, title]) => ({ id, title, arts: arts.filter((a) => madeKind(a.kind) === id) })).filter((g) => g.arts.length);
+}

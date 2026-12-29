@@ -85,14 +85,14 @@ A soft amber pool sits behind the Needs-you group and behind a waiting agent's h
 
 ## An agent's screen: Chat, Work, Terminal (owner, 29 Dec 2026)
 - **Chat** holds the conversation. Under a finished reply sit up to four rows, one per page, picture or file that turn made or changed; each opens the thing itself. More than four: three and "N more in Work". What the reply already shows or links is not repeated.
-- **Work** replaces Changes and Artifacts: Made, Changed, Project (All files), then its processes. Old links to those tabs land here.
-- **Laptop:** Work sits beside the chat from 1180 px, Terminal from 1360 px. Its tab opens and closes it; Chat closes whichever is open. The choice is remembered.
+- **Work** replaces Changes and Artifacts: Files first (its whole folder), then what it made, by kind (Pictures as a grid, Videos, Pages, Documents), what it Changed, and its processes. Old links to those tabs land here.
+- **Laptop:** Work sits beside the chat from 1180 px, Terminal from 1360 px. One button at the end of the tab row ("Hide work", "Show terminal") closes the panel and brings back the last one; the tabs still do it too. The choice is remembered.
 - A declined step waits inside "Worked for…". A blocked one keeps its amber line. Removed lines are grey; red is for trouble.
 
 ## The other pages (owner, 29 Dec 2026)
 - **The name stays, the line under it speaks:** "Agents / Six awake, two asleep.", "Monitor / grafana isn't answering. The machine itself is fine." (`web/src/ui/page-lines.ts`).
 - **Agents** are people: Your turn, Awake, Asleep (folded), each with one line saying what it asks, does or last said. "By folder" keeps the folder groups.
-- **Files** opens on what agents made, then projects. The browser is one tap in (`#/files/all`).
+- **Files** opens on what agents made, then projects. Buttons narrow it to pictures, videos, pages or documents. The browser is one tap in (`#/files/all`).
 - **Monitor:** open links, services, room left. Load, traffic, GPU, containers and every program sit in "Everything running". Kill is always behind the row's ⋯. A request to go public is answered in the Inbox. A service that is off is amber.
 - **Settings** is a list; every line shows its current value and opens its own page (`#/settings/<page>`). Laptop: the page opens beside the list.
 
