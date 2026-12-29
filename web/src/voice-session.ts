@@ -115,7 +115,17 @@ let capTimer: ReturnType<typeof setInterval> | undefined;
 /** The limit holds on every page, and in the background. */
 function watchCap() {
   clearInterval(capTimer);
-  capTimer = setInterval(() => { if (taking?.phase === 'talking' && taking.rec && Date.now() - taking.rec.startedAt >= taking.capMs) endNote('stop', 'cap'); }, 500);
+  capTimer = setInterval(() => {
+    // Its agent was removed: no chat and no strip could show Stop, so the microphone must not stay on.
+    // (An empty list while reconnecting is not a removal.)
+    const st = getState();
+    if (taking && st.conn === 'live' && !st.agents.some((a) => a.id === taking!.agentId)) {
+      cancelNote();
+      toast('Voice note ended: its agent was removed', 'warn');
+      return;
+    }
+    if (taking?.phase === 'talking' && taking.rec && Date.now() - taking.rec.startedAt >= taking.capMs) endNote('stop', 'cap');
+  }, 500);
 }
 function drop() { clearInterval(capTimer); taking = null; current = null; emit(); }
 
