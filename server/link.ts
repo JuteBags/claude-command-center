@@ -69,14 +69,14 @@ export class Links extends EventEmitter {
   }
 
   // ---------- what is stored ----------
-  private computers(): Computer[] { return this.store.setting<Computer[]>('link.computers', []); }
-  private save(list: Computer[]) { this.store.setSetting('link.computers', list); this.emit('changed'); }
+  private computers(): Computer[] { return this.store.setting<{ list: Computer[] }>('link.computers', { list: [] }).list; }
+  private save(list: Computer[]) { this.store.setSetting('link.computers', { list }); this.emit('changed'); }
   private patch(id: string, p: Partial<Computer>) { this.save(this.computers().map((c) => (c.id === id ? { ...c, ...p } : c))); }
-  allowed(): string[] { return this.store.setting<string[]>('link.agents', LINK_AGENTS_DEFAULT); }
+  allowed(): string[] { return this.store.setting<{ list: string[] }>('link.agents', { list: LINK_AGENTS_DEFAULT }).list; }
   setAllowed(names: unknown) {
     const known = new Set(this.deps.agents().map((a) => a.name));
     const list = Array.isArray(names) ? [...new Set(names.filter((n): n is string => typeof n === 'string' && known.has(n)))] : [];
-    this.store.setSetting('link.agents', list);
+    this.store.setSetting('link.agents', { list });
     this.deps.audit('owner', 'link-agents', null, { agents: list });
     this.emit('changed');
   }
@@ -187,7 +187,9 @@ export class Links extends EventEmitter {
       for (const id of mine) this.asking.delete(id);
       if (me?.daemon && this.live.get(me.id) === ws) { this.live.delete(me.id); if (this.computers().some((c) => c.id === me!.id)) this.patch(me.id, { lastSeen: this.now() }); }
     });
-    ws.on('message', (raw, bin) => {
+    // Whatever goes wrong with one frame ends this connection, never the server.
+    ws.on('message', (raw, bin) => { try { frame(raw, bin); } catch (e) { console.error('[link]', e); ws.close(1011, 'error'); } });
+    const frame = (raw: unknown, bin: boolean) => {
       if (bin) return;
       let m: any; try { m = JSON.parse(String(raw)); } catch { return; }
       if (!m || typeof m !== 'object') return;
@@ -230,7 +232,7 @@ export class Links extends EventEmitter {
           catch (e: any) { this.sendTo(ws, { t: 'error', error: String(e?.message ?? e) }); }
         }
       }
-    });
+    };
   }
 
   private pair(m: any, ip: string): (Computer & { token: string }) | string {

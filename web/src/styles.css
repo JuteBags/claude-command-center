@@ -1600,3 +1600,4 @@ html[data-tab-dir=back]::view-transition-new(tabpane) { animation-name: tab-in-l
 .comp-code .cmd { width: 100%; user-select: all; }
 .comp-digits { font-size: 28px; font-weight: 700; letter-spacing: .08em; user-select: all; }
 .comp-agents { display: flex; flex-wrap: wrap; gap: 8px; }
+.comp-agents .chip[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent); }
