@@ -1681,3 +1681,5 @@ html[data-tab-dir=back]::view-transition-new(tabpane) { animation-name: tab-in-l
 .next-up { background: none; color: var(--muted); font-weight: 500; font-size: 14px; min-height: 44px; padding: 0 8px; gap: 9px; } .next-up b { color: var(--need); font-weight: 620; } .next-up:hover { color: var(--text); } .next-up > svg { flex: none; }
 .timeline > .not-run { margin-left: 0; }
 .made .minus, .work .minus { color: var(--faint); } /* a removed line is routine; red is for trouble */
+/* A picture that didn't arrive (not a missing one): grey, one tap to try again. */
+.img-retry { display: flex; flex-direction: column; justify-content: center; gap: 2px; min-height: 64px; width: 100%; max-width: 450px; padding: 10px 16px; border-radius: 14px; background: var(--surface); color: var(--text); font-size: 14px; font-weight: 560; text-align: left; } .img-retry .faint { font-size: 13px; font-weight: 450; }
