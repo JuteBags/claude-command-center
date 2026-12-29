@@ -115,6 +115,8 @@ export function take(agentId: string): Att[] {
   if (out.length) emit();
   return out;
 }
+/** The files waiting in a chat's message box, whatever their state. */
+export const attached = (agentId: string): Att[] => snapshot.get(agentId) ?? [];
 export const uploading = (agentId: string) => (snapshot.get(agentId) ?? []).some((a) => a.status === 'uploading');
 
 /** Remove one (the ✕): an upload under way stops, and the box drops what it had of it. */

@@ -15,6 +15,8 @@ export interface VoiceOpts {
   silenceMs?: number;
   /** Called once when that silence is reached: stop the note (its words are kept, unsent). */
   onSilence?: () => void;
+  /** While this says so, silence doesn't count (the owner is looking at another page); after it, it counts afresh. */
+  holdSilence?: () => boolean;
   /** Called once if the microphone stops delivering sound (the phone locked or suspended the page). */
   onStall?: () => void;
 }
@@ -52,17 +54,19 @@ export function keepAwake(): () => void {
 /** Watch an analyser for sustained silence after speech; calls onSilence once. */
 function watchSilence(an: AnalyserNode, opts: VoiceOpts) {
   const limit = opts.silenceMs ?? 0;
-  const w = new SilenceWatch(limit);
+  let w = new SilenceWatch(limit), held = false;
   const buf = new Float32Array(an.fftSize); // floats: bytes are too coarse for a quiet room's floor
   let fired = false;
   // A timer, not animation frames: it keeps counting if the page is in the background.
   const timer = limit > 0 ? setInterval(() => {
+    if (opts.holdSilence?.()) { held = true; return; }
+    if (held) { held = false; w = new SilenceWatch(limit); }
     an.getFloatTimeDomainData(buf);
     const left = w.feed(rmsOfFloats(buf), performance.now());
     if (left === 0 && !fired) { fired = true; clearInterval(timer); opts.onSilence?.(); }
   }, 100) : undefined;
   return {
-    hint: () => (fired ? null : w.hint(performance.now())),
+    hint: () => (fired || held ? null : w.hint(performance.now())),
     stop: () => { if (timer) clearInterval(timer); },
   };
 }

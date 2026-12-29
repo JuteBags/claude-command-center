@@ -14,6 +14,7 @@ import { Box, settingsTitle } from './components/Box.tsx';
 import { PingChip } from './components/Ping.tsx';
 import { Icon } from './components/Icon.tsx';
 import { Inbox } from './components/Inbox.tsx';
+import { VoiceStrip } from './components/VoiceBar.tsx';
 import { NewAgent } from '@/ui/new-agent';
 import { useSideOpen } from '@/ui/side';
 import { Sidebar } from '@/ui/sidebar';
@@ -222,6 +223,7 @@ export function App() {
 
   return (
     <div className={`app ${desktop ? 'desk' : 'phone'} ${route.agent ? 'has-agent' : ''} ${desktop && route.agent && !sideOpen ? 'side-closed' : ''}`}>
+      <VoiceStrip />
       {desktop ? (
         <>
           <aside className="side" inert={desktop && route.agent && !sideOpen ? true : undefined}>
