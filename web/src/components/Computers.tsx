@@ -132,8 +132,8 @@ export function ComputersSection() {
       }
     } catch (e: any) { if (e) toast(e.message ?? 'That didn’t work', 'error'); } finally { setBusy(false); setReauth(null); }
   };
-  const command = `irm https://${code?.host ?? location.host}/link/install.ps1 | iex`;
-  const copy = () => { navigator.clipboard?.writeText(command).then(() => toast('Command copied'), () => toast('Couldn’t copy. Select the text instead.', 'warn')); };
+  const file = `https://${code?.host ?? location.host}/link/CCC-Link-Setup.exe`;
+  const copy = () => { navigator.clipboard?.writeText(file).then(() => toast('Link copied'), () => toast('Couldn’t copy. Select the text instead.', 'warn')); };
 
   return (
     <section aria-labelledby="h-comp">
@@ -145,10 +145,10 @@ export function ComputersSection() {
         </div>
         {code ? (
           <div className="comp-code">
-            <p>1. On the Windows laptop, open PowerShell and run:</p>
-            <pre className="cmd"><code>{command}</code></pre>
-            <button className="btn small ghost" onClick={copy}>Copy command</button>
-            <p>2. When it asks, type this code:</p>
+            <p>1. On the Windows laptop, download CCC Link and open it. It shows what it will do before it does anything.</p>
+            <div className="actions"><a className="btn small primary" href={file} download>Download for Windows</a><button className="btn small ghost" onClick={copy}>Copy link</button></div>
+            <p className="faint small">Windows may say it doesn’t know the app, because it isn’t signed: choose More info, then Run anyway.</p>
+            <p>2. Type this code there:</p>
             <p className="comp-digits num" aria-label={code.code.split('').join(' ')}>{code.code}</p>
             <p className="faint small">Works once, until {new Date(code.until).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}.</p>
           </div>

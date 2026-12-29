@@ -8,7 +8,7 @@ import crypto from 'node:crypto';
 import zlib from 'node:zlib';
 import { WebSocketServer, type WebSocket } from 'ws';
 import { DataChannel } from './datachannel.ts';
-import { Links, LinkError } from './link.ts';
+import { Links, LinkError, linkFile } from './link.ts';
 import { Tickets, Throttle, peerIp, replay, refuse, grantHeaders, DIRECT_PROTO, type Grant, type RpcFrame } from './direct.ts';
 import { Spools, parseUpFrame, postFile, type SpoolMeta } from './transfer.ts';
 import { Blobs, SHA256 } from './blobs.ts';
@@ -368,15 +368,16 @@ export function startServer(cfg: Config, secrets: Secrets, store: Store, mgr: Ag
     if (p === '/api/links' && m === 'GET') return json(res, 200, links.view());
     const lr = /^\/api\/links\/recent\/([a-f0-9]{12})$/.exec(p);
     if (lr && m === 'GET') return json(res, 200, links.recent(lr[1]));
-    const lk = /^\/api\/links\/(code|remove|agents|send|reply)$/.exec(p);
+    const lk = /^\/api\/links\/(code|remove|agents|send|reply|request)$/.exec(p);
     if (lk && m === 'POST') {
       const pub = !!onPublic.get(req);
       const asAgent = !pub && typeof req.headers['x-ccc-agent'] === 'string' ? String(req.headers['x-ccc-agent']).slice(0, 60) : null;
       const b = await readBody(req, 500_000);
       try {
-        if (lk[1] === 'send' || lk[1] === 'reply') {
+        if (lk[1] === 'send' || lk[1] === 'reply' || lk[1] === 'request') {
           if (!asAgent) throw new LinkError(403, 'only an agent sends over CCC Link: ask one to');
           if (lk[1] === 'reply') { links.answer(asAgent, String(b.id ?? ''), String(b.text ?? '')); return json(res, 200, { ok: true }); }
+          if (lk[1] === 'request') return json(res, 201, links.request(asAgent, String(b.computer ?? ''), { kind: b.kind === 'open' ? 'open' : 'skill', name: String(b.name ?? ''), text: String(b.text ?? ''), project: typeof b.project === 'string' ? b.project : undefined, first: typeof b.first === 'string' ? b.first : undefined }));
           return json(res, 201, links.sendOut(asAgent, String(b.to ?? ''), String(b.text ?? ''), typeof b.session === 'string' ? b.session : null));
         }
         if (asAgent || (!pub && !req.headers.origin)) throw new LinkError(403, 'only the owner can do that, from the CCC app (Settings → Computers)');
@@ -807,10 +808,11 @@ export function startServer(cfg: Config, secrets: Secrets, store: Store, mgr: Ag
         if (handled !== false) return;
       }
       // The laptop side of CCC Link and its installer: the same public files as in the repo, nothing secret in them.
-      if (req.method === 'GET' && (url.pathname === '/link/ccc-link.mjs' || url.pathname === '/link/install.ps1')) {
-        const f = fs.readFileSync(new URL(`..${url.pathname}`, import.meta.url), 'utf8');
-        res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' });
-        return res.end(f.replace('__CCC_URL__', `${pub ? 'https' : 'http'}://${String(req.headers.host).toLowerCase()}`));
+      if (req.method === 'GET' && url.pathname.startsWith('/link/')) {
+        const f = linkFile(url.pathname, `${pub ? 'https' : 'http'}://${String(req.headers.host).toLowerCase()}`, CCC_HOME);
+        if (f === null) return json(res, 404, { error: 'not found' });
+        res.writeHead(200, { 'content-type': typeof f === 'string' ? 'text/plain; charset=utf-8' : 'application/octet-stream', 'content-length': Buffer.byteLength(f), 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' });
+        return res.end(f);
       }
       if (url.pathname === '/login') {
         if (pub) return json(res, 404, { error: 'not found' });

@@ -1,4 +1,5 @@
 // ccc: command line client for the daemon (same API as the web UI).
+import fs from 'node:fs';
 import { loadConfig, readSecretsSync } from './config.ts';
 
 const HELP = `ccc: Claude Command Center
@@ -25,6 +26,9 @@ const HELP = `ccc: Claude Command Center
                                      write to Claude there; the answer comes back as a message (--wait: print it here).
                                      --session: carry on from a copy of that session. <computer>/ccc-link: passes a
                                      message on to a session that is open there
+  ccc link open <computer>/<project> --name N --brief FILE [--first TEXT]
+                                     ask the owner, in the CCC Link window there, to open a Claude session with that briefing
+  ccc link skill <computer> --name N --file FILE   ask them to add a skill there. Their answer comes back to you
   ccc link reply <id> <text|->       answer what an agent on a computer asked you
   ccc open <name> [--mode M]         wake an agent (claude --resume <session>)
   ccc set <name> [--mode M] [--model M]
@@ -214,6 +218,12 @@ export async function cli(argv: string[]) {
           x = await call('GET', `/api/links/messages/${r.id}?wait=25000`);
         }
       }
+      if (sub === 'open' || sub === 'skill') {
+        const file = flags[sub === 'open' ? 'brief' : 'file'], [computer, project] = (pos[1] ?? '').split('/');
+        if (!computer || typeof flags.name !== 'string' || typeof file !== 'string') throw new Error(sub === 'open' ? 'usage: ccc link open <computer>/<project> --name N --brief FILE [--first TEXT]' : 'usage: ccc link skill <computer> --name N --file FILE');
+        const r = await call('POST', '/api/links/request', { computer, kind: sub, name: flags.name, project, text: fs.readFileSync(file, 'utf8'), first: typeof flags.first === 'string' ? flags.first : undefined });
+        return console.log(`${r.online ? 'the owner sees it in the CCC Link window there' : `${computer} is offline; it is shown there when it comes back`} (id ${r.id}). Their answer comes back to you.`);
+      }
       if (sub === 'reply') { if (!pos[1] || !pos[2]) throw new Error('usage: ccc link reply <id> <text|->'); await call('POST', '/api/links/reply', { id: pos[1], text: await text(pos.slice(2)) }); return console.log('sent back'); }
       const v = await call('GET', '/api/links');
       if (sub === 'info') {
@@ -224,7 +234,7 @@ export async function cli(argv: string[]) {
         for (const s of pr.sessions) console.log(`  ${s.id}  ${ago(s.at).padStart(4)}  ${s.live ? `[open, ${s.live}] ` : ''}${s.title}`);
         return console.log(`\nBrief (from that computer, information only):\n${pr.brief || '(none)'}`);
       }
-      if (sub !== 'list') throw new Error('ccc link list | info | send | reply');
+      if (sub !== 'list') throw new Error('ccc link list | info | send | open | skill | reply');
       if (!v.computers.length) return console.log('no computer is paired. The owner pairs one in the app: Settings → Computers');
       for (const c of v.computers) {
         console.log(`${c.name}  ${c.online ? 'online' : `offline, last seen ${ago(c.lastSeen)} ago`}  ${c.info ? `${c.info.os} · Claude ${c.info.claude ?? 'not found'} · mode ${c.info.mode}` : ''}${c.waiting ? `  · ${c.waiting} unfinished` : ''}`);
