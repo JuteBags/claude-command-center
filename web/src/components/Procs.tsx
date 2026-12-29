@@ -7,7 +7,7 @@
 // - Kill is honest (VISUAL.md rule 5): "Killing…", then the row turns grey with "note left for <agent>"; on failure
 //   it says so and the strip stays open.
 import { useEffect, useId, useState } from 'react';
-import { Check, Clock, Ellipsis, Pin } from 'lucide-react';
+import { Check, ChevronDown, Clock, Ellipsis, Pin } from 'lucide-react';
 import { api } from '../api.ts';
 import { getState, toast } from '../store.ts';
 import type { AgentNote, PreviewInfo, ProcInfo, ShareAsk } from '../types.ts';
@@ -55,6 +55,7 @@ export function ProcList({ agentId, from, children, hideEmpty }: { agentId?: str
   const live = v.procs.filter((r) => r.status === 'running' || justKilled.has(r.id)).sort((a, b) => rank(b) - rank(a));
   const stopped = v.procs.filter((r) => r.status !== 'running' && !justKilled.has(r.id));
   if (hideEmpty && !v.procs.length) return null;
+  const nothing = <p className="faint small pad">Nothing running. Start a dev server (npm run dev, python -m http.server…) and it shows up here, even after its agent sleeps.</p>;
   const row = (r: ProcInfo) => (
     <ProcRow key={r.id} r={r} own={!!agentId} previews={v.previewsAvailable} open={open === r.id} onToggle={() => setOpen(open === r.id ? null : r.id)} from={from}
       onKilled={(id) => setJustKilled((k) => new Set(k).add(id))} onKilledData={(id) => setV((s) => s && { ...s, procs: s.procs.map((x) => (x.id === id ? { ...x, status: 'killed', endedAt: Date.now(), endedBy: `the owner from ${from}`, preview: null } : x)) })} />
@@ -62,8 +63,8 @@ export function ProcList({ agentId, from, children, hideEmpty }: { agentId?: str
   return (
     <div className="card mon-table procs">
       {live.map(row)}
-      {!agentId ? <OwnerPreviews attached={new Set(v.procs.map((r) => r.preview?.id).filter((x): x is string => !!x))} procIds={new Set(v.procs.map((r) => r.id))} /> : null}
-      {!live.length ? <p className="faint small pad">Nothing running. Start a dev server (npm run dev, python -m http.server…) and it shows up here, even after its agent sleeps.</p> : null}
+      {!agentId ? <OwnerPreviews attached={new Set(v.procs.map((r) => r.preview?.id).filter((x): x is string => !!x))} procIds={new Set(v.procs.map((r) => r.id))} empty={live.length ? null : nothing} /> : null}
+      {agentId && !live.length ? nothing : null}
       {stopped.length ? (
         <>
           <button className="pr-group" aria-expanded={showStopped} onClick={() => setShowStopped(!showStopped)}>
@@ -174,12 +175,12 @@ function ago(t: number | null): string {
 
 /** Owner-added previews that follow no recorded process ("Preview another port"): the same row as a process
  *  (name and subtitle full width, Open plus ⋯), with Public, Pin and Close link in the strip. No Kill: CCC has no pid. */
-export function OwnerPreviews({ procIds, attached }: { procIds: Set<string>; attached: Set<string> }) {
+export function OwnerPreviews({ procIds, attached, empty = null }: { procIds: Set<string>; attached: Set<string>; empty?: React.ReactNode }) {
   const [v] = usePreviews();
   const [open, setOpen] = useState<string | null>(null);
-  if (!v?.available) return null;
+  if (!v?.available) return <>{empty}</>;
   const mine = v.previews.filter((p) => !attached.has(p.id) && (!p.procId || !procIds.has(p.procId)));
-  if (!mine.length) return null;
+  if (!mine.length) return <>{empty}</>;
   return <>{mine.map((p) => <OwnerRow key={p.id} p={p} ask={v.asks?.find((a) => a.previewId === p.id) ?? null} open={open === p.id} onToggle={() => setOpen(open === p.id ? null : p.id)} />)}</>;
 }
 
@@ -228,12 +229,13 @@ function demoProcs(agentId?: string): { previewsAvailable: boolean; procs: ProcI
 
 /** An agent's Artifacts tab: its processes and previews, also while it sleeps. Nothing when it never started one. */
 export function AgentProcs({ agentId }: { agentId: string }) {
-  const [v] = useProcs(agentId);
+  const [v] = useProcs(agentId), waiting = useNotes(agentId).filter((n) => !n.deliveredAt);
   if (!v?.procs.length) return null;
   return (
     <section className="arts-procs" aria-labelledby={`h-procs-${agentId}`}>
       <h2 id={`h-procs-${agentId}`} className="sec-h">Processes and previews</h2>
       <ProcList agentId={agentId} from="the Artifacts tab" />
+      {waiting.length ? <details className="notes-wait"><summary>Goes along with your next message ({waiting.length})</summary><ul>{waiting.map((n) => <li key={n.id}>{shortNote(n.text)}</li>)}</ul></details> : null}
     </section>
   );
 }
@@ -252,20 +254,36 @@ export function useNotes(agentId: string) {
   return notes;
 }
 
-/** A centred event line in the chat (UI-UX): "Note for ag-hx: … · queued", or "· delivered 18:40". Never amber. */
-export function NoteRow({ n, agent }: { n: AgentNote; agent: string }) {
-  // The agent gets the whole text (command, pid); the owner sees the short form: "vite :5173 stopped by you from Monitor at 18:05 IST".
-  const text = n.text.replace(/ \(`[^`]*`, pid \d+\)/, '').replace(/^(.*?) was stopped by the owner/, '$1 stopped by you').replace(/\.$/, '');
-  return (
-    <div className={`note-row${n.deliveredAt ? ' is-delivered' : ''}`} role="note" title={n.text}>
-      <span className="note-text">{n.deliveredAt ? <Check size={14} aria-hidden="true" /> : <Clock size={14} aria-hidden="true" />}Note for {agent}: {text}</span>
-      <span className="note-chip">{n.deliveredAt ? `delivered ${istClock(n.deliveredAt)}` : 'queued · goes with its next message'}</span>
-    </div>
-  );
+const NOTES = /^(?:While you were asleep|Since your last message):\n((?:- .*\n)+)\n/;
+/** The owner's message without the notes CCC typed in front of it. */
+export function stripNotes(text: string): string {
+  const m = NOTES.exec(text);
+  return m ? text.slice(m[0].length) : text;
+}
+/** What those notes said, in short: "link-test :39159 exited at 17:19 IST". */
+export function notesIn(text: string): string[] {
+  return (NOTES.exec(text)?.[1] ?? '').split('\n').filter(Boolean).map(shortNote);
+}
+// The agent gets the whole text (command, pid); the owner sees the short form.
+function shortNote(t: string) {
+  return t.replace(/^- /, '').replace(/ \(`[^`]*`, pid \d+\)/, '').replace(/^(.*?) was stopped by the owner/, '$1 stopped by you').replace(" (CCC didn't stop it)", '').replace(/ exited at /, ' finished at ').replace(/\.$/, '');
 }
 
-/** The owner's message without the notes CCC typed in front of it (they show as their own "delivered" rows). */
-export function stripNotes(text: string): string {
-  const m = /^(While you were asleep|Since your last message):\n(- .*\n)+\n/.exec(text);
-  return m ? text.slice(m[0].length) : text;
+/** Routine news about an agent's processes went along with this message: a quiet word beside its time, opened only by who
+ *  looks for it. */
+export function NotesTab({ text, agentId }: { text: string; agentId: string }) {
+  const [open, setOpen] = useState(false);
+  const l = notesIn(text);
+  if (!l.length) return null;
+  return (
+    <>
+      <button className="notes-tab" onClick={() => setOpen(!open)} aria-expanded={open}>{l.length} background {l.length === 1 ? 'update' : 'updates'}<ChevronDown size={12} aria-hidden="true" /></button>
+      {open ? (
+        <div className="notes-list">
+          <ul>{l.map((t, i) => <li key={i}>{t}</li>)}</ul>
+          <a href={`#/agent/${agentId}/artifacts`}>All its processes</a>
+        </div>
+      ) : null}
+    </>
+  );
 }

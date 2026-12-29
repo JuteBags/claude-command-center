@@ -15,7 +15,8 @@ import { reportEvent } from '../report.ts';
 import { Reply } from './Mdx.tsx';
 import { Md } from './Md.tsx';
 import { PingChip } from './Ping.tsx';
-import { NoteRow, stripNotes, useNotes } from './Procs.tsx';
+import { NotesTab, stripNotes } from './Procs.tsx';
+import { Copyable } from './Code.tsx';
 import { AgentPreviews } from './Previews.tsx';
 import { AgentHeader, AgentTabs } from '@/ui/agent-header';
 import { Group, Panel, Separator } from 'react-resizable-panels';
@@ -277,17 +278,6 @@ function Chat({ items, agent, pending = [], starting, onWake }: { items: ChatIte
     anchor.current = node ? { node, y: node.getBoundingClientRect().top, win: w } : null;
   };
   const shown = ts.length > win ? ts.slice(-win) : ts;
-  const notes = useNotes(agent.id);
-  // Each note in exactly one place: before the first shown turn that started after it, else at the end (-1).
-  const noteSlots = useMemo(() => {
-    const m = new Map<number, typeof notes>();
-    const starts = shown.map((t) => Date.parse(t.ask?.ts ?? '') || null);
-    for (const n of notes) {
-      const i = starts.findIndex((x) => x !== null && x >= n.at);
-      m.set(i, [...(m.get(i) ?? []), n]);
-    }
-    return m;
-  }, [notes, shown]);
 
   // "New" shows only for something new at the bottom, not for older items put in at the top.
   const tail = `${items?.[items.length - 1]?.id ?? ''}|${pending.length}`;
@@ -347,9 +337,8 @@ function Chat({ items, agent, pending = [], starting, onWake }: { items: ChatIte
         {items?.length && (ts.length > win || more) ? <button className="chat-older faint small" onClick={earlier} disabled={older}>{older ? <><span className="spin" /> Loading earlier messages…</> : 'Earlier messages'}</button> : null}
         {shown.map((t, i) => (
           // Notes for this agent (a process of its stopped) sit in time order: before the first turn after them.
-          <Fragment key={t.id}>{(noteSlots.get(i) ?? []).map((n) => <NoteRow key={n.id} n={n} agent={agent.name} />)}<TurnView t={t} agent={agent} running={live && i === shown.length - 1 && !t.done} /></Fragment>
+          <Fragment key={t.id}><TurnView t={t} agent={agent} running={live && i === shown.length - 1 && !t.done} /></Fragment>
         ))}
-        {(noteSlots.get(-1) ?? []).map((n) => <NoteRow key={n.id} n={n} agent={agent.name} />)}
         {pending.map((p) => (
           <div key={p.at} className="msg user pending"><div className="bubble">{p.voice ? <span className="voice-pending"><Icon name="mic" size={15} />{p.text}</span> : <Md text={p.text} fileBase={agent.id} />}</div>
             <span className="faint small pending-note"><span className="spin" />{starting || agent.status === 'closed' ? 'Will send when it’s awake'
@@ -469,7 +458,7 @@ function Timeline({ work, agent }: { work: ChatItem[]; agent: A }) {
 }
 
 function Msg({ it, fileBase, interim }: { it: ChatItem; fileBase: string; interim?: boolean }) {
-  if (it.kind === 'user') return <div className="msg user"><div className="bubble"><Md text={stripNotes(it.text)} fileBase={fileBase} /></div><time className="faint small">{it.midTurn ? 'sent mid-turn · ' : ''}{clock(it.ts)}</time></div>;
+  if (it.kind === 'user') return <div className="msg user"><div className="bubble"><Md text={stripNotes(it.text)} fileBase={fileBase} /></div><time className="faint small">{it.midTurn ? 'sent mid-turn · ' : ''}{clock(it.ts)}</time><NotesTab text={it.text} agentId={fileBase ?? ''} /></div>;
   if (it.kind === 'assistant') return <div className={`msg assistant ${interim ? 'interim' : ''}`}><Reply text={it.text} fileBase={fileBase} /></div>;
   if (it.kind === 'command') return <div className="msg command"><span className="cmd-chip">{it.text}</span></div>;
   if (it.kind === 'peer') return <PeerBubble dir="in" name={it.from} text={it.text} ts={it.ts} fileBase={fileBase} />;
@@ -560,8 +549,8 @@ function Step({ t, cwd }: { t: Extract<ChatItem, { kind: 'tool' }>; cwd: string 
       {open ? (
         <div className="step-body">
           {d ? <Diff lines={d} /> : null}
-          {isCmd ? <pre className="cmd"><code>{String(t.input?.command ?? '')}</code></pre> : null}
-          {t.result && !d ? <pre className={`out ${t.error ? 'err' : ''}`}><code>{t.result.length > 6000 ? t.result.slice(0, 6000) + '\n…' : t.result}</code></pre> : null}
+          {isCmd ? <Copyable text={String(t.input?.command ?? '')}><pre className="cmd"><code>{String(t.input?.command ?? '')}</code></pre></Copyable> : null}
+          {t.result && !d ? <Copyable text={t.result}><pre className={`out ${t.error ? 'err' : ''}`}><code>{t.result.length > 6000 ? t.result.slice(0, 6000) + '\n…' : t.result}</code></pre></Copyable> : null}
         </div>
       ) : null}
     </div>
@@ -735,7 +724,7 @@ function Composer({ agent, desktop, onQueued, dropPending }: { agent: A; desktop
     // The composer is the source of truth: what Claude had in its box is in here too, so it gets replaced.
     const key = failed.current?.text === t ? failed.current.key : `m-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
     failed.current = null;
-    try { await api.send(agent.id, t, true, key); if (busy) toast(`Queued for ${agent.name}`); } catch { setText(t); failed.current = { key, text: t }; }
+    try { await api.send(agent.id, t, true, key); } catch { setText(t); failed.current = { key, text: t }; }
     ta.current?.focus();
   };
 

@@ -1,5 +1,6 @@
 // The live terminal: the real Claude TUI, one tap away from any agent. On touch screens a key bar gives
 // the keys a phone keyboard lacks.
+import { copyText } from '../copy.ts';
 import { useEffect, useRef, useState } from 'react';
 import { Terminal as XTerm } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
@@ -18,16 +19,6 @@ function termLines(t: XTerm): TermLine[] {
 
 /** Open a link in this device's browser (a new tab), never inside CCC. */
 export function openLink(url: string) { window.open(url, '_blank', 'noopener,noreferrer'); }
-
-/** Copy to this device's clipboard (phone or PC), with the old way as a fallback on plain-http pages. */
-export async function copyText(text: string): Promise<boolean> {
-  try { await navigator.clipboard.writeText(text); return true; } catch { /* not allowed here */ }
-  const ta = document.createElement('textarea');
-  ta.value = text; ta.setAttribute('readonly', ''); ta.style.cssText = 'position:fixed;top:0;left:0;opacity:0';
-  document.body.appendChild(ta); ta.select(); ta.setSelectionRange(0, text.length);
-  let ok = false; try { ok = document.execCommand('copy'); } catch { /* no clipboard */ }
-  ta.remove(); return ok;
-}
 
 function LinksSheet({ links, onClose }: { links: string[]; onClose: () => void }) {
   const [copied, setCopied] = useState<string | null>(null);

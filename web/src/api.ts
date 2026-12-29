@@ -811,7 +811,7 @@ const SYNC_WS_MS = 10000;
 export function loadChat(id: string) { syncChat(id); }
 
 function syncChat(id: string, http = false) {
-  if (getState().demo) return;
+  if (getState().demo) { if (!getState().chats[id]) void api.chat(id).then((items) => setState((s) => ({ chats: { ...s.chats, [id]: s.chats[id] ?? items } }))); return; }
   const sy = syncOf(id);
   if (sy.pending) { sy.again = true; return; }
   sy.pending = true; sy.again = false;
