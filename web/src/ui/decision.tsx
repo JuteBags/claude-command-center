@@ -43,6 +43,13 @@ export function askTitle(a: ApprovalView): string {
   return `Allow ${a.tool}?`;
 }
 
+/** The heading: Claude's own words for the step when it gave some ("Push the release branch?"). The full command stays
+ *  right below it, so the words never stand in for what runs. */
+export function headTitle(a: ApprovalView): string {
+  const words = isCmdTool(a) && typeof a.input?.description === 'string' ? a.input.description.trim().replace(/[.!?…]+$/, '') : '';
+  return words && words.length <= 90 ? `${words}?` : askTitle(a);
+}
+
 /** One line saying what is asked, for a collapsed row: the full command, never cut short here. */
 export function askLine(a: ApprovalView, cwd?: string): string {
   if (a.tool === 'AskUserQuestion') return String(a.input?.questions?.[0]?.question ?? 'A question for you');
@@ -123,7 +130,7 @@ export function ApprovalDecision({ a, agent, of, hotkeys, timeoutSec }: {
   const risky = isRisky(a);
   const tags = a.risk.filter((r) => RISK_LABEL[r]).sort((x, y) => Number(DANGER.includes(y)) - Number(DANGER.includes(x)));
   const [tag, ...moreTags] = tags; // one tag; any others are said in the reason text
-  const reasonText = [isCmdTool(a) && a.input?.description ? String(a.input.description).replace(/([^.!?])$/, '$1.') : null, moreTags.length ? `Also ${moreTags.map((r) => RISK_LABEL[r]).join(', ')}.` : null].filter(Boolean).join(' ');
+  const reasonText = [isCmdTool(a) && a.input?.description && headTitle(a) === askTitle(a) ? String(a.input.description).replace(/([^.!?])$/, '$1.') : null, moreTags.length ? `Also ${moreTags.map((r) => RISK_LABEL[r]).join(', ')}.` : null].filter(Boolean).join(' ');
   const isCmd = CMD.has(a.tool);
   const diff = toolDiff(a.tool, a.input);
   const path = typeof a.input?.file_path === 'string' ? shortPath(a.input.file_path, agent?.cwd) : null;
@@ -144,7 +151,7 @@ export function ApprovalDecision({ a, agent, of, hotkeys, timeoutSec }: {
 
   return (
     <section aria-label={`${a.agentName}: ${askTitle(a)}`} className="flex flex-col gap-3">
-      <Head icon={risky ? <ShieldAlert /> : <ShieldCheck />} title={askTitle(a)} short={foldTitle(a)} of={of} />
+      <Head icon={risky ? <ShieldAlert /> : <ShieldCheck />} title={headTitle(a)} short={foldTitle(a)} of={of} />
 
       <div className="flex max-h-[min(38dvh,340px)] flex-col gap-2 overflow-y-auto">
         {isCmd ? (

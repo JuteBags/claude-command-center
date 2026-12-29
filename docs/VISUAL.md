@@ -50,13 +50,14 @@ These two gauges show a colour at every level, not grey until something's wrong.
 A soft amber pool sits behind the Needs-you group and behind a waiting agent's header. It goes dark when nothing waits.
 
 ## Interaction rules
-1. **Thumb zones.**
-   - The top 27% of the screen shows status only.
-   - Every decision, and "New agent", sits in the bottom 40%.
-   - "New agent" is a pearl pill at the bottom right, above the tab bar. It is no longer in the top bar.
-2. **Decide from the Inbox.**
-   - A waiting row opens in place to show the full command, the reason, the risk tag, and Deny / Allow / ⋯ (Always allow when offered, Deny with a reason).
-   - After a decision the row shows Sending, then Done, and the next waiting agent sits directly below.
+1. **Menu and thumb zones** (owner, 29 Dec 2026).
+   - Phone: Inbox, Agents, New agent (the pearl button in the middle), Files, Monitor. Settings is the gear in the top bar. Nothing floats over content.
+   - Laptop: a 286 px column with New agent, the five sections, every agent, and the gauges at its foot. The section or the open agent fills the rest.
+   - A page's name never changes. What is going on is the sentence under it ("Six things need you").
+2. **One decision at a time.**
+   - The Inbox shows the oldest request as a "from" card: who (a link), what, why, the full command, the risk, the answers. Answering brings the next one up. "Later" puts it at the back. "See all" lists everyone; Detail: Detailed always lists.
+   - The heading uses Claude's own description of a command when there is one. The full command always stays right under it.
+   - New results are "from" tabs. When nothing waits, one green card says so.
 3. **Risky commands** (any risk tag):
    - Deny is the primary button.
    - Allow is press-and-hold for 600ms, with a fill. It also works with a long keyboard press, and there is an accessible "Allow" action for screen readers.

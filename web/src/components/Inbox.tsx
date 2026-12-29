@@ -7,14 +7,16 @@ import { Skeleton } from './Skeleton.tsx';
 import { ago, byAttention, go, useSyncing, doingLine, prettyActivity, useTick, useVerbosity } from '../util.ts';
 import { Avatar } from './Avatar.tsx';
 import { NeedsList } from '@/ui/needs';
+import { Deck } from '@/ui/deck';
 import { Icon } from './Icon.tsx';
 import { Md } from './Md.tsx';
 import { enablePush, pushStatus, type PushStatus } from '../push.ts';
 import { useEffect } from 'react';
-import { usePreviews } from './Previews.tsx';
+import { CircleCheck } from 'lucide-react';
+import type { ShareAsk } from '../types.ts';
 import { ShareAskCard } from './Share.tsx';
 
-export function Inbox({ desktop, onNew, current }: { desktop: boolean; onNew: () => void; current?: string | null }) {
+export function Inbox({ desktop, onNew, current, asks, onAsked }: { desktop: boolean; onNew: () => void; current?: string | null; asks: ShareAsk[]; onAsked: (previewId: string) => void }) {
   useTick();
   const agents = useStore((s) => s.agents);
   const approvals = useStore(pendingApprovals);
@@ -28,10 +30,11 @@ export function Inbox({ desktop, onNew, current }: { desktop: boolean; onNew: ()
   const idle = agents.filter((a) => a.status === 'idle' && !a.unread).length;
   const asleep = agents.filter((a) => a.status === 'closed').length;
   // An agent's request to make its preview public is a decision too (VISUAL rule 2): it waits here, with a push.
-  const [pv] = usePreviews();
-  const asks = pv?.asks ?? [];
   const needCount = waiting.length + dialogs.length + asks.length;
   const v = useVerbosity();
+  // Detailed keeps the full list open; otherwise one at a time, with the list one tap away.
+  const [all, setAll] = useState(false);
+  const list = all || v === 'detailed';
   const syncing = useSyncing();
   // Answers confirmed a moment ago stay visible as Done, even when nothing else waits.
   // The group stays while anything is listed: an answer on its way shows as Sending in place, and a confirmed one
@@ -39,41 +42,54 @@ export function Inbox({ desktop, onNew, current }: { desktop: boolean; onNew: ()
   const shown = useStore((s) => s.recent.length > 0 || s.approvals.length > 0);
 
   if (syncing && !agents.length) return <div className="inbox"><Skeleton /></div>;
+  if (!agents.length) {
+    return (
+      <div className="inbox"><div className="all-clear plain">
+        <div><b>No agents yet</b><p>Start one: say what it should do and pick a folder.</p></div>
+        <button className="btn primary" onClick={onNew}><Icon name="plus" size={16} />New agent</button>
+      </div></div>
+    );
+  }
+  const needsShown = needCount > 0 || shown;
   return (
-    <div className="inbox">
-      {needCount || shown || asks.length ? (
-        <section aria-labelledby="h-needs">
-          <h2 id="h-needs" className="sec-h">Needs you {needCount ? <span className="count num">{needCount}</span> : null}</h2>
-          {asks.length ? <div className="needs-asks">{asks.map((a) => <ShareAskCard key={a.previewId} ask={a} />)}</div> : null}
-          <NeedsList agents={agents} verbosity={v} hotkeysOn={desktop && !approvals.some((p) => p.agentId === current)} timeoutSec={timeout} />
+    <div className={`inbox ${needsShown ? 'has-needs' : ''}`}>
+      {needsShown ? (
+        <section aria-labelledby="h-needs" className="in-needs">
+          <h2 id="h-needs" className="sec-h">Needs you
+            {v !== 'detailed' && needCount > 1 ? <button className="sec-act" onClick={() => setAll(!all)}>{all ? 'One at a time' : 'See all'}</button> : null}</h2>
+          {list ? (<>
+            {asks.length ? <div className="needs-asks">{asks.map((a) => <ShareAskCard key={a.previewId} ask={a} onAnswered={() => onAsked(a.previewId)} />)}</div> : null}
+            <NeedsList agents={agents} verbosity={v} hotkeysOn={desktop && !approvals.some((p) => p.agentId === current)} timeoutSec={timeout} />
+          </>) : <Deck asks={asks} onAsked={onAsked} hotkeys={desktop && !approvals.some((p) => p.agentId === current)} timeoutSec={timeout} />}
         </section>
       ) : null}
-
-      {results.length ? (
-        <section aria-labelledby="h-results">
-          <h2 id="h-results" className="sec-h">New results <span className="count num">{results.length}</span></h2>
-          {v === 'minimal'
-            ? <div className="list">{results.map((a) => <CountRow key={a.id} a={a} badge="New" tone="done" />)}</div>
-            : <div className="stack">{results.map((a) => <ResultCard key={a.id} a={a} lines={v === 'normal' ? 2 : 4} reply={v === 'detailed'} />)}</div>}
-        </section>
-      ) : null}
-
-      {working.length ? (
-        <section aria-labelledby="h-working">
-          <h2 id="h-working" className="sec-h">Working <span className="count num">{working.length}</span></h2>
-          <div className="list">{working.map((a) => (v === 'minimal' ? <CountRow key={a.id} a={a} badge="working" tone="work" /> : <WorkingRow key={a.id} a={a} raw={v === 'detailed'} />))}</div>
-        </section>
-      ) : null}
-
-      {!needCount && !results.length ? (
-        <div className="quiet calm">
-          <p className="quiet-big">Nothing needs you.</p>
-          <p className="muted">
-            {[working.length && `${working.length} working`, idle && `${idle} idle`, asleep && `${asleep} asleep`].filter(Boolean).join(' · ') || 'No agents yet.'}
-          </p>
-          <PushHint />
-        </div>
-      ) : null}
+      <div className="in-rest">
+        {!needsShown ? (
+          <div className="all-clear" role="status">
+            <CircleCheck size={24} aria-hidden />
+            <div><b>Nothing is waiting</b><p>{[working.length && `${working.length} working`, idle && `${idle} ready`, asleep && `${asleep} asleep`].filter(Boolean).join(', ')}</p><PushHint /></div>
+          </div>
+        ) : null}
+        {results.length ? (
+          <section aria-labelledby="h-results">
+            <h2 id="h-results" className="sec-h">New results
+              {results.length > 1 ? <button className="sec-act" onClick={() => results.forEach((a) => void api.seen(a.id))}>Mark all read</button> : null}</h2>
+            <div className="slips">{results.map((a) => (v === 'minimal' ? <ResultSlip key={a.id} a={a} /> : <ResultCard key={a.id} a={a} lines={v === 'normal' ? 2 : 4} reply={v === 'detailed'} />))}</div>
+          </section>
+        ) : null}
+        {working.length ? (
+          <section aria-labelledby="h-working">
+            <h2 id="h-working" className="sec-h">Working now</h2>
+            <div className="list">{working.map((a) => (v === 'minimal' ? <CountRow key={a.id} a={a} /> : <WorkingRow key={a.id} a={a} raw={v === 'detailed'} />))}</div>
+          </section>
+        ) : null}
+        {desktop && v !== 'minimal' ? <dl className="keys">
+          <div><dt><kbd>⌘K</kbd></dt><dd>Go to anything</dd></div>
+          <div><dt><kbd>1</kbd><kbd>2</kbd><kbd>3</kbd></dt><dd>Allow · Always · Deny</dd></div>
+          <div><dt><kbd>[</kbd><kbd>]</kbd></dt><dd>Previous · next agent</dd></div>
+          <div><dt><kbd>N</kbd></dt><dd>New agent</dd></div>
+        </dl> : null}
+      </div>
     </div>
   );
 }
@@ -81,20 +97,26 @@ export function Inbox({ desktop, onNew, current }: { desktop: boolean; onNew: ()
 /** The first readable line of a reply, without its markdown. */
 function firstLine(md?: string | null): string {
   const line = (md ?? '').split('\n').map((l) => l.trim()).find((l) => l && !/^(```|---|\|)/.test(l)) ?? '';
-  return line.replace(/<\/?[A-Za-z][^>]*>/g, '').replace(/^#+\s*|^[-*>]\s+|[*_`~]/g, '').replace(/\[([^\]]+)\]\([^)]*\)/g, '$1').slice(0, 160);
+  return line.replace(/<\/?[A-Za-z][^>]*>/g, '').replace(/^#+\s*|^[-*>]\s+|[*`~]|(?<!\w)_+|_+(?!\w)/g, '').replace(/\[([^\]]+)\]\([^)]*\)/g, '$1').replace(/^(.{240}).+$/, '$1…');
 }
 
-/** Minimal mode: who, and a count. Tap to open the agent, where the detail lives. */
-function CountRow({ a, badge, tone }: { a: AgentView; badge: string; tone: 'need' | 'done' | 'work' }) {
-  // A result says what it was in one line (the green dot already says it's new); a working row says what it's doing.
-  const summary = tone === 'done' ? firstLine(a.lastText) : tone === 'work' ? doingLine(a) : '';
+/** A finished reply as a "from" tab: who, its first line, and a tap to the chat. */
+function ResultSlip({ a }: { a: AgentView }) {
+  return (
+    <a className="slip" href={`#/agent/${a.id}`}>
+      <span className="from-head"><span className="from-who"><span>from</span><Avatar agent={{ ...a, unread: false }} size={26} /><b className="trunc">{a.name}</b></span><span className="from-time num">{ago(a.lastActive)}</span></span>
+      <span className="slip-text">{firstLine(a.lastText) || 'Finished.'}</span>
+    </a>
+  );
+}
+
+/** Minimal mode: who, and what it is doing. Tap to open the agent, where the detail lives. */
+function CountRow({ a }: { a: AgentView }) {
   return (
     <button className="row-main count-row" onClick={() => go(`agent/${a.id}`)}>
-      <Avatar agent={a} size={40} waiting={tone === 'need'} />
-      <span className="row-text"><span className="row-name">{a.name}{a.notify === false ? <span className="muted-glyph" title="Muted" aria-label="Muted"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round"><path d="M6 16V11a6 6 0 019.5-4.9M18 11v5l1.5 2H8M10 20.5h4M4 4l16 16" /></svg></span> : null}</span>
-        {summary ? <span className="row-sub">{summary}</span> : null}</span>
-      {/* The group's heading already says New or Working. */}
-      {summary ? null : <span className={`pill p-${tone}`}>{badge}</span>}
+      <Avatar agent={a} size={40} />
+      <span className="row-text"><span className="row-name">{a.name}{a.notify === false ? <span className="muted-glyph" title="Muted" aria-label="Muted"><Icon name="bellOff" size={13} /></span> : null}</span>
+        <span className="row-sub">{doingLine(a)}</span></span>
       <Icon name="next" size={16} className="faint" />
     </button>
   );

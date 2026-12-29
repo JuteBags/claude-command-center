@@ -8,7 +8,8 @@ import type { PreviewsView } from '../types.ts';
 import { Icon } from './Icon.tsx';
 import { ProcList } from './Procs.tsx';
 
-export function usePreviews() {
+/** `poll` false: only on load, when the server says the list changed, and when the app comes back to the front. */
+export function usePreviews(poll = true) {
   const [v, setV] = useState<PreviewsView | null>(null);
   useEffect(() => {
     let alive = true, timer: ReturnType<typeof setTimeout> | null = null;
@@ -17,13 +18,24 @@ export function usePreviews() {
       catch { if (alive) setV((s) => s ?? null); }
     };
     // The server says when the list changes; a slow poll catches a dev server that started or stopped meanwhile.
-    const tick = async () => { if (document.visibilityState === 'visible') await load(); if (alive) timer = setTimeout(tick, 8000); };
+    const tick = async () => { if (document.visibilityState === 'visible') await load(); if (alive && poll) timer = setTimeout(tick, 8000); };
     const onChange = () => void load();
+    const onFront = () => { if (!poll && document.visibilityState === 'visible') void load(); };
     window.addEventListener('ccc:previews', onChange);
+    document.addEventListener('visibilitychange', onFront);
     void tick();
-    return () => { alive = false; if (timer) clearTimeout(timer); window.removeEventListener('ccc:previews', onChange); };
+    return () => { alive = false; if (timer) clearTimeout(timer); window.removeEventListener('ccc:previews', onChange); document.removeEventListener('visibilitychange', onFront); };
   }, []);
   return [v, setV] as const;
+}
+
+/** Agents asking to make a preview public. One answered here leaves at once, before the next refresh says so. */
+export function useShareAsks() {
+  const [pv] = usePreviews(false);
+  const [asked, setAsked] = useState<string[]>([]);
+  const asks = (pv?.asks ?? []).filter((a) => !asked.includes(`${a.previewId}@${a.at}`));
+  const onAsked = (id: string) => setAsked((l) => [...l, ...asks.filter((a) => a.previewId === id).map((a) => `${id}@${a.at}`)]);
+  return { asks, onAsked };
 }
 
 /** Open a tab inside the tap (iOS blocks tabs opened after an await), then point it at a fresh one-time link. */
