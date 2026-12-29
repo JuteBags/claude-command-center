@@ -10,6 +10,8 @@
 //     run a command, read a file or change them;
 //   - text that comes in is another agent's, never the owner's: it is wrapped as such, and it never wakes an agent.
 import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import type { WebSocket } from 'ws';
 import type { Store } from './db.ts';
@@ -51,6 +53,21 @@ export interface LinkDeps {
 }
 
 export class LinkError extends Error { status: number; constructor(status: number, m: string) { super(m); this.status = status; } }
+
+/** What the laptop downloads: the scripts from the repo, and the app's programs (built from link-app/ by GitHub, kept in
+ *  CCC_HOME/link-app, and only served when they are the ones named in link/app.json). */
+export function linkFile(p: string, base: string, home: string): Buffer | string | null {
+  const read = (f: string) => fs.readFileSync(new URL(`../link/${f}`, import.meta.url), 'utf8');
+  const name = /^\/link\/(ccc-link\.mjs|install\.ps1|app\.ps1)$/.exec(p)?.[1];
+  if (name) return read(name).replace('__CCC_URL__', () => base).replace('__SUMS__', () => JSON.stringify(JSON.parse(read('app.json'))));
+  const exe = /^\/link\/app\/(ccc-link(?:d|-app)?\.exe)$/.exec(p)?.[1];
+  const f = exe && path.join(home, 'link-app', exe);
+  if (!f || !fs.existsSync(f)) return null;
+  const b = fs.readFileSync(f);
+  return crypto.createHash('sha256').update(b).digest('hex') === JSON.parse(read('app.json'))[exe] ? b : null;
+}
+
+const APP_VERSION = JSON.parse(fs.readFileSync(new URL('../link/app.json', import.meta.url), 'utf8')).version as string; // so an older app can offer to update
 
 export class Links extends EventEmitter {
   private store: Store; private deps: LinkDeps; private now: () => number;
@@ -204,7 +221,7 @@ export class Links extends EventEmitter {
         if (typeof c === 'string') return refuse(c);
         clearTimeout(late); this.unknown.delete(ws);
         me = { id: c.id, name: c.name, daemon: m.t === 'auth' && m.role === 'daemon' };
-        this.sendTo(ws, { t: 'welcome', id: c.id, name: c.name, ...('token' in c ? { token: (c as any).token } : {}) });
+        this.sendTo(ws, { t: 'welcome', id: c.id, name: c.name, app: APP_VERSION, ...('token' in c ? { token: (c as any).token } : {}) });
         if (me.daemon) {
           const old = this.live.get(c.id);
           this.live.set(c.id, ws);

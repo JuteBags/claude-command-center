@@ -100,6 +100,10 @@ pub async fn main(a: Vec<String>) -> Result<(), String> {
             set(&json!({ "relay": yes(a.get(1).map_or("", String::as_str))? }))?;
             println!("Saved.");
         }
+        "skill" => {
+            crate::claude::write_skill().map_err(|e| e.to_string())?;
+            println!("Saved.");
+        }
         "projects" => {
             for p in &c.projects {
                 println!("{}  {}{}", p.name, p.folder, projects::blocked(std::path::Path::new(&p.folder)).map(|w| format!("  NOT SHARED: {w}")).unwrap_or_default());

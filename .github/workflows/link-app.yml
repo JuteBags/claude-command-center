@@ -48,6 +48,9 @@ jobs:
       - name: The program, end to end
         env: { LINK_BIN: link-app/target/release/ccc-link.exe }
         run: node scripts/link-test.mjs
+      - name: The installer
+        if: always()
+        run: node scripts/link-app-test.mjs link-app/target/release
       - name: Every screen
         if: always()
         shell: pwsh

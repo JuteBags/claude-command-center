@@ -409,6 +409,7 @@ impl Link {
                     .flex_1().min_h_0().gap(px(8.))
                     .child(title("What may Claude do here?"))
                     .child(div().flex_1().min_h_0().overflow_y_scrollbar().child(self.permissions(&mode, relay, cx)))
+                    .child(soft("Start sharing also starts CCC Link when you sign in, and adds a small skill so Claude here can write to your CCC's agents."))
                     .child(self.bad())
                     .child(h_flex().gap(px(8.)).justify_end().pt(px(8.)).child(Button::new("back").label("Back").on_click(cx.listener(|t, _, _, cx| { t.step = Some(1); cx.notify() }))).child(Button::new("start").primary().label("Start sharing").loading(self.busy).on_click(cx.listener(|t, _, _, cx| t.start_sharing(cx)))))
                     .into_any_element()
@@ -647,7 +648,8 @@ impl Link {
                 cx.notify();
             }))))
             .child(row().child(v_flex().flex_1().min_w_0().gap(px(2.)).child("Message history").child(soft("The last 200 messages, kept on this computer only."))).child(Button::new("clear").small().label("Clear").disabled(s.messages.is_empty()).on_click(cx.listener(|t, _, window, cx| t.confirm("Clear the message history?", "The list on this computer is emptied. CCC keeps its own.", "Clear", false, window, cx, |t, _, cx| t.send(json!({ "op": "clear" }), cx))))))
-            .child(row().child(v_flex().flex_1().min_w_0().gap(px(2.)).child(format!("{} at {}", s.name, s.url.trim_start_matches("https://"))).child(soft(format!("CCC Link {} · Claude {}", s.version, s.claude.as_deref().unwrap_or("not found"))))).child(Button::new("bye").small().danger().label("Disconnect").on_click(cx.listener(|t, _, window, cx| t.confirm("Disconnect this computer?", "Agents on your CCC can no longer reach it, and work in progress stops. To come back, pair it again with a new code.", "Disconnect", true, window, cx, |t, _, cx| t.send(json!({ "op": "forget" }), cx))))))
+            .child(row().child(v_flex().flex_1().min_w_0().gap(px(2.)).child(format!("{} at {}", s.name, s.url.trim_start_matches("https://"))).child(soft(format!("CCC Link {} · Claude {}", s.version, s.claude.as_deref().unwrap_or("not found"))))).when_some(s.update.clone(), |d, v| d.child(Button::new("update").small().primary().label(format!("Update to {v}")).on_click(cx.listener(|t, _, _, cx| t.send(json!({ "op": "update" }), cx)))))
+                .child(Button::new("bye").small().danger().label("Disconnect").on_click(cx.listener(|t, _, window, cx| t.confirm("Disconnect this computer?", "Agents on your CCC can no longer reach it, and work in progress stops. To come back, pair it again with a new code.", "Disconnect", true, window, cx, |t, _, cx| t.send(json!({ "op": "forget" }), cx))))))
             .child(self.bad().pt(px(8.)))
     }
 

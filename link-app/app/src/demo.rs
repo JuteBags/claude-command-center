@@ -18,6 +18,7 @@ pub fn snapshot(screen: &str) -> Snapshot {
         mode: "acceptEdits".into(),
         relay: true,
         autostart: true,
+        update: Some("3.1.0".into()),
         outside: 1,
         working: 1,
         projects: vec![

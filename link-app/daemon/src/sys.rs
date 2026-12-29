@@ -47,6 +47,12 @@ pub fn os() -> String {
     #[cfg(not(windows))]
     format!("{} {}", std::env::consts::OS, std::env::consts::ARCH)
 }
+/// Run the installer again, from the box this computer is paired with. Only the owner's click in the window asks for this.
+pub fn update(url: &str) -> std::io::Result<()> {
+    let mut p = std::process::Command::new("powershell.exe");
+    p.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", "irm \"$env:CCC_LINK_URL/link/app.ps1\" | iex"]).env("CCC_LINK_URL", url);
+    hidden(&mut p).spawn().map(|_| ())
+}
 /// The program next to this one.
 pub fn sibling(name: &str) -> PathBuf {
     let me = std::env::current_exe().unwrap_or_default();

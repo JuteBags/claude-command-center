@@ -49,6 +49,8 @@ pub struct Snapshot {
     pub mode: String,
     pub relay: bool,
     pub autostart: bool,
+    /// A newer version the box offers.
+    pub update: Option<String>,
     pub projects: Vec<SharedView>,
     /// Open Claude sessions outside the shared projects.
     pub outside: usize,

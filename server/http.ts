@@ -8,7 +8,7 @@ import crypto from 'node:crypto';
 import zlib from 'node:zlib';
 import { WebSocketServer, type WebSocket } from 'ws';
 import { DataChannel } from './datachannel.ts';
-import { Links, LinkError } from './link.ts';
+import { Links, LinkError, linkFile } from './link.ts';
 import { Tickets, Throttle, peerIp, replay, refuse, grantHeaders, DIRECT_PROTO, type Grant, type RpcFrame } from './direct.ts';
 import { Spools, parseUpFrame, postFile, type SpoolMeta } from './transfer.ts';
 import { Blobs, SHA256 } from './blobs.ts';
@@ -807,10 +807,11 @@ export function startServer(cfg: Config, secrets: Secrets, store: Store, mgr: Ag
         if (handled !== false) return;
       }
       // The laptop side of CCC Link and its installer: the same public files as in the repo, nothing secret in them.
-      if (req.method === 'GET' && (url.pathname === '/link/ccc-link.mjs' || url.pathname === '/link/install.ps1')) {
-        const f = fs.readFileSync(new URL(`..${url.pathname}`, import.meta.url), 'utf8');
-        res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' });
-        return res.end(f.replace('__CCC_URL__', `${pub ? 'https' : 'http'}://${String(req.headers.host).toLowerCase()}`));
+      if (req.method === 'GET' && url.pathname.startsWith('/link/')) {
+        const f = linkFile(url.pathname, `${pub ? 'https' : 'http'}://${String(req.headers.host).toLowerCase()}`, CCC_HOME);
+        if (f === null) return json(res, 404, { error: 'not found' });
+        res.writeHead(200, { 'content-type': typeof f === 'string' ? 'text/plain; charset=utf-8' : 'application/octet-stream', 'content-length': Buffer.byteLength(f), 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' });
+        return res.end(f);
       }
       if (url.pathname === '/login') {
         if (pub) return json(res, 404, { error: 'not found' });

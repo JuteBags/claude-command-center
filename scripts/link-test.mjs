@@ -2,7 +2,7 @@
 // stand-in for Claude. On Windows it also runs the real installer. Run: node scripts/link-test.mjs [--install]
 import http from 'node:http'; import fs from 'node:fs'; import os from 'node:os'; import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process'; import { WebSocketServer } from 'ws';
-import { Links } from '../server/link.ts'; import { Store } from '../server/db.ts';
+import { Links, linkFile } from '../server/link.ts'; import { Store } from '../server/db.ts';
 const WIN = process.platform === 'win32', INSTALL = process.argv.includes('--install'), BIN = process.env.LINK_BIN; // LINK_BIN: the Rust program instead of the Node one
 const T = fs.mkdtempSync(path.join(os.tmpdir(), 'ccc link ')); // a space in the path, as in many Windows user names
 const home = INSTALL ? path.join(os.homedir(), '.ccc-link') : path.join(T, 'home'), claudeDir = path.join(T, 'dot-claude'), proj = path.join(T, 'My Shop');
@@ -24,7 +24,7 @@ const told = [];
 const links = new Links(new Store(path.join(T, 'ccc.db')),
   { agents: () => [{ id: 'v', name: 'Vm-Manager', running: true }], tell: (i, t) => told.push(t), note() {}, audit() {}, alert() {} });
 const wss = new WebSocketServer({ noServer: true }); let sockets = [];
-const srv = http.createServer((q, r) => { const f = /^\/link\/(ccc-link\.mjs|install\.ps1)$/.exec(q.url); if (!f) { r.writeHead(404); return r.end(); } r.end(fs.readFileSync(new URL(`../link/${f[1]}`, import.meta.url))); });
+const srv = http.createServer((q, r) => { const f = linkFile(q.url, url, T); if (f === null) { r.writeHead(404); return r.end(); } r.end(f); });
 srv.on('upgrade', (q, s, h) => wss.handleUpgrade(q, s, h, (ws) => { sockets.push(ws); links.attach(ws, 'x'); }));
 await new Promise((r) => srv.listen(0, '127.0.0.1', r)); const url = `http://127.0.0.1:${srv.address().port}`;
 

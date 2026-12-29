@@ -45,6 +45,7 @@ struct Daemon {
     scanned: Option<Instant>,
     state: String,
     detail: String,
+    update: Option<String>,
     retry_at: u64,
     pausing: bool,
     was: String,
@@ -267,6 +268,8 @@ impl Daemon {
             "welcome" => {
                 self.state = "connected".into();
                 self.detail.clear();
+                let n = |v: &str| v.split('.').map(|x| x.parse().unwrap_or(0)).collect::<Vec<u32>>();
+                self.update = m["app"].as_str().filter(|v| n(v) > n(VERSION)).map(|v| clip(v, 20));
                 log(&format!("connected as {}", cut(m, "name")));
                 for r in self.st.outbox.values() {
                     let _ = self.out.send(r.clone());
@@ -304,6 +307,7 @@ impl Daemon {
             mode: self.c.mode.clone(),
             relay: self.c.relay,
             autostart: sys::autostart(),
+            update: self.update.clone(),
             outside: all.iter().filter(|r| !shared.iter().any(|p| projects::inside(Path::new(&p.folder), Path::new(&r.cwd)))).count(),
             working: self.busy.len() + self.queue.len(),
             messages: self.history.iter().cloned().collect(),
@@ -375,6 +379,7 @@ impl Daemon {
                 self.changed();
             }
             "skill" => claude::write_skill().map_err(|e| e.to_string())?,
+            "update" => sys::update(&self.c.url).map_err(|e| e.to_string())?,
             "clear" => {
                 self.history.retain(|m| ["waiting", "working"].contains(&m.state.as_str()));
                 self.save_history();
@@ -453,7 +458,7 @@ pub async fn run() -> Result<(), String> {
         st: read_json(&dir().join("state.json")).unwrap_or_default(),
         history, claude, c, out, ev, target, kick, rev,
         busy: HashMap::new(), queue: VecDeque::new(), held: HashSet::new(), saved: vec![], warnings: HashMap::new(), scanned: None,
-        state: String::new(), detail: String::new(), retry_at: 0, pausing: false, was: String::new(), conf_at: None,
+        state: String::new(), detail: String::new(), update: None, retry_at: 0, pausing: false, was: String::new(), conf_at: None,
     };
     log(&format!("CCC Link {VERSION}: Claude {}, mode {}, sharing {}", d.claude.version.as_deref().unwrap_or("NOT FOUND"), d.c.mode, d.c.sharing().iter().map(|p| p.name.as_str()).collect::<Vec<_>>().join(", ")));
     for p in &d.c.projects {
