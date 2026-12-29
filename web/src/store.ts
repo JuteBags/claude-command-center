@@ -182,8 +182,10 @@ function shallowEq(a: unknown, b: unknown): boolean {
 }
 
 /** Raise a toast (rendered by Sonner, see ui/toaster.tsx). Errors stay longer. */
-export function toast(text: string, level: Toast['level'] = 'info') {
-  const opts = { id: text, duration: level === 'error' ? 6000 : 3200 }; // same text: one toast, not a stack
+export function toast(text: string, level: Toast['level'] = 'info', agentId?: string) {
+  // About an agent: one tap opens it, unless it's the one on screen.
+  const open = agentId && !location.hash.startsWith(`#/agent/${agentId}`) ? { action: { label: 'Open', onClick: () => { location.hash = `#/agent/${agentId}`; } } } : {};
+  const opts = { id: text, duration: level === 'error' ? 6000 : agentId ? 5000 : 3200, ...open }; // same text: one toast, not a stack
   if (level === 'error') sonner.error(text, opts);
   else if (level === 'warn') sonner.warning(text, opts);
   else sonner(text, opts);

@@ -117,12 +117,18 @@ export function statusLine(a: AgentView, approvals: ApprovalView[]): string {
   }
   if (a.dialog) return a.dialog.title;
   switch (a.status) {
-    case 'working': return a.activity ? prettyActivity(a.activity, a.cwd) : 'Working';
+    case 'working': return doingLine(a);
     case 'starting': return 'Starting';
     case 'closing': return 'Closing';
     case 'closed': return 'Asleep';
     default: return a.queued ? `${a.queued} queued` : 'Idle';
   }
+}
+/** What a working agent is doing, for reading: never a raw command (that's in the steps, and at Detail: Detailed). */
+export function doingLine(a: AgentView): string {
+  if (a.doing) return a.doing;
+  if (!a.activity) return 'Working';
+  return /^(Bash|PowerShell|Monitor) /.test(a.activity) ? 'Running a command' : prettyActivity(a.activity, a.cwd);
 }
 export function prettyActivity(s: string, cwd?: string) {
   return s.replace(/^(\w+) (.+)$/, (_m, t: string, rest: string) => `${t} ${shortPath(rest, cwd)}`);
