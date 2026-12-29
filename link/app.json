@@ -1,1 +1,5 @@
-{ "version": "3.0.0" }
+{
+  "version": "3.0.0",
+  "commit": "09b836ef2cef5ea22db60a44f3a925b12549ca9c",
+  "sha256": "c98db2df0c23921d0be98f193acb71c60db22c71ebf5a1bc3730b43bfdeba074"
+}
