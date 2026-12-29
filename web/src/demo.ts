@@ -65,7 +65,7 @@ const APPROVALS: ApprovalView[] = [
 
 const t0 = now - 40 * min;
 const CHAT_A1: ChatItem[] = [
-  { kind: 'user', id: 'c1', ts: iso(t0), text: 'Cut release 2.5: bump the version, update the changelog, run the tests, and push the branch.' },
+  { kind: 'user', id: 'c1', ts: iso(t0), text: "Since your last message:\n- vite :5173 (`vite --port 5173`, pid 4121) exited at 17:19 IST (CCC didn't stop it).\n- shop-test :39159 (`node test.mjs`, pid 4122) exited at 17:19 IST (CCC didn't stop it).\n\nCut release 2.5: bump the version, update the changelog, run the tests, and push the branch." },
   { kind: 'assistant', id: 'c2', ts: iso(t0 + 20_000), text: "I'll bump the version in `package.json`, write the changelog from the merged PRs since 2.4, then run the suite." },
   { kind: 'tool', id: 'c3', ts: iso(t0 + 30_000), name: 'Bash', summary: 'git log --oneline v2.4..HEAD', input: { command: 'git log --oneline v2.4..HEAD' }, result: 'a1c9e02 Team chat in lobby\n77d01b3 Fix double-six bonus\n4be2f10 Bot difficulty levels\n…' },
   { kind: 'tool', id: 'c4', ts: iso(t0 + 50_000), name: 'Edit', summary: '/home/me/work/ludo/package.json', input: { file_path: '/home/me/work/ludo/package.json', old_string: '"version": "2.4.3"', new_string: '"version": "2.5.0"' }, result: 'ok' },
@@ -73,7 +73,7 @@ const CHAT_A1: ChatItem[] = [
   { kind: 'tool', id: 'c6', ts: iso(t0 + 140_000), name: 'Bash', summary: 'npm test', input: { command: 'npm test' }, result: 'Test Files  38 passed (38)\n     Tests  412 passed (412)\n  Duration  21.4s' },
   { kind: 'tool', id: 'c6a', ts: iso(t0 + 145_000), name: 'Write', summary: '/home/me/work/ludo/docs/release-2.5.html', input: { file_path: '/home/me/work/ludo/docs/release-2.5.html', content: '<h1>Ludo 2.5</h1><p>Team chat, smarter bots.</p>' }, result: 'ok' },
   { kind: 'tool', id: 'c6b', ts: iso(t0 + 150_000), name: 'Bash', summary: 'git commit -am "Release 2.5.0"', input: { command: 'git commit -am "Release 2.5.0"' }, result: '[release/2.5 9f2c1aa] Release 2.5.0\n 2 files changed, 7 insertions(+), 1 deletion(-)' },
-  { kind: 'assistant', id: 'c7', ts: iso(t0 + 160_000), text: '## Release 2.5.0 is ready\n\n- Version bumped to **2.5.0** in `package.json`\n- Changelog has three entries\n- All **412** tests pass\n\n![The new lobby with team chat](/home/me/work/ludo/docs/lobby.png)\n\n| Check | Result |\n|---|---|\n| Unit tests | 412 passed |\n| Build | 21.4 s |\n\nRelease notes page: [release-2.5.html](docs/release-2.5.html) · Announcement draft: [on claude.ai](https://claude.ai/artifact/9f3e2a1b-demo)\n\nThe commit is ready. Pushing `release/2.5` needs your OK.' },
+  { kind: 'assistant', id: 'c7', ts: iso(t0 + 160_000), text: '## Release 2.5.0 is ready\n\n- Version bumped to **2.5.0** in `package.json`\n- Changelog has three entries\n- All **412** tests pass\n\nTo try it on your machine:\n\n```bash\ngit fetch origin && git checkout release/2.5.0\nnpm ci && npm run build -- --mode staging --sourcemap --outDir dist/release-2.5.0\nnpm start\n```\n\n![The new lobby with team chat](/home/me/work/ludo/docs/lobby.png)\n\n| Check | Result |\n|---|---|\n| Unit tests | 412 passed |\n| Build | 21.4 s |\n\nRelease notes page: [release-2.5.html](docs/release-2.5.html) · Announcement draft: [on claude.ai](https://claude.ai/artifact/9f3e2a1b-demo)\n\nThe commit is ready. Pushing `release/2.5` needs your OK.' },
 ];
 const CHAT_A4: ChatItem[] = [
   { kind: 'user', id: 'e1', ts: iso(now - 30 * min), text: 'Two invoice tests fail about once a week. Find out why and fix them.' },
