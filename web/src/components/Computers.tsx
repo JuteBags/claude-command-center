@@ -113,6 +113,9 @@ export function ComputersSection() {
   // The code was used (or cancelled) on the box: put it away.
   const count = v?.computers.length ?? 0;
   useEffect(() => { if (code && v && !v.code) setCode(null); }, [v]);
+  // From a laptop message in a chat (#/settings/computers): land on this section, not at the top of Settings.
+  const ready = !!v;
+  useEffect(() => { if (ready && location.hash === '#/settings/computers') document.getElementById('h-comp')?.scrollIntoView({ block: 'start' }); }, [ready]);
   if (!v) return null;
   const shown = v.computers.find((c) => c.id === open);
 

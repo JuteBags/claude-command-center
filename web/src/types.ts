@@ -13,7 +13,9 @@ export interface AgentView {
   /** cwd for display and grouping, home as ~ (older servers: absent, use cwd). */
   folder?: string; mode: PermissionMode; model: string | null;
   createdAt: number; lastActive: number; lastText: string | null; status: Status; running: boolean;
-  activity: string | null; dialog: Dialog | null; footer: string[]; usage: Usage; subagents: Subagent[];
+  activity: string | null;
+  /** The same in plain words ("Run the invoice tests"); null or absent when there are none (older servers too). */
+  doing?: string | null; dialog: Dialog | null; footer: string[]; usage: Usage; subagents: Subagent[];
   needsSince: number | null; queued: number; background: string | null; pinned: boolean; notify: boolean;
   label: string | null; unread: boolean; seenAt: number;
   /** Text Claude put back into its input box after an interrupt, waiting for send or discard. */
@@ -36,19 +38,22 @@ export interface ApprovalView {
 }
 
 export type ChatItem =
-  /** `midTurn`: sent while a turn ran; Claude handed it to that turn instead of starting a new one. */
-  | { kind: 'user'; id: string; ts: string; text: string; midTurn?: boolean }
+  /** `midTurn`: sent while a turn ran; Claude handed it to that turn instead of starting a new one.
+   *  `taggedFrom` (frames.ts): written in that agent's chat with an @tag. */
+  | { kind: 'user'; id: string; ts: string; text: string; midTurn?: boolean; taggedFrom?: string }
   | { kind: 'assistant'; id: string; ts: string; text: string }
   | { kind: 'command'; id: string; ts: string; text: string }
   | { kind: 'tool'; id: string; ts: string; name: string; summary: string; input: any; result?: string; error?: boolean; agentType?: string }
   /** A note from Claude Code itself. `compact` marks a compaction; `summary` is the text Claude carried over. */
   | { kind: 'system'; id: string; ts: string; text: string; compact?: boolean; summary?: string }
   /** A message from another agent (Claude Code's cross-session messages): `from` is its name. */
-  | { kind: 'peer'; id: string; ts: string; from: string; text: string }
+  /** `via` (frames.ts): it came over CCC Link from this computer, so `from` is no agent of this box, whatever its name.
+   *  `notes`: the process notes that went in front of it (Procs.tsx, NotesTab). */
+  | { kind: 'peer'; id: string; ts: string; from: string; text: string; via?: string; notes?: string }
   /** End of a turn, from Claude's own turn_duration record. */
   | { kind: 'turn'; id: string; ts: string; ms: number }
-  /** A blocked or denied tool call (deny rule, hook, classifier), shown inline. */
-  | { kind: 'notice'; id: string; ts: string; level: 'block' | 'ask' | 'info'; text: string };
+  /** A tool call that didn't run. `declined`: someone said no or stopped it; otherwise a rule, hook or safety check did. */
+  | { kind: 'notice'; id: string; ts: string; level: 'block' | 'ask' | 'info'; text: string; what?: string; why?: string; declined?: boolean };
 
 export interface HostInfo {
   label: string; platform: string; cpuPct: number;

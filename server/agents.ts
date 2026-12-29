@@ -13,7 +13,7 @@ import type { AgentRow, Store } from './db.ts';
 import type { Backend, SessionHandle } from './backend/types.ts';
 import { Screen, expandPastes, type Dialog } from './screen.ts';
 import { withNotesText } from './procs.ts';
-import { TranscriptReader, expectedTranscript, findTranscript, summarizeTool, type ChatItem, type ChatDelta, type ChatSince, type Usage } from './transcript.ts';
+import { TranscriptReader, describeTool, expectedTranscript, findTranscript, summarizeTool, type ChatItem, type ChatDelta, type ChatSince, type Usage } from './transcript.ts';
 import type { Pusher, PushPayload } from './push.ts';
 import { plainText, DEFAULT_NOTIFY, type NotifyPrefs } from './push.ts';
 import { riskTags, isDangerous, type RiskTag } from './risk.ts';
@@ -181,6 +181,8 @@ export interface AgentView {
   status: Status;
   running: boolean;
   activity: string | null;
+  /** The same in plain words ("Run the invoice tests"), for the app; `activity` keeps the command itself. */
+  doing: string | null;
   dialog: Dialog | null;
   footer: string[];
   usage: Usage;
@@ -222,6 +224,8 @@ interface Live {
   dialog: Dialog | null;
   footer: string[];
   activity: string | null;
+  /** Plain words for one `activity` value: they stop counting as soon as that changes. */
+  doing?: { of: string; text: string };
   queue: string[];
   closing: boolean;
   killed: boolean;
@@ -335,7 +339,7 @@ export class AgentManager extends EventEmitter {
     return {
       id: row.id, name: row.name, cwd: row.cwd, folder: homeTilde(row.cwd), sessionId: row.session_id, mode: row.mode, model: row.model,
       createdAt: row.created_at, lastActive: row.last_active, lastText: row.last_text,
-      status: this.status(row.id), running: !!l, activity: l?.activity ?? null,
+      status: this.status(row.id), running: !!l, activity: l?.activity ?? null, doing: l?.doing && l.doing.of === l.activity ? l.doing.text : null,
       dialog: l && !this.hasApproval(row.id) ? shownDialog(l) : null, footer: l?.footer ?? [],
       usage: reader?.usage ?? { contextTokens: 0, outputTokens: 0 },
       stats: this.stats.get(row.id) ?? null,
@@ -675,7 +679,7 @@ export class AgentManager extends EventEmitter {
     this.store.audit('system', 'exit', id, { code, expected });
     if (row && !expected) {
       void this.notify(id, { kind: 'problems', title: `${row.name} exited`, body: `Claude stopped (code ${code ?? '?'}).`, tag: `agent-${id}`, url: `/#/agent/${id}` });
-      if (!this.muted(id)) this.emit('toast', { level: 'warn', text: `${row.name} exited (code ${code ?? '?'})` });
+      if (!this.muted(id)) this.emit('toast', { level: 'warn', text: `${row.name} exited (code ${code ?? '?'})`, agentId: id });
     }
     this.emit('approvals');
     this.emit('agents');
@@ -1419,7 +1423,7 @@ export class AgentManager extends EventEmitter {
     for (const n of added) {
       if (n.kind !== 'notice' || n.level !== 'block' || !row) continue;
       if (Date.now() - (Date.parse(n.ts) || 0) > 60_000) continue;
-      if (!this.muted(id)) this.emit('toast', { level: 'warn', text: plainText(`${row.name}: ${n.text}`).slice(0, 160) });
+      if (!this.muted(id)) this.emit('toast', { level: 'warn', text: plainText(`${row.name}: ${n.text}`).slice(0, 160), agentId: id });
       void this.notify(id, { kind: 'problems', title: `${row.name}: blocked`, body: n.text.slice(0, 180), tag: `agent-${id}`, url: `/#/agent/${id}` });
     }
   }
@@ -1525,7 +1529,7 @@ export class AgentManager extends EventEmitter {
         break;
       }
       case 'PreToolUse':
-        if (l) { l.hookBusy = true; l.activity = `${p.tool_name} ${summarizeTool(p.tool_name, p.tool_input)}`.slice(0, 200); }
+        if (l) { l.hookBusy = true; l.activity = `${p.tool_name} ${summarizeTool(p.tool_name, p.tool_input)}`.slice(0, 200); l.doing = { of: l.activity, text: describeTool(p.tool_name, p.tool_input) }; }
         break;
       case 'PostToolUse': case 'PostToolUseFailure':
         if (l) l.hookBusy = true;
@@ -1562,7 +1566,7 @@ export class AgentManager extends EventEmitter {
         return this.permission(row, p, signal);
       case 'PermissionDenied': {
         const text = `Denied: ${p.tool_name ?? 'tool'} ${summarizeTool(p.tool_name, p.tool_input)}`.slice(0, 200);
-        if (!this.muted(id)) this.emit('toast', { level: 'warn', text: `${row.name}: ${text}` });
+        if (!this.muted(id)) this.emit('toast', { level: 'warn', text: `${row.name}: ${text}`, agentId: id });
         void this.notify(id, { kind: 'problems', title: `${row.name}: denied`, body: String(p.reason ?? text).slice(0, 180), tag: `agent-${id}`, url: `/#/agent/${id}` });
         break;
       }
@@ -1603,7 +1607,7 @@ export class AgentManager extends EventEmitter {
         if (!awayMs) return finish(undefined);
         const min = Math.max(1, Math.round(awayMs / 60_000));
         this.store.audit('away', 'approval:away-deny', a.agentId, { tool: a.tool, summary: a.summary, awayAfterMin: min });
-        if (!this.muted(row.id)) this.emit('toast', { level: 'info', text: `${row.name}: denied ${a.tool} (away ${min} min)`.slice(0, 200) });
+        if (!this.muted(row.id)) this.emit('toast', { level: 'info', text: `${row.name}: denied ${a.tool} (away ${min} min)`.slice(0, 200), agentId: row.id });
         const lv = this.live.get(row.id);
         if (lv) lv.activity = null;
         finish({ hookSpecificOutput: { hookEventName: 'PermissionRequest', decision: { behavior: 'deny', message: awayMessage(min) } } });
@@ -1640,7 +1644,10 @@ export class AgentManager extends EventEmitter {
     }
     else d = { behavior: 'allow' };
     const l = this.live.get(a.agentId);
-    if (l) l.activity = decision === 'deny' ? null : `${a.tool} ${a.summary}`.slice(0, 200);
+    if (l) {
+      l.activity = decision === 'deny' ? null : `${a.tool} ${a.summary}`.slice(0, 200);
+      if (l.activity) l.doing = { of: l.activity, text: describeTool(a.tool, a.input as Record<string, unknown>) };
+    }
     a.resolve({ hookSpecificOutput: { hookEventName: 'PermissionRequest', decision: d } });
   }
 

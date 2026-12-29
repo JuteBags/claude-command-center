@@ -1629,3 +1629,27 @@ html[data-tab-dir=back]::view-transition-new(tabpane) { animation-name: tab-in-l
 .comp-digits { font-size: 28px; font-weight: 700; letter-spacing: .08em; user-select: all; }
 .comp-agents { display: flex; flex-wrap: wrap; gap: 8px; }
 .comp-agents .chip[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent); }
+
+/* ---- Calm by default (29 Dec 2026): routine facts read as text; amber only for a real block. ---- */
+.not-run { align-self: flex-start; max-width: 100%; font-size: 13px; color: var(--text); }
+.not-run > button { display: flex; align-items: center; gap: 8px; max-width: 100%; min-height: 32px; padding: 4px 10px 4px 6px; border-radius: var(--r-ctl); text-align: left; font-weight: 550; }
+.not-run > button:hover { background: var(--hover); }
+.not-run svg { flex: none; color: var(--need); } .not-run svg:last-child { color: var(--muted); }
+.not-run.declined, .not-run.declined svg { color: var(--muted); }
+.not-run > p { margin: 2px 0 4px 29px; color: var(--muted); overflow-wrap: anywhere; }
+.step.is-err .step-tool { color: var(--muted); }
+.err-count { flex: none; }
+.peer-name > svg { flex: none; } .peer-who { flex: 0 1 auto; min-width: 60%; overflow: hidden; text-overflow: ellipsis; } .peer-via { font-weight: 500; flex: 0 100 auto; }
+.tagged-from { font: inherit; color: var(--muted); text-decoration: underline; text-decoration-color: var(--border-strong); text-underline-offset: 3px; }
+.tagged-from:hover { color: var(--text); }
+.tile.st-closed { background: color-mix(in oklab, var(--surface) 45%, transparent); }
+.composer textarea::placeholder { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+@media (pointer: coarse) { .not-run > button { min-height: 44px; } button.peer-name, .tagged-from { min-height: 44px; margin-block: -13px; } }
+@media (max-width: 480px) { .peer-via { display: none; } } /* the laptop icon says it; the name matters more */
+/* A pop-up's button: apart from the words, and big enough for a thumb. */
+.toast-glass { font-family: var(--font); }
+.toast-glass [data-button] { flex: none; min-height: 32px; margin: -4px -8px -4px 6px; padding: 0 14px; border-radius: var(--r-ctl); background: rgba(255, 255, 255, .12); font-weight: 650; position: relative; }
+.toast-glass [data-button]::after { content: ''; position: absolute; inset: -7px 0; }
+/* Centred on every width: Sonner sizes and places a toast for its own 356 px card, not for a pill. */
+[data-sonner-toaster] { left: 0 !important; right: 0 !important; width: 100% !important; transform: none !important; }
+[data-sonner-toast].toast-glass { left: 0 !important; right: 0 !important; margin-inline: auto !important; width: max-content !important; max-width: min(calc(100vw - 32px), 560px) !important; border-radius: 24px; }

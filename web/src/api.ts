@@ -972,7 +972,7 @@ function onControl(m: any) {
     case 'links': window.dispatchEvent(new CustomEvent('ccc:links')); break;
     case 'procs': window.dispatchEvent(new CustomEvent('ccc:procs')); break;
     case 'notes': window.dispatchEvent(new CustomEvent('ccc:notes', { detail: m.agentId })); break;
-    case 'toast': toast(m.text, m.level === 'warn' ? 'warn' : m.level === 'error' ? 'error' : 'info'); break;
+    case 'toast': toast(m.text, m.level === 'warn' ? 'warn' : m.level === 'error' ? 'error' : 'info', m.agentId); break;
     case 'notify': void localNotify(m.payload); break;
   }
 }

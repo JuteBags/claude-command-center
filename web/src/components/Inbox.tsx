@@ -4,7 +4,7 @@ import { api } from '../api.ts';
 import { pendingApprovals, useStore } from '../store.ts';
 import type { AgentView } from '../types.ts';
 import { Skeleton } from './Skeleton.tsx';
-import { ago, byAttention, go, useSyncing, prettyActivity, useTick, useVerbosity } from '../util.ts';
+import { ago, byAttention, go, useSyncing, doingLine, prettyActivity, useTick, useVerbosity } from '../util.ts';
 import { Avatar } from './Avatar.tsx';
 import { NeedsList } from '@/ui/needs';
 import { Icon } from './Icon.tsx';
@@ -61,7 +61,7 @@ export function Inbox({ desktop, onNew, current }: { desktop: boolean; onNew: ()
       {working.length ? (
         <section aria-labelledby="h-working">
           <h2 id="h-working" className="sec-h">Working <span className="count num">{working.length}</span></h2>
-          <div className="list">{working.map((a) => (v === 'minimal' ? <CountRow key={a.id} a={a} badge="working" tone="work" /> : <WorkingRow key={a.id} a={a} />))}</div>
+          <div className="list">{working.map((a) => (v === 'minimal' ? <CountRow key={a.id} a={a} badge="working" tone="work" /> : <WorkingRow key={a.id} a={a} raw={v === 'detailed'} />))}</div>
         </section>
       ) : null}
 
@@ -87,13 +87,14 @@ function firstLine(md?: string | null): string {
 /** Minimal mode: who, and a count. Tap to open the agent, where the detail lives. */
 function CountRow({ a, badge, tone }: { a: AgentView; badge: string; tone: 'need' | 'done' | 'work' }) {
   // A result says what it was in one line (the green dot already says it's new); a working row says what it's doing.
-  const summary = tone === 'done' ? firstLine(a.lastText) : tone === 'work' && a.activity ? prettyActivity(a.activity, a.cwd) : '';
+  const summary = tone === 'done' ? firstLine(a.lastText) : tone === 'work' ? doingLine(a) : '';
   return (
     <button className="row-main count-row" onClick={() => go(`agent/${a.id}`)}>
       <Avatar agent={a} size={40} waiting={tone === 'need'} />
       <span className="row-text"><span className="row-name">{a.name}{a.notify === false ? <span className="muted-glyph" title="Muted" aria-label="Muted"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round"><path d="M6 16V11a6 6 0 019.5-4.9M18 11v5l1.5 2H8M10 20.5h4M4 4l16 16" /></svg></span> : null}</span>
         {summary ? <span className="row-sub">{summary}</span> : null}</span>
-      {tone === 'done' && summary ? null : <span className={`pill p-${tone}`}>{badge}</span>}
+      {/* The group's heading already says New or Working. */}
+      {summary ? null : <span className={`pill p-${tone}`}>{badge}</span>}
       <Icon name="next" size={16} className="faint" />
     </button>
   );
@@ -126,7 +127,7 @@ function ResultCard({ a, lines = 4, reply = true }: { a: AgentView; lines?: numb
   );
 }
 
-function WorkingRow({ a }: { a: AgentView }) {
+function WorkingRow({ a, raw }: { a: AgentView; raw?: boolean }) {
   const extra = [a.subagents.length && `${a.subagents.length} sub-agent${a.subagents.length > 1 ? 's' : ''}`, a.background].filter(Boolean).join(' · ');
   return (
     <div className="row">
@@ -134,7 +135,7 @@ function WorkingRow({ a }: { a: AgentView }) {
         <Avatar agent={a} size={36} />
         <span className="row-text">
           <span className="row-l1"><span className="row-name">{a.name}</span><span className="faint num">{ago(a.lastActive)}</span></span>
-          <span className="row-l2">{a.activity ? prettyActivity(a.activity, a.cwd) : 'Thinking'}{extra ? <span className="faint"> · {extra}</span> : null}</span>
+          <span className="row-l2">{raw && a.activity ? prettyActivity(a.activity, a.cwd) : doingLine(a)}{extra ? <span className="faint"> · {extra}</span> : null}</span>
         </span>
       </button>
       <button className="btn small ghost" onClick={() => void api.key(a.id, 'esc')} aria-label={`Interrupt ${a.name}`}>Esc</button>

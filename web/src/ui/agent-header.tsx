@@ -28,10 +28,11 @@ export function AgentHeader({ agent, mine, approvals, desktop, starting, onBack,
   const waiting = mine.length + (agent.dialog && !mine.length ? 1 : 0);
   const state = starting ? 'Starting… this can take a few seconds'
     : waiting ? (mine.length ? `${mine.length} waiting` : 'Waiting on you')
-    : statusLine(agent, approvals);
+    // A phone's header has room for one word; the strip in the chat says what it is doing.
+    : agent.status === 'working' && !desktop ? 'Working' : statusLine(agent, approvals);
   // A short state stays whole ("Idle", "Asleep", a wait): the model gives way instead. A long one (what it's doing) truncates.
   const keep = !!waiting || (!starting && state.length <= 14);
-  const tone = waiting ? 'text-need' : starting || agent.status === 'working' ? 'text-work' : 'text-muted-foreground';
+  const tone = waiting ? 'text-need' : starting || (agent.status === 'working' && !desktop) ? 'text-work' : 'text-muted-foreground';
   const s = agent.stats;
   const old = s ? agent.status === 'closed' || Date.now() - s.at > 10 * 60_000 : false;
   const ctxTitle = s ? `${s.model}${s.modelId ? ` (${s.modelId})` : ''}: context ${Math.round(s.contextPct)}% used${s.costUsd != null ? `, $${s.costUsd.toFixed(2)} this session` : ''}` : '';
@@ -53,7 +54,7 @@ export function AgentHeader({ agent, mine, approvals, desktop, starting, onBack,
         </h1>
         <p className="m-0 flex min-w-0 items-baseline gap-2 text-[14px] leading-snug">
           {/* The state is the key fact: when it's a wait, it keeps its width and the model gives way. */}
-          <span className={cn('font-[560]', keep ? 'shrink-0' : 'min-w-0 truncate', tone)}>{state}</span>
+          <span className={cn('font-[560]', keep ? 'shrink-0' : 'min-w-0 truncate', tone)} title={agent.status === 'working' ? agent.activity ?? undefined : undefined}>{state}</span>
           {model ? <span className={cn('text-muted-foreground', keep ? 'min-w-0 truncate' : 'shrink-0')}>{model}</span> : null}
         </p>
       </div>
