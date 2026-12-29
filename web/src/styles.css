@@ -1272,10 +1272,10 @@ button.peer-name:hover { text-decoration: underline; }
 @media (max-width: 379px) { .ping-chip.in-head .ping-ms { display: none; } .ping-chip.in-head { padding: 0 9px; } }
 
 /* ---- Plan limits (5h, wk): coloured by value (owner, 4 Dec 2026). Arc or bar and label in the band's colour. ---- */
-.ring-mini.lv-blue .rm-val { stroke: var(--work); }  .ring-mini.lv-green .rm-val { stroke: var(--done); }
+.ring-mini.lv-green .rm-val { stroke: var(--done); }
 .ring-mini.lv-amber .rm-val { stroke: var(--need); } .ring-mini.lv-red .rm-val { stroke: var(--bad); }
 .ring-mini.is-reset .rm-val { stroke: var(--faint); }
-.limit.lv-blue { --lv: var(--work); } .limit.lv-green { --lv: var(--done); } .limit.lv-amber { --lv: var(--need); }
+.limit.lv-green { --lv: var(--done); } .limit.lv-amber { --lv: var(--need); }
 .limit.lv-red { --lv: #ff9f97; } /* red text stays AA on glass */
 .limit[class*="lv-"] .lim-bar span { background: var(--lv); }
 .limit.lv-red .lim-bar span { background: var(--bad); }
