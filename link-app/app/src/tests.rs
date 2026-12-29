@@ -12,7 +12,7 @@ fn open(demo: &str, w: f32, h: f32, cx: &mut TestAppContext) -> (Entity<Link>, V
     let got = std::rc::Rc::new(std::cell::RefCell::new(None));
     let (keep, demo) = (got.clone(), demo.to_string());
     let win = cx.add_window(move |window, cx| {
-        let v = cx.new(|cx| Link::new(Some(demo), window, cx));
+        let v = cx.new(|cx| Link::new(Some(demo), None, window, cx));
         *keep.borrow_mut() = Some(v.clone());
         component::Root::new(v, window, cx)
     });
@@ -40,7 +40,7 @@ fn s(x: &str) -> SharedString {
 
 #[gpui_kit::test]
 fn every_screen_draws_at_every_size(cx: &mut TestAppContext) {
-    for d in ["connect", "choose", "permissions", "now", "projects", "messages", "settings", "offline", "paused", "refused", "noclaude", "auto", "empty", "loading", "stopped"] {
+    for d in ["connect", "choose", "permissions", "now", "projects", "messages", "settings", "offline", "paused", "refused", "noclaude", "auto", "empty", "loading", "stopped", "setup", "setup-new", "setup-app", "uninstall", "requests", "log"] {
         for (w, h) in [(640., 480.), (900., 640.), (1600., 1000.)] {
             open(d, w, h, cx);
         }
@@ -74,14 +74,16 @@ fn first_run_asks_about_risky_folders_and_shares_only_at_the_end(cx: &mut TestAp
     click("acceptEdits", &mut v);
     click("start", &mut v);
     let sent = t.read_with(&v, |t, _| t.sent.clone());
-    assert_eq!(sent[0], json!({ "op": "set", "folders": [r"C:\Users\me\code\shop-app"], "mode": "acceptEdits", "relay": false }));
+    assert_eq!(sent[0], json!({ "op": "set", "folders": [r"C:\Users\me\code\shop-app"], "mode": "acceptEdits", "relay": false, "open": false }));
 }
 #[gpui_kit::test]
 fn auto_needs_a_yes(cx: &mut TestAppContext) {
     let (t, mut v) = open("settings", 900., 640., cx);
     click("auto", &mut v);
-    assert!(t.read_with(&v, |t, _| t.sent.is_empty()), "asks first");
     press("enter", &mut v);
+    assert!(t.read_with(&v, |t, _| t.sent.is_empty()), "Enter alone is a no");
+    click("auto", &mut v);
+    click("ok", &mut v);
     assert_eq!(t.read_with(&v, |t, _| t.sent.clone()), [json!({ "op": "set", "mode": "auto" })]);
 }
 #[gpui_kit::test]
@@ -100,12 +102,12 @@ fn a_project_can_be_unshared_and_messages_open(cx: &mut TestAppContext) {
     let (t, mut v) = open("projects", 900., 640., cx);
     click(s(r"stop-C:\Users\me\code\shop-app"), &mut v);
     assert!(v.update(|w, cx| component::WindowExt::has_active_dialog(w, cx)), "asks first");
-    press("enter", &mut v);
+    click("ok", &mut v);
     assert_eq!(t.read_with(&v, |t, _| t.sent.clone()), [json!({ "op": "set", "folders": [r"C:\Users\me\notes", r"C:\Users\me"] })]);
-    press("ctrl-3", &mut v);
+    press("ctrl-4", &mut v);
     assert_eq!(t.read_with(&v, |t, _| t.page), Page::Messages);
-    // By keyboard: past the four pages and the three filters comes the first row.
-    for _ in 0..8 {
+    // By keyboard: past the five pages and the three filters comes the first row.
+    for _ in 0..9 {
         press("tab", &mut v);
     }
     press("enter", &mut v);
@@ -145,4 +147,25 @@ fn first_run_works_with_the_keyboard_alone(cx: &mut TestAppContext) {
         }
     }
     assert!(ticked, "Tab and Space tick a folder");
+}
+#[gpui_kit::test]
+fn a_request_is_done_only_on_a_yes(cx: &mut TestAppContext) {
+    let (t, mut v) = open("requests", 900., 1500., cx);
+    assert!(t.read_with(&v, |t, _| t.sent.is_empty()));
+    click(s("yes-q1"), &mut v);
+    click(s("no-q2"), &mut v);
+    assert_eq!(t.read_with(&v, |t, _| t.sent.clone()), [json!({ "op": "decide", "id": "q1", "yes": true }), json!({ "op": "decide", "id": "q2", "yes": false })]);
+}
+#[gpui_kit::test]
+fn setup_removes_the_old_one_and_offers_an_update_only_for_this_app(cx: &mut TestAppContext) {
+    let (t, mut v) = open("setup", 640., 480., cx);
+    assert!(v.update(|w, _| w.try_find("fresh").is_none()));
+    click("go", &mut v);
+    assert_eq!(t.read_with(&v, |t, _| t.sent.clone()), [json!({ "setup": "install", "fresh": true })]);
+    let (t, mut v) = open("setup-app", 900., 640., cx);
+    click("go", &mut v);
+    assert_eq!(t.read_with(&v, |t, _| t.sent.clone()), [json!({ "setup": "install", "fresh": false })]);
+    let (t, mut v) = open("uninstall", 900., 640., cx);
+    click("go", &mut v);
+    assert_eq!(t.read_with(&v, |t, _| t.sent.clone()), [json!({ "setup": "remove", "fresh": false })]);
 }

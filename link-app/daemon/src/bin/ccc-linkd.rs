@@ -30,6 +30,7 @@ mod tray {
         const N: i32 = 32;
         let (ring, full) = match state {
             "connected" => ([0xf3, 0xf2, 0xee], true),
+            "asks" => ([0xf5, 0xbe, 0x4f], true),
             "paused" => ([0x9a, 0x9b, 0xa0], true),
             _ => ([0xf5, 0xbe, 0x4f], false),
         };
@@ -55,6 +56,7 @@ mod tray {
     pub fn line(s: &Snapshot) -> &'static str {
         match s.state.as_str() {
             "connected" if s.working > 0 => "Connected, Claude is working",
+            "connected" if !s.requests.is_empty() => "An agent asks for your yes",
             "connected" => "Connected to your CCC",
             "paused" => "Paused",
             "unpaired" => "Not connected to a CCC yet",
@@ -119,7 +121,7 @@ mod tray {
                 paused = s.state == "paused";
                 if last != format!("{}{l}", s.state) {
                     last = format!("{}{l}", s.state);
-                    let _ = tray.set_icon(Some(icon(&s.state)));
+                    let _ = tray.set_icon(Some(icon(if s.requests.is_empty() { &s.state } else { "asks" })));
                     let _ = tray.set_tooltip(Some(format!("CCC Link: {l}")));
                     state.set_text(l);
                     pause.set_text(if paused { "Resume" } else { "Pause" });

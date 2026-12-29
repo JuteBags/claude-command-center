@@ -47,11 +47,21 @@ pub fn os() -> String {
     #[cfg(not(windows))]
     format!("{} {}", std::env::consts::OS, std::env::consts::ARCH)
 }
-/// Run the installer again, from the box this computer is paired with. Only the owner's click in the window asks for this.
-pub fn update(url: &str) -> std::io::Result<()> {
-    let mut p = std::process::Command::new("powershell.exe");
-    p.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", "irm \"$env:CCC_LINK_URL/link/app.ps1\" | iex"]).env("CCC_LINK_URL", url);
-    hidden(&mut p).spawn().map(|_| ())
+/// Fetch the newer setup program from the box, check that it is the one named, and run it. Only the owner's click asks for this.
+pub fn update(url: &str, sha: &str) -> Result<(), String> {
+    use sha2::Digest;
+    let d = link_core::dir().join("update");
+    std::fs::create_dir_all(&d).map_err(|e| e.to_string())?;
+    let f = d.join("CCC-Link-Setup.exe");
+    let mut c = std::process::Command::new(if WIN { "curl.exe" } else { "curl" }); // part of Windows since 2018
+    let ok = hidden(c.args(["-fsS", "--max-time", "300", "-o"]).arg(&f).arg(format!("{url}/link/update.exe"))).status().is_ok_and(|s| s.success());
+    let b = std::fs::read(&f).unwrap_or_default();
+    let got: String = sha2::Sha256::digest(&b).iter().map(|x| format!("{x:02x}")).collect();
+    if !ok || got != sha {
+        let _ = std::fs::remove_file(&f);
+        return Err("The update did not arrive as it should. Nothing was changed.".into());
+    }
+    std::process::Command::new(f).arg("--update").spawn().map(|_| ()).map_err(|e| e.to_string())
 }
 /// The program next to this one.
 pub fn sibling(name: &str) -> PathBuf {

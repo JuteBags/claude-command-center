@@ -25,6 +25,25 @@ pub struct Msg {
     pub reply: String,
     pub denied: String,
 }
+/// Something an agent on the box would like done here, waiting for the owner's click in the window.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Request {
+    pub id: String,
+    pub at: u64,
+    pub from: String,
+    /// "open": a Claude session in a shared project. "skill": a skill for Claude here.
+    pub kind: String,
+    pub name: String,
+    pub project: String,
+    pub folder: String,
+    /// The briefing, or the skill.
+    pub text: String,
+    /// What the new session starts with.
+    pub first: String,
+    /// A skill of this name is already here and would be replaced.
+    pub replaces: bool,
+}
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct SharedView {
     pub name: String,
@@ -48,6 +67,8 @@ pub struct Snapshot {
     pub claude: Option<String>,
     pub mode: String,
     pub relay: bool,
+    pub open: bool,
+    pub requests: Vec<Request>,
     pub autostart: bool,
     /// A newer version the box offers.
     pub update: Option<String>,

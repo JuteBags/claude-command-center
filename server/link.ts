@@ -54,20 +54,23 @@ export interface LinkDeps {
 
 export class LinkError extends Error { status: number; constructor(status: number, m: string) { super(m); this.status = status; } }
 
-/** What the laptop downloads: the scripts from the repo, and the app's programs (built from link-app/ by GitHub, kept in
- *  CCC_HOME/link-app, and only served when they are the ones named in link/app.json). */
+const app = () => JSON.parse(fs.readFileSync(new URL('../link/app.json', import.meta.url), 'utf8')) as { version: string; sha256?: string };
+/** What the laptop downloads: the older scripts from the repo, and the app's setup program (built from link-app/ by GitHub,
+ *  kept in CCC_HOME/link-app, only served when it is the one named in link/app.json). The one a person downloads has this
+ *  box's address appended, so that they needn't type it; an update takes it as it is. */
 export function linkFile(p: string, base: string, home: string): Buffer | string | null {
-  const read = (f: string) => fs.readFileSync(new URL(`../link/${f}`, import.meta.url), 'utf8');
-  const name = /^\/link\/(ccc-link\.mjs|install\.ps1|app\.ps1)$/.exec(p)?.[1];
-  if (name) return read(name).replace('__CCC_URL__', () => base).replace('__SUMS__', () => JSON.stringify(JSON.parse(read('app.json'))));
-  const exe = /^\/link\/app\/(ccc-link(?:d|-app)?\.exe)$/.exec(p)?.[1];
-  const f = exe && path.join(home, 'link-app', exe);
-  if (!f || !fs.existsSync(f)) return null;
+  const name = /^\/link\/(ccc-link\.mjs|install\.ps1)$/.exec(p)?.[1];
+  if (name) return fs.readFileSync(new URL(`../link/${name}`, import.meta.url), 'utf8').replace('__CCC_URL__', () => base);
+  if (p !== '/link/CCC-Link-Setup.exe' && p !== '/link/update.exe') return null;
+  const f = path.join(home, 'link-app', 'CCC-Link-Setup.exe');
+  if (!fs.existsSync(f)) return null;
   const b = fs.readFileSync(f);
-  return crypto.createHash('sha256').update(b).digest('hex') === JSON.parse(read('app.json'))[exe] ? b : null;
+  if (crypto.createHash('sha256').update(b).digest('hex') !== app().sha256) return null;
+  return p === '/link/update.exe' ? b : Buffer.concat([b, Buffer.from(`\nCCC-LINK-URL:${base}\n`)]);
 }
 
-const APP_VERSION = JSON.parse(fs.readFileSync(new URL('../link/app.json', import.meta.url), 'utf8')).version as string; // so an older app can offer to update
+/** Something on the laptop that only its owner may allow, in the CCC Link window there. */
+export interface LinkRequest { kind: 'open' | 'skill'; name: string; text: string; project?: string; first?: string }
 
 export class Links extends EventEmitter {
   private store: Store; private deps: LinkDeps; private now: () => number;
@@ -82,7 +85,8 @@ export class Links extends EventEmitter {
     this.store = store; this.deps = deps; this.now = deps.now ?? Date.now;
     store.db.exec(`CREATE TABLE IF NOT EXISTS link_msgs (
       id TEXT PRIMARY KEY, link TEXT NOT NULL, dir TEXT NOT NULL, from_agent TEXT NOT NULL, to_agent TEXT NOT NULL, text TEXT NOT NULL,
-      session TEXT, state TEXT NOT NULL, created INTEGER NOT NULL, ended INTEGER, reply TEXT, error TEXT, denied TEXT)`);
+      session TEXT, state TEXT NOT NULL, created INTEGER NOT NULL, ended INTEGER, reply TEXT, error TEXT, denied TEXT, req TEXT)`);
+    if (!(store.db.prepare('PRAGMA table_info(link_msgs)').all() as { name: string }[]).some((c) => c.name === 'req')) store.db.exec('ALTER TABLE link_msgs ADD COLUMN req TEXT');
   }
 
   // ---------- what is stored ----------
@@ -167,6 +171,23 @@ export class Links extends EventEmitter {
     this.push(m);
     return { ...m, online: this.live.has(c.id) };
   }
+  /** Ask the owner, on that computer, to open a session there or to add a skill. Nothing happens until they click. */
+  request(from: string, computer: string, r: LinkRequest): LinkMsg & { online: boolean } {
+    this.mayUse(from);
+    const c = this.computers().find((x) => x.name.toLowerCase() === computer.toLowerCase());
+    if (!c) throw new LinkError(404, `no computer called "${computer}". See: ccc link list`);
+    if (!(Number(c.info?.version.split('.')[0]) >= 3)) throw new LinkError(409, `${c.name} doesn't run the CCC Link app yet; its older version can't show requests`);
+    if (!/^[a-z0-9][a-z0-9-]{1,39}$/.test(r.name)) throw new LinkError(400, 'a name is lower-case letters, digits and hyphens');
+    if (!r.text.trim() || r.text.length > 60_000 || (r.first ?? '').length > 4000) throw new LinkError(400, 'the text is empty or too long');
+    const p = c.info!.projects.find((x) => x.name.toLowerCase() === (r.project ?? '').toLowerCase());
+    if (r.kind === 'open' && !p) throw new LinkError(404, `"${r.project}" is not shared by ${c.name}. See: ccc link list`);
+    const what = r.kind === 'open' ? `Open a session "${r.name}" in ${p!.name}` : `Add the skill "${r.name}"`;
+    const m = this.add({ id: crypto.randomBytes(8).toString('hex'), link: c.id, dir: 'out', from, to: p?.name ?? 'skills', text: what, session: null, state: 'queued' });
+    this.store.db.prepare('UPDATE link_msgs SET req=? WHERE id=?').run(JSON.stringify({ ...r, project: p?.name }), m.id);
+    this.deps.audit(`agent:${from}`, 'link-request', null, { computer: c.name, what });
+    this.push(m);
+    return { ...m, online: this.live.has(c.id) };
+  }
   /** An agent here answers what a laptop agent asked it. */
   answer(from: string, id: string, text: string) {
     const m = this.message(id);
@@ -194,7 +215,8 @@ export class Links extends EventEmitter {
 
   // ---------- the socket ----------
   private sendTo(ws: WebSocket | undefined, o: unknown) { if (ws && ws.readyState === 1) ws.send(JSON.stringify(o)); }
-  private push(m: LinkMsg) { this.sendTo(this.live.get(m.link), { t: 'send', id: m.id, agent: m.to, session: m.session, from: m.from, text: m.text }); }
+  private push(m: LinkMsg) { this.sendTo(this.live.get(m.link), { t: 'send', id: m.id, agent: m.to, session: m.session, from: m.from, text: m.text, req: this.req(m.id) }); }
+  private req(id: string): LinkRequest | undefined { const r = this.store.db.prepare('SELECT req FROM link_msgs WHERE id=?').get(id) as { req: string | null } | undefined; return r?.req ? JSON.parse(r.req) : undefined; }
 
   /** One connection from a computer. Nothing is accepted before it proves itself. */
   attach(ws: WebSocket, ip: string) {
@@ -221,7 +243,7 @@ export class Links extends EventEmitter {
         if (typeof c === 'string') return refuse(c);
         clearTimeout(late); this.unknown.delete(ws);
         me = { id: c.id, name: c.name, daemon: m.t === 'auth' && m.role === 'daemon' };
-        this.sendTo(ws, { t: 'welcome', id: c.id, name: c.name, app: APP_VERSION, ...('token' in c ? { token: (c as any).token } : {}) });
+        this.sendTo(ws, { t: 'welcome', id: c.id, name: c.name, app: app(), ...('token' in c ? { token: (c as any).token } : {}) });
         if (me.daemon) {
           const old = this.live.get(c.id);
           this.live.set(c.id, ws);

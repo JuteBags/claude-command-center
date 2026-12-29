@@ -1,5 +1,5 @@
 //! Sample data (`--demo <screen>`): for pictures and tests. Nothing here touches the background program.
-use link_core::{ipc::{Msg, SharedView, Snapshot}, now_ms, projects::{Project, Session}};
+use link_core::{ipc::{Msg, Request, SharedView, Snapshot}, now_ms, projects::{Project, Session}};
 
 fn s(title: &str, min: u64, live: Option<&str>) -> Session {
     Session { id: format!("{title}-id"), title: title.into(), at: now_ms() - min * 60_000, live: live.map(String::from) }
@@ -32,6 +32,10 @@ pub fn snapshot(screen: &str) -> Snapshot {
             m("m2", "in", 25, "Vm-Manager", "shop-app", "Run the test suite and tell me what fails.", "answered", "I couldn't run the tests: that command was refused here. From reading the code, `cart.test.ts` looks out of date.", "Bash: npm test"),
             m("m1", "in", 70, "UI-UX", "notes", "Summarise the notes on onboarding.", "failed", "Claude stopped (exit code: 1): not signed in", ""),
         ],
+        requests: vec![
+            Request { id: "q1".into(), at: now_ms() - 2 * 60_000, from: "Vm-Manager".into(), kind: "open".into(), name: "shop-ui-ux".into(), project: "shop-app".into(), folder: r"C:\Users\me\code\shop-app".into(), text: "You are the design partner for the shop app.\n\n- Work with the main agent in this folder.\n- Look at the real screens before you suggest anything.\n- Say what you changed, with a picture.".into(), first: "Say hello to the main agent and ask what it is working on.".into(), replaces: false },
+            Request { id: "q2".into(), at: now_ms() - 9 * 60_000, from: "UI-UX".into(), kind: "skill".into(), name: "ui-ux-review".into(), text: "---\nname: ui-ux-review\ndescription: How to review a screen.\n---\nLook at the real screen first.".into(), ..Default::default() },
+        ],
         ..Default::default()
     };
     match screen {
@@ -41,7 +45,7 @@ pub fn snapshot(screen: &str) -> Snapshot {
         "refused" => x.state = "refused".into(),
         "noclaude" => x.claude = None,
         "auto" => x.mode = "auto".into(),
-        "empty" => (x.projects, x.messages, x.working, x.outside) = (vec![], vec![], 0, 0),
+        "empty" => (x.projects, x.messages, x.requests, x.working, x.outside) = (vec![], vec![], vec![], 0, 0),
         _ => {}
     }
     x

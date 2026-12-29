@@ -1,7 +1,7 @@
 //! The background program's one loop: it owns the state; the connection, the running Claudes, the window and the clock
 //! only send it events.
 use crate::{claude::{self, Agent, Outcome}, log, random_hex, sys, uuid, ws::{self, Ev}};
-use link_core::{VERSION, clip, conf::{Conf, MODES, Shared, read_json, write_json}, dir, ipc::{Address, Msg, SharedView, Snapshot}, now_ms, projects::{self, Project, Session}};
+use link_core::{VERSION, clip, conf::{Conf, MODES, Shared, read_json, write_json}, dir, ipc::{Address, Msg, Request, SharedView, Snapshot}, now_ms, projects::{self, Project, Session}};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{collections::{BTreeMap, HashMap, HashSet, VecDeque}, path::Path, time::{Duration, Instant, SystemTime}};
@@ -16,6 +16,7 @@ struct State {
     agents: BTreeMap<String, Agent>,
     seen: VecDeque<String>,
     outbox: BTreeMap<String, Value>,
+    requests: Vec<Request>,
 }
 struct Job {
     id: String,
@@ -45,7 +46,7 @@ struct Daemon {
     scanned: Option<Instant>,
     state: String,
     detail: String,
-    update: Option<String>,
+    update: Option<(String, String)>,
     retry_at: u64,
     pausing: bool,
     was: String,
@@ -182,7 +183,7 @@ impl Daemon {
             let _ = self.out.send(r.clone());
             return;
         }
-        if self.held.contains(&id) {
+        if self.held.contains(&id) || self.st.requests.iter().any(|r| r.id == id) {
             let _ = self.out.send(got);
             return;
         }
@@ -193,13 +194,63 @@ impl Daemon {
         while self.st.seen.len() > 500 {
             self.st.seen.pop_front();
         }
+        let from = clip(cut(m, "from"), 60);
+        if m["req"].is_object() {
+            return self.request(id, from, &m["req"], &text, got);
+        }
         self.held.insert(id.clone());
         self.save();
         let _ = self.out.send(got);
-        let from = clip(cut(m, "from"), 60);
         self.note(Msg { id: id.clone(), dir: "in".into(), at: now_ms(), from: from.clone(), to: agent.clone(), text: text.clone(), state: "waiting".into(), reply: String::new(), denied: String::new() });
         self.queue.push_back(Job { id, agent, session: Some(cut(m, "session")).filter(|s| projects::is_uuid(s)).unwrap_or("").into(), from, text });
         self.next();
+    }
+    /// Something only the owner may allow: it waits in the window.
+    fn request(&mut self, id: String, from: String, q: &Value, text: &str, got: Value) {
+        let s = |k: &str, n: usize| clip(cut(q, k), n);
+        let p = self.c.sharing().into_iter().find(|p| p.name.eq_ignore_ascii_case(cut(q, "project"))).unwrap_or_default();
+        let r = Request { id: id.clone(), at: now_ms(), from: from.clone(), kind: s("kind", 10), name: s("name", 60), project: p.name, folder: p.folder, text: s("text", 60_000), first: s("first", 4000), replaces: false };
+        self.note(Msg { id: id.clone(), dir: "in".into(), at: r.at, from, to: if r.project.is_empty() { "this computer".into() } else { r.project.clone() }, text: text.into(), state: "waiting".into(), reply: String::new(), denied: String::new() });
+        let bad = if !claude::plain(&r.name) || r.text.trim().is_empty() || !["open", "skill"].contains(&r.kind.as_str()) {
+            Some("that request can't be read here")
+        } else if r.kind == "open" && r.folder.is_empty() {
+            Some("that project is not shared on this computer")
+        } else if self.st.requests.len() >= 20 {
+            Some("too many requests are waiting for the owner already")
+        } else {
+            None
+        };
+        if let Some(e) = bad {
+            return self.finish(&id, Outcome::fail(e));
+        }
+        let now = r.kind == "open" && self.c.open;
+        self.st.requests.push(r);
+        self.save();
+        let _ = self.out.send(got);
+        log(&format!("asked for the owner's yes: {text}"));
+        if now {
+            let _ = self.decide(&id, true, "The owner lets agents open sessions here. ");
+        }
+        self.changed();
+    }
+    fn decide(&mut self, id: &str, yes: bool, how: &str) -> Result<(), String> {
+        let i = self.st.requests.iter().position(|r| r.id == id).ok_or("That request is gone.")?;
+        let r = self.st.requests[i].clone();
+        let o = if !yes {
+            Outcome::fail("the owner said no")
+        } else {
+            let done = if r.kind == "open" { claude::open(&self.c, &r) } else { claude::add_skill(&r) };
+            match done {
+                Ok(t) => Outcome { text: format!("{how}{t}"), ..Outcome::default() },
+                Err(e) => Outcome::fail(e),
+            }
+        };
+        self.st.requests.remove(i);
+        log(&format!("{} \"{}\": {}", r.kind, r.name, if !yes { "declined" } else if o.error.is_empty() { "allowed" } else { "allowed, but it failed" }));
+        let e = o.error.clone();
+        self.finish(id, o);
+        self.scanned = None;
+        if yes && !e.is_empty() { Err(e) } else { Ok(()) }
     }
     fn next(&mut self) {
         let mut i = 0;
@@ -269,7 +320,8 @@ impl Daemon {
                 self.state = "connected".into();
                 self.detail.clear();
                 let n = |v: &str| v.split('.').map(|x| x.parse().unwrap_or(0)).collect::<Vec<u32>>();
-                self.update = m["app"].as_str().filter(|v| n(v) > n(VERSION)).map(|v| clip(v, 20));
+                let sha = cut(&m["app"], "sha256").to_lowercase();
+                self.update = Some(cut(&m["app"], "version")).filter(|v| n(v) > n(VERSION) && sha.len() == 64).map(|v| (clip(v, 20), sha));
                 log(&format!("connected as {}", cut(m, "name")));
                 for r in self.st.outbox.values() {
                     let _ = self.out.send(r.clone());
@@ -307,7 +359,9 @@ impl Daemon {
             mode: self.c.mode.clone(),
             relay: self.c.relay,
             autostart: sys::autostart(),
-            update: self.update.clone(),
+            update: self.update.as_ref().map(|u| u.0.clone()),
+            open: self.c.open,
+            requests: self.st.requests.iter().map(|r| Request { replaces: r.kind == "skill" && claude::skill_file(&r.name).exists(), ..r.clone() }).collect(),
             outside: all.iter().filter(|r| !shared.iter().any(|p| projects::inside(Path::new(&p.folder), Path::new(&r.cwd)))).count(),
             working: self.busy.len() + self.queue.len(),
             messages: self.history.iter().cloned().collect(),
@@ -345,6 +399,9 @@ impl Daemon {
                     if let Some(x) = r["relay"].as_bool() {
                         c.relay = x;
                     }
+                    if let Some(x) = r["open"].as_bool() {
+                        c.open = x;
+                    }
                     if let Some(f) = r["folders"].as_array() {
                         c.share(&f.iter().filter_map(|x| x.as_str().map(String::from)).collect::<Vec<_>>());
                     }
@@ -379,7 +436,8 @@ impl Daemon {
                 self.changed();
             }
             "skill" => claude::write_skill().map_err(|e| e.to_string())?,
-            "update" => sys::update(&self.c.url).map_err(|e| e.to_string())?,
+            "offer" => return self.update.as_ref().map(|u| json!({ "url": self.c.url, "sha": u.1 })).ok_or("There is no newer version.".into()),
+            "decide" => self.decide(cut(r, "id"), r["yes"] == true, "The owner allowed it. ")?,
             "clear" => {
                 self.history.retain(|m| ["waiting", "working"].contains(&m.state.as_str()));
                 self.save_history();
@@ -414,6 +472,12 @@ impl Daemon {
                 log(&format!("the settings file changed: mode {}, open sessions {}, sharing {}", self.c.mode, self.c.relay, self.c.projects.iter().map(|p| p.name.as_str()).collect::<Vec<_>>().join(", ")));
             }
             self.apply();
+        }
+        // The box gives up on a request after a day.
+        let old: Vec<_> = self.st.requests.iter().filter(|r| r.at + 23 * 3_600_000 < now_ms()).map(|r| r.id.clone()).collect();
+        for id in old {
+            self.st.requests.retain(|r| r.id != id);
+            self.finish(&id, Outcome::fail("the owner didn't answer within a day"));
         }
         if self.scanned.is_none_or(|s| s.elapsed() > Duration::from_secs(300)) {
             self.rescan();
@@ -450,13 +514,13 @@ pub async fn run() -> Result<(), String> {
     let c = Conf::load();
     let claude = claude::info(&c).await;
     let mut history: VecDeque<Msg> = read_json(&dir().join("messages.json")).unwrap_or_default();
-    for m in history.iter_mut().filter(|m| ["waiting", "working"].contains(&m.state.as_str())) {
+    let st: State = read_json(&dir().join("state.json")).unwrap_or_default();
+    for m in history.iter_mut().filter(|m| !st.requests.iter().any(|r| r.id == m.id)).filter(|m| ["waiting", "working"].contains(&m.state.as_str())) {
         m.state = "failed".into();
         m.reply = "CCC Link stopped while this was in progress".into();
     }
     let mut d = Daemon {
-        st: read_json(&dir().join("state.json")).unwrap_or_default(),
-        history, claude, c, out, ev, target, kick, rev,
+        st, history, claude, c, out, ev, target, kick, rev,
         busy: HashMap::new(), queue: VecDeque::new(), held: HashSet::new(), saved: vec![], warnings: HashMap::new(), scanned: None,
         state: String::new(), detail: String::new(), update: None, retry_at: 0, pausing: false, was: String::new(), conf_at: None,
     };
@@ -532,6 +596,13 @@ async fn serve(lis: TcpListener, key: String, ev: mpsc::UnboundedSender<Event>, 
                     "pair" => {
                         let (url, id, token, name) = ws::pair(cut(&v, "url"), cut(&v, "code"), &Some(cut(&v, "name")).filter(|n| !n.is_empty()).map_or_else(sys::host, String::from)).await?;
                         return forward(&ev, json!({ "op": "paired", "url": url, "id": id, "token": token, "name": name })).await;
+                    }
+                    // The download runs beside the main loop; what it must match came over the signed-in connection.
+                    "update" => {
+                        let (tx, rx) = oneshot::channel();
+                        let _ = ev.send(Event::Ask(json!({ "op": "offer" }), tx));
+                        let o = rx.await.unwrap_or_else(|_| Err("stopping".into()))?;
+                        return tokio::task::spawn_blocking(move || sys::update(cut(&o, "url"), cut(&o, "sha"))).await.map_err(|e| e.to_string())?.map(|()| json!(true));
                     }
                     "snapshot" => {
                         if let Some(have) = v["rev"].as_u64() {

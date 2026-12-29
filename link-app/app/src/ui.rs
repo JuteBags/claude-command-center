@@ -1,5 +1,5 @@
 //! All screens. State comes from the background program as a `Snapshot`; every choice goes back to it as one request.
-use crate::{demo, theme::*};
+use crate::{demo, setup, theme::*};
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, TitleBar, WindowExt as _,
     button::{Button, ButtonVariant, ButtonVariants as _},
@@ -9,20 +9,20 @@ use gpui_kit::component::{
     radio::Radio,
     scroll::ScrollableElement as _,
     skeleton::Skeleton,
-    stepper::{Stepper, StepperItem},
     switch::Switch,
     text::TextView,
     v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use link_core::{conf::Conf, dir, ipc::{self, Msg, SharedView, Snapshot}, now_ms, projects::{self, Project}};
+use link_core::{conf::Conf, dir, ipc::{self, Msg, Request, SharedView, Snapshot}, now_ms, projects::{self, Project}};
 use serde_json::{Value, json};
 use std::{collections::BTreeSet, time::Duration};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Page {
     Now,
+    Requests,
     Projects,
     Messages,
     Settings,
@@ -39,8 +39,17 @@ pub const MODES: [(&str, &str, &str); 3] = [
     ("auto", "Auto", "Also run commands that pass Claude's safety check. Commands can reach outside the folder and use the internet."),
 ];
 const RELAY: (&str, &str) = ("Let agents write to sessions I have open", "Any open Claude session, not only shared projects. Each keeps its own permissions.");
+const OPEN: (&str, &str) = ("Let agents open new sessions without asking", "Only in shared projects, in a window you can see, with the permission chosen above. Off: each one waits for your yes under Requests.");
 const TELLS: &str = "Your CCC gets each project's name, folder, the start of its CLAUDE.md or README, and recent session names. Agents there can ask about anything in the folder and those sessions.";
 
+#[derive(Clone, Default, Debug)]
+pub struct Setup {
+    pub remove: bool,
+    pub found: setup::Found,
+    pub working: bool,
+    /// Finished, with a note if something is left to do.
+    pub done: Option<Option<String>>,
+}
 pub struct Link {
     pub demo: Option<String>,
     pub s: Option<Snapshot>,
@@ -55,6 +64,9 @@ pub struct Link {
     pub picked: BTreeSet<String>,
     pub mode: String,
     pub relay: bool,
+    pub open_new: bool,
+    /// Installing or removing instead of the usual window.
+    pub setup: Option<Setup>,
     pub open: BTreeSet<String>,
     pub message: Option<String>,
     pub filter: Filter,
@@ -105,7 +117,7 @@ fn title(t: impl Into<SharedString>) -> Div {
     div().text_size(px(20.)).line_height(px(26.)).font_weight(FontWeight::SEMIBOLD).child(t.into())
 }
 fn head(t: impl Into<SharedString>) -> Div {
-    div().pt(px(12.)).pb(px(4.)).text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).text_color(c(SOFT)).child(t.into())
+    div().pt(px(20.)).pb(px(4.)).text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).text_color(c(TEXT)).child(t.into())
 }
 /// A dot and a word: never colour alone.
 fn state(color: u32, word: impl Into<SharedString>) -> Div {
@@ -119,6 +131,9 @@ fn live(l: &str) -> Div {
     }
 }
 fn sent_state(m: &Msg) -> Div {
+    if m.state == "answered" && !m.denied.is_empty() {
+        return state(NEED, "part refused");
+    }
     match m.state.as_str() {
         "waiting" => state(OUTLINE, "waiting"),
         "working" => state(WORK, "working"),
@@ -142,7 +157,7 @@ fn banner(color: u32, t: impl Into<SharedString>) -> Div {
 }
 
 impl Link {
-    pub fn new(demo: Option<String>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(demo: Option<String>, start: Option<&str>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let url = cx.new(|cx| InputState::new(window, cx).placeholder("https://…"));
         let code = cx.new(|cx| InputState::new(window, cx).placeholder("XXXX-XXXX"));
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search folders"));
@@ -160,11 +175,12 @@ impl Link {
             }),
         ];
         let mut t = Self {
-            s: None, down: false, page: Page::Now, step: None, picking: false, found: None, picked: BTreeSet::new(), mode: "default".into(), relay: false, open: BTreeSet::new(), message: None,
+            s: None, down: false, page: Page::Now, step: None, picking: false, found: None, picked: BTreeSet::new(), mode: "default".into(), relay: false, open_new: false, setup: start.map(|x| Setup { remove: x == "uninstall", found: setup::found(), ..Default::default() }), open: BTreeSet::new(), message: None,
             filter: Filter::All, log: None, busy: false, error: None, url, code, search, sent: vec![], focus: cx.focus_handle(), seen: String::new(), _subs: subs, demo,
         };
         match t.demo.clone() {
             Some(d) => t.show_demo(&d, window, cx),
+            None if t.setup.is_some() => {}
             None => t.follow(cx),
         }
         t
@@ -178,8 +194,18 @@ impl Link {
                 self.found = Some(demo::candidates());
                 self.picked.extend([r"D:\projects\market-bot".to_string(), r"C:\Users\me\code\shop-app".to_string()]);
             }
+            "setup" => self.setup = Some(Setup { found: setup::Found { any: true, app: false, script: true, name: "work-laptop".into(), projects: 17 }, ..Default::default() }),
+            "setup-new" => self.setup = Some(Setup::default()),
+            "setup-app" => self.setup = Some(Setup { found: setup::Found { any: true, app: true, script: false, name: "work-laptop".into(), projects: 2 }, ..Default::default() }),
+            "uninstall" => self.setup = Some(Setup { remove: true, found: setup::Found { any: true, app: true, script: false, name: "work-laptop".into(), projects: 2 }, ..Default::default() }),
+            "requests" => self.page = Page::Requests,
             "projects" => (self.page, _) = (Page::Projects, self.open.extend(["shop-app".to_string(), "notes".into()])),
             "messages" => (self.page, self.message) = (Page::Messages, Some("m2".into())),
+            "ask" => {
+                self.show_demo("choose", window, cx);
+                cx.on_next_frame(window, |t, window, cx| t.chosen(window, cx));
+            }
+            "log" => (self.page, self.log) = (Page::Settings, Some("2026-01-05T09:00:00Z CCC Link 3.0.0: Claude 2.1.358 (Claude Code), mode default, sharing shop-app\n2026-01-05T09:00:01Z connected as work-laptop\n2026-01-05T09:12:40Z Vm-Manager -> shop-app: working\n2026-01-05T09:13:05Z shop-app: answered".into())),
             "settings" => self.page = Page::Settings,
             "loading" => self.s = None,
             "stopped" => (self.s, self.down) = (None, true),
@@ -239,7 +265,8 @@ impl Link {
         let (me, text, yes) = (cx.weak_entity(), text.into(), std::rc::Rc::new(yes));
         window.open_alert_dialog(cx, move |d, _, _| {
             let (me, yes) = (me.clone(), yes.clone());
-            d.confirm().title(title).description(div().whitespace_normal().child(text.clone())).ok_text(ok).cancel_text("Cancel").ok_variant(if danger { ButtonVariant::Danger } else { ButtonVariant::Primary }).on_ok(move |_, window, cx| {
+            d.confirm().title(title).description(div().whitespace_normal().child(text.clone())).ok_text(ok).cancel_text("Cancel").ok_variant(if danger { ButtonVariant::Danger } else { ButtonVariant::Secondary }) // not Primary: it would take the focus, and Enter would say yes
+            .on_ok(move |_, window, cx| {
                 let _ = me.update(cx, |t, cx| yes(t, window, cx));
                 true
             })
@@ -258,7 +285,7 @@ impl Link {
                 t.step = Some(1);
                 t.look(cx);
             }
-            Ok(_) => {}
+            Ok(_) => t.step = None,
             Err(e) => t.error = Some(if e.contains("not right") || e.contains("no code") { "That code didn't work. Make a new one in CCC.".into() } else { e }),
         });
     }
@@ -340,7 +367,7 @@ impl Link {
     }
     pub fn start_sharing(&mut self, cx: &mut Context<Self>) {
         let f: Vec<_> = self.picked.iter().cloned().collect();
-        let v = json!({ "op": "set", "folders": f, "mode": self.mode, "relay": self.relay });
+        let v = json!({ "op": "set", "folders": f, "mode": self.mode, "relay": self.relay, "open": self.open_new });
         self.act(v, cx, |t, r, cx| if r.is_ok() {
             (t.step, t.page) = (None, Page::Now);
             t.send(json!({ "op": "skill" }), cx);
@@ -399,23 +426,23 @@ impl Link {
 
     // ---------- first run ----------
     fn first_run(&mut self, step: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let steps = Stepper::new("steps").selected_index(step).disabled(true).items(["Connect", "Projects", "Permissions"].map(|t| StepperItem::new().child(t)));
+        let steps = soft(format!("Step {} of 3 · {}", step + 1, ["Connect", "Projects", "Permissions"][step]));
         let body = match step {
             0 => self.connect_form(cx).into_any_element(),
             1 => self.picker(window, cx).into_any_element(),
             _ => {
-                let (mode, relay) = (self.mode.clone(), self.relay);
+                let (mode, relay, open) = (self.mode.clone(), self.relay, self.open_new);
                 v_flex()
                     .flex_1().min_h_0().gap(px(8.))
                     .child(title("What may Claude do here?"))
-                    .child(div().flex_1().min_h_0().overflow_y_scrollbar().child(self.permissions(&mode, relay, cx)))
+                    .child(div().flex_1().min_h_0().overflow_y_scrollbar().child(self.permissions(&mode, relay, open, cx)))
                     .child(soft("Start sharing also starts CCC Link when you sign in, and adds a small skill so Claude here can write to your CCC's agents."))
                     .child(self.bad())
                     .child(h_flex().gap(px(8.)).justify_end().pt(px(8.)).child(Button::new("back").label("Back").on_click(cx.listener(|t, _, _, cx| { t.step = Some(1); cx.notify() }))).child(Button::new("start").primary().label("Start sharing").loading(self.busy).on_click(cx.listener(|t, _, _, cx| t.start_sharing(cx)))))
                     .into_any_element()
             }
         };
-        v_flex().flex_1().min_h_0().items_center().child(v_flex().size_full().max_w(px(620.)).p(px(24.)).gap(px(24.)).child(steps).child(body)).into_any_element()
+        v_flex().flex_1().min_h_0().items_center().child(v_flex().size_full().max_w(px(620.)).p(px(24.)).gap(px(12.)).child(steps).child(body)).into_any_element()
     }
     fn bad(&self) -> Div {
         div().when_some(self.error.clone(), |d, e| d.child(h_flex().gap(px(6.)).child(Icon::new(IconName::CircleAlert).size(px(14.)).text_color(c(BAD))).child(div().flex_1().min_w_0().text_size(px(12.)).child(e))))
@@ -430,7 +457,7 @@ impl Link {
             .child(field("Code", &self.code))
             .child(soft("In CCC, open Settings, then Computers, and choose Pair a computer. The code works once, for 10 minutes. Pairing shares nothing yet."))
             .child(self.bad())
-            .child(h_flex().justify_end().child(Button::new("connect").primary().label("Connect").loading(self.busy).on_click(cx.listener(|t, _, window, cx| t.connect(window, cx)))))
+            .child(h_flex().gap(px(8.)).justify_end().when(again, |d| d.child(Button::new("notnow").label("Cancel").on_click(cx.listener(|t, _, _, cx| { (t.step, t.error) = (None, None); cx.notify() })))).child(Button::new("connect").primary().label("Connect").loading(self.busy).on_click(cx.listener(|t, _, window, cx| t.connect(window, cx)))))
     }
     /// Which folders to share: first run, and later from Projects.
     fn picker(&mut self, _: &mut Window, cx: &mut Context<Self>) -> Div {
@@ -446,10 +473,11 @@ impl Link {
                     row()
                         .id(SharedString::from(format!("row-{f}")))
                         .items_start()
+                        .px(px(8.))
                         .cursor_pointer()
                         .hover(|s| s.bg(c(HOVER)))
                         .on_click(cx.listener(move |t, _, _, cx| t.tick(&f2, cx)))
-                        .child(div().pt(px(2.)).pl(px(4.)).child(Checkbox::new(SharedString::from(format!("pick-{f}"))).accessibility_label(format!("Share {f}")).checked(on).on_change({ let f = f.clone(); cx.listener(move |t, _, _, cx| { cx.stop_propagation(); t.tick(&f, cx) }) })))
+                        .child(div().pt(px(4.)).child(Checkbox::new(SharedString::from(format!("pick-{f}"))).accessibility_label(format!("Share {f}")).checked(on).on_change({ let f = f.clone(); cx.listener(move |t, _, _, cx| { cx.stop_propagation(); t.tick(&f, cx) }) })))
                         .child(v_flex().flex_1().min_w_0().gap(px(2.)).child(h_flex().gap(px(8.)).child(div().flex_1().min_w_0().truncate().child(last(&f))).child(soft(if p.at == 0 { String::new() } else { format!("{} · {}", many(p.sessions.len(), "session"), when(p.at)) }).flex_none())).child(path(&f)).children(p.warnings.iter().map(|w| caution(warning(w)))))
                 }))
                 .into_any_element(),
@@ -477,11 +505,11 @@ impl Link {
         }
         cx.notify();
     }
-    fn permissions(&self, mode: &str, relay: bool, cx: &mut Context<Self>) -> Div {
+    fn permissions(&self, mode: &str, relay: bool, open: bool, cx: &mut Context<Self>) -> Div {
         v_flex()
             .child(head("When an agent writes to a shared project, Claude may"))
             .children(MODES.map(|(id, name, what)| {
-                row().items_start().child(div().pt(px(2.)).child(Radio::new(id).accessibility_label(name).checked(mode == id).on_change(cx.listener(move |t, _, window, cx| t.choose_mode(id, window, cx))))).child(
+                row().items_start().child(div().pt(px(4.)).child(Radio::new(id).accessibility_label(name).checked(mode == id).on_change(cx.listener(move |t, _, window, cx| t.choose_mode(id, window, cx))))).child(
                     v_flex().id(SharedString::from(format!("m-{id}"))).flex_1().min_w_0().gap(px(2.)).cursor_pointer().on_click(cx.listener(move |t, _, window, cx| t.choose_mode(id, window, cx))).child(name).child(soft(what)).when(id == "auto" && mode == "auto" && self.trading(), |d| d.child(caution(warning(projects::TRADING)))),
                 )
             }))
@@ -493,6 +521,15 @@ impl Link {
                 } else {
                     if let (Some(_), Some(s)) = (&t.demo, &mut t.s) { s.relay = *on; }
                     t.send(json!({ "op": "set", "relay": on }), cx);
+                }
+                cx.notify();
+            }))))
+            .child(row().child(v_flex().flex_1().min_w_0().gap(px(2.)).child(OPEN.0).child(soft(OPEN.1))).child(Switch::new("open-new").accessibility_label(OPEN.0).checked(open).on_change(cx.listener(|t, on: &bool, _, cx| {
+                if t.step.is_some() {
+                    t.open_new = *on;
+                } else {
+                    if let (Some(_), Some(s)) = (&t.demo, &mut t.s) { s.open = *on; }
+                    t.send(json!({ "op": "set", "open": on }), cx);
                 }
                 cx.notify();
             }))))
@@ -538,8 +575,9 @@ impl Link {
         let mut open: Vec<_> = s.projects.iter().flat_map(|p| p.sessions.iter().filter_map(|x| Some((x.live.clone()?, x.title.clone(), p.name.clone())))).collect();
         open.sort_by_key(|x| match x.0.as_str() { "waiting" => 0, "busy" => 1, _ => 2 });
         v_flex()
-            .child(h_flex().flex_wrap().gap(px(12.)).child(v_flex().flex_1().min_w(px(180.)).gap(px(4.)).child(self.status(s)).child(soft(format!("{} · {} shared", mode_name(&s.mode), many(shared, "project"))))).when(s.state != "paused", |d| d.child(Button::new("pause").icon(IconName::Pause).label("Pause").on_click(cx.listener(|t, _, window, cx| t.pause(window, cx))))))
+            .child(h_flex().flex_wrap().gap(px(12.)).child(v_flex().flex_1().min_w(px(180.)).gap(px(4.)).child(self.status(s)).child(soft(format!("{} · {} shared", mode_name(&s.mode), many(shared, "project"))))).when(s.state != "paused" && s.state != "refused", |d| d.child(Button::new("pause").icon(IconName::Pause).label("Pause").on_click(cx.listener(|t, _, window, cx| t.pause(window, cx))))))
             .when(s.mode == "auto", |d| d.child(caution("Auto is on: agents can run commands here.").pt(px(12.))))
+            .when(!s.requests.is_empty(), |d| d.child(banner(NEED, if s.requests.len() == 1 { "An agent asks for your yes.".to_string() } else { format!("Agents ask for your yes on {} things.", s.requests.len()) }).mt(px(12.)).child(Button::new("look").small().primary().label("Look").on_click(cx.listener(|t, _, _, cx| t.go(Page::Requests, cx))))))
             .child(head("Open now"))
             .children(open.iter().map(|(l, t, p)| row().child(div().flex_1().min_w_0().truncate().child(t.clone())).child(soft(p.clone()).flex_none().max_w(px(160.)).truncate()).child(live(l).w(px(84.)))))
             .when(open.is_empty(), |d| d.child(soft("No Claude session is open in a shared project.")))
@@ -548,6 +586,82 @@ impl Link {
             .child(head("Latest messages"))
             .children(s.messages.iter().take(5).map(|m| self.line(m, false, cx)))
             .when(s.messages.is_empty(), |d| d.child(soft("No messages yet.")))
+    }
+    /// What agents would like done here, shown in full before the owner decides.
+    fn requests(&self, s: &Snapshot, cx: &mut Context<Self>) -> Div {
+        v_flex().gap(px(16.)).child(title("Requests")).when(s.requests.is_empty(), |d| d.child(soft("Nothing waits for you. When an agent wants to open a session here or add a skill, it shows up on this page, and happens only if you allow it."))).children(s.requests.iter().map(|r| self.request(s, r, cx)).collect::<Vec<_>>())
+    }
+    fn request(&self, s: &Snapshot, r: &Request, cx: &mut Context<Self>) -> Div {
+        let open = r.kind == "open";
+        let fact = |k: &'static str, v: Div| h_flex().items_start().gap(px(12.)).child(soft(k).w(px(96.)).flex_none()).child(v.flex_1().min_w_0());
+        let block = |k: &'static str, t: &str| v_flex().gap(px(4.)).child(soft(k)).child(div().id(SharedString::from(format!("{k}-{}", r.id))).w_full().max_h(px(220.)).overflow_y_scroll().p(px(12.)).rounded(px(6.)).bg(c(GROUND)).child(TextView::markdown(SharedString::from(format!("t-{k}-{}", r.id)), if open { t.to_string() } else { format!("```\n{t}\n```") }).selectable(true)));
+        let decide = |id: String, yes: bool| cx.listener(move |t: &mut Self, _: &ClickEvent, _, cx| t.send(json!({ "op": "decide", "id": id, "yes": yes }), cx));
+        let trading = s.projects.iter().any(|p| p.folder == r.folder && p.warnings.iter().any(|w| w == projects::TRADING));
+        v_flex().w_full().gap(px(12.)).p(px(16.)).rounded(px(10.)).bg(c(SURFACE)).border_1().border_color(c(LINE))
+            .child(h_flex().gap(px(12.)).child(div().flex_1().min_w_0().font_weight(FontWeight::SEMIBOLD).child(if open { format!("{} wants to open a Claude session", r.from) } else { format!("{} wants to add a skill for Claude", r.from) })).child(soft(when(r.at)).flex_none()))
+            .child(fact("Name", div().child(r.name.clone())))
+            .when(open, |d| d.child(fact("Project", v_flex().child(r.project.clone()).child(path(&r.folder)))).child(fact("Claude may", v_flex().child(mode_name(&s.mode)).child(soft(MODES.iter().find(|m| m.0 == s.mode).map_or("", |m| m.2))))).child(fact("Where", div().child("In a new window you can see and close"))))
+            .when(!open, |d| d.child(fact("Reaches", div().child("Every Claude session on this computer, from the next one you open"))))
+            .when(open && s.mode == "auto" && trading, |d| d.child(caution(warning(projects::TRADING))))
+            .when(r.replaces, |d| d.child(caution("You already have a skill with this name. It would be replaced.")))
+            .when(!r.first.is_empty(), |d| d.child(block("It starts with", &r.first)))
+            .child(block(if open { "Its briefing" } else { "The skill, in full" }, &r.text))
+            .child(h_flex().gap(px(8.)).justify_end().child(Button::new(SharedString::from(format!("no-{}", r.id))).label("Decline").disabled(self.busy).on_click(decide(r.id.clone(), false))).child(Button::new(SharedString::from(format!("yes-{}", r.id))).primary().label(if open { "Open session" } else { "Add skill" }).disabled(self.busy).on_click(decide(r.id.clone(), true))))
+    }
+
+    // ---------- installing and removing ----------
+    fn setup_page(&self, x: &Setup, cx: &mut Context<Self>) -> Div {
+        let item = |t: String| h_flex().items_start().gap(px(8.)).child(div().pt(px(6.)).child(div().size(px(5.)).rounded_full().bg(c(OUTLINE)))).child(div().flex_1().min_w_0().child(t));
+        let gone = setup::list(&x.found);
+        let run = |id: &'static str, label: &'static str, fresh: bool| Button::new(id).label(label).loading(x.working).on_click(cx.listener(move |t, _, _, cx| t.run_setup(fresh, cx)));
+        let (body, foot) = if let Some(note) = &x.done {
+            (v_flex().gap(px(12.)).child(title(if x.remove { "CCC Link is removed" } else { "CCC Link is installed" })).children(note.clone().map(caution))
+                .child(soft(if x.remove { "Nothing of it is left on this computer. Your projects and Claude sessions are as they were." } else { "It is in your Start menu." })), h_flex().justify_end().child(Button::new("end").primary().label(if x.remove { "Close" } else { "Set it up" }).on_click(cx.listener(|t, _, window, cx| {
+                    if t.setup.as_ref().is_some_and(|x| !x.remove) && t.demo.is_none() {
+                        let _ = setup::start(setup::APP, &[]);
+                    }
+                    window.remove_window();
+                    cx.notify();
+                }))))
+        } else {
+            let update = !x.remove && x.found.app;
+            (v_flex().gap(px(8.))
+                .child(title(if x.remove { "Remove CCC Link?" } else { "Install CCC Link" }))
+                .child(div().text_color(c(SOFT)).child(if x.remove { "Agents on your CCC can no longer reach this computer." } else { "It lets the agents on your CCC and Claude on this computer write to each other. Nothing is shared until you choose it in the next steps." }))
+                .when(!x.remove, |d| d.child(head("Added")).child(item("The app, for you only, with an entry in the Start menu. No administrator rights".into())).child(path(&setup::place().to_string_lossy()).pl(px(13.))))
+                .when(!gone.is_empty(), |d| d.child(head(if update { "Removed if you start fresh" } else { "Removed" })).children(gone.iter().cloned().map(item)))
+                .when(x.remove, |d| d.child(item("The app and its Start menu entry".into())))
+                .child(head("Left alone")).child(item("Your projects, your Claude sessions and Claude's own settings".into())), h_flex().gap(px(8.)).justify_end()
+                    .when(x.remove, |d| d.child(Button::new("keep").label("Keep it").on_click(|_, window, _| window.remove_window())).child(run("go", "Remove", false).danger()))
+                    .when(update, |d| d.child(run("fresh", "Start fresh", true)).child(run("go", "Update, keep my settings", false).primary()))
+                    .when(!x.remove && !update, |d| d.child(run("go", if gone.is_empty() { "Install" } else { "Remove the old one and install" }, true).primary())))
+        };
+        v_flex().flex_1().min_h_0().items_center().child(v_flex().size_full().max_w(px(620.)).p(px(24.)).gap(px(12.)).child(div().flex_1().min_h_0().overflow_y_scrollbar().child(body)).child(self.bad()).child(foot))
+    }
+    pub fn run_setup(&mut self, fresh: bool, cx: &mut Context<Self>) {
+        let Some(x) = &mut self.setup else { return };
+        let remove = x.remove;
+        self.sent.push(json!({ "setup": if remove { "remove" } else { "install" }, "fresh": fresh }));
+        if self.demo.is_some() {
+            x.done = Some(None);
+            return cx.notify();
+        }
+        (x.working, self.error) = (true, None);
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let r = cx.background_spawn(async move { if remove { Ok(setup::remove()) } else { setup::install(fresh) } }).await;
+            let _ = this.update(cx, |t, cx| {
+                if let Some(x) = &mut t.setup {
+                    x.working = false;
+                    match r {
+                        Ok(n) => x.done = Some(n),
+                        Err(e) => t.error = Some(e),
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
     fn share_button(&self, cx: &mut Context<Self>) -> Button {
         Button::new("share").small().icon(IconName::Plus).label("Share a project").on_click(cx.listener(|t, _, _, cx| {
@@ -558,7 +672,7 @@ impl Link {
     }
     fn line(&self, m: &Msg, on: bool, cx: &mut Context<Self>) -> Stateful<Div> {
         let id = m.id.clone();
-        row().id(SharedString::from(format!("msg-{id}"))).tab_index(0).focus_visible(|s| s.border_color(c(PRIMARY))).role(Role::Button).aria_label(format!("{} to {}, {}", m.from, m.to, m.state)).cursor_pointer().px(px(8.)).when(on, |d| d.bg(c(RAISED))).hover(|s| s.bg(c(HOVER))).on_click(cx.listener(move |t, _, _, cx| {
+        row().id(SharedString::from(format!("msg-{id}"))).tab_index(0).focus_visible(|s| s.border_color(c(PRIMARY))).role(Role::Button).aria_label(format!("{} to {}, {}", m.from, m.to, m.state)).cursor_pointer().px(px(8.)).when(self.page == Page::Now, |d| d.mx(px(-8.)).w_auto()).when(on, |d| d.bg(c(RAISED))).hover(|s| s.bg(c(HOVER))).on_click(cx.listener(move |t, _, _, cx| {
             (t.page, t.message) = (Page::Messages, Some(id.clone()));
             cx.notify();
         })).child(v_flex().flex_1().min_w_0().gap(px(2.)).child(div().truncate().child(format!("{} → {}", m.from, m.to))).child(soft(m.text.lines().next().unwrap_or("").to_string()).truncate()))
@@ -570,7 +684,7 @@ impl Link {
         v_flex()
             .border_b_1().border_color(c(LINE))
             .child(
-                row().border_color(c(LINE).opacity(0.)).id(SharedString::from(format!("p-{key}"))).tab_index(0).focus_visible(|s| s.border_color(c(PRIMARY))).role(Role::Button).aria_label(p.name.clone()).aria_expanded(open).cursor_pointer().hover(|s| s.bg(c(HOVER)))
+                row().border_color(c(LINE).opacity(0.)).id(SharedString::from(format!("p-{key}"))).tab_index(0).focus_visible(|s| s.border_color(c(PRIMARY))).role(Role::Button).aria_label(p.name.clone()).aria_expanded(open).px(px(8.)).mx(px(-8.)).w_auto().cursor_pointer().hover(|s| s.bg(c(HOVER)))
                     .on_click(cx.listener(move |t, _, _, cx| { if !t.open.remove(&key) { t.open.insert(key.clone()); } cx.notify() }))
                     .child(Icon::new(if open { IconName::ChevronDown } else { IconName::ChevronRight }).size(px(16.)).text_color(c(SOFT)))
                     .child(div().flex_1().min_w_0().truncate().child(p.name.clone()))
@@ -605,7 +719,7 @@ impl Link {
             .child(h_flex().flex_wrap().gap(px(12.)).child(div().flex_1().min_w(px(140.)).font_weight(FontWeight::SEMIBOLD).child(format!("{} → {}", m.from, m.to))).child(soft(when(m.at))).child(sent_state(m)))
             .child(block(if m.dir == "in" { "From your CCC" } else { "From this computer" }, "t", &m.text))
             .when(!m.reply.is_empty(), |d| d.child(block(if m.state == "failed" { "What went wrong" } else { "Answer" }, "r", &m.reply)))
-            .when(!m.denied.is_empty(), |d| d.child(v_flex().gap(px(4.)).child(soft("Refused here")).children(m.denied.split("; ").map(|x| h_flex().items_start().gap(px(8.)).child(div().pt(px(3.)).child(Icon::new(IconName::CircleX).size(px(14.)).text_color(c(BAD)))).child(path(x).whitespace_normal())))))
+            .when(!m.denied.is_empty(), |d| d.child(v_flex().gap(px(4.)).child(soft("Refused here")).child(h_flex().items_start().gap(px(8.)).child(div().pt(px(3.)).child(Icon::new(IconName::CircleX).size(px(14.)).text_color(c(BAD)))).child(path(&m.denied).whitespace_normal()))))
     }
     fn messages(&self, s: &Snapshot, wide: f32, cx: &mut Context<Self>) -> AnyElement {
         let list: Vec<_> = s.messages.iter().filter(|m| match self.filter { Filter::All => true, Filter::Failed => m.state == "failed", Filter::Refused => !m.denied.is_empty() }).collect();
@@ -635,7 +749,7 @@ impl Link {
         }
         v_flex()
             .child(title("Settings"))
-            .child(self.permissions(&s.mode, s.relay, cx))
+            .child(self.permissions(&s.mode, s.relay, s.open, cx))
             .child(head("This computer"))
             .child(row().child(v_flex().flex_1().min_w_0().gap(px(2.)).child("Start when I sign in").child(soft("Only the small background program starts, not this window."))).child(Switch::new("autostart").accessibility_label("Start when I sign in").checked(s.autostart).on_change(cx.listener(|t, on: &bool, _, cx| {
                 if let (Some(_), Some(s)) = (&t.demo, &mut t.s) { s.autostart = *on; }
@@ -650,6 +764,10 @@ impl Link {
             .child(row().child(v_flex().flex_1().min_w_0().gap(px(2.)).child("Message history").child(soft("The last 200 messages, kept on this computer only."))).child(Button::new("clear").small().label("Clear").disabled(s.messages.is_empty()).on_click(cx.listener(|t, _, window, cx| t.confirm("Clear the message history?", "The list on this computer is emptied. CCC keeps its own.", "Clear", false, window, cx, |t, _, cx| t.send(json!({ "op": "clear" }), cx))))))
             .child(row().child(v_flex().flex_1().min_w_0().gap(px(2.)).child(format!("{} at {}", s.name, s.url.trim_start_matches("https://"))).child(soft(format!("CCC Link {} · Claude {}", s.version, s.claude.as_deref().unwrap_or("not found"))))).when_some(s.update.clone(), |d, v| d.child(Button::new("update").small().primary().label(format!("Update to {v}")).on_click(cx.listener(|t, _, _, cx| t.send(json!({ "op": "update" }), cx)))))
                 .child(Button::new("bye").small().danger().label("Disconnect").on_click(cx.listener(|t, _, window, cx| t.confirm("Disconnect this computer?", "Agents on your CCC can no longer reach it, and work in progress stops. To come back, pair it again with a new code.", "Disconnect", true, window, cx, |t, _, cx| t.send(json!({ "op": "forget" }), cx))))))
+            .child(row().child(v_flex().flex_1().min_w_0().gap(px(2.)).child("Remove CCC Link").child(soft("Takes the app and its settings off this computer. You see what goes before it does."))).child(Button::new("remove").small().label("Remove…").on_click(cx.listener(|t, _, _, cx| {
+                t.setup = Some(Setup { remove: true, found: setup::found(), ..Default::default() });
+                cx.notify();
+            }))))
             .child(self.bad().pt(px(8.)))
     }
 
@@ -657,6 +775,7 @@ impl Link {
         let n = |x: usize| if x == 0 { String::new() } else { x.to_string() };
         let items = [
             (Page::Now, "Now", IconName::LayoutDashboard, String::new()),
+            (Page::Requests, "Requests", IconName::Bell, n(s.requests.len())),
             (Page::Projects, "Projects", IconName::Folder, n(s.projects.iter().filter(|p| p.blocked.is_none()).count())),
             (Page::Messages, "Messages", IconName::Inbox, n(s.messages.iter().filter(|m| ["working", "waiting"].contains(&m.state.as_str())).count())),
             (Page::Settings, "Settings", IconName::Settings, String::new()),
@@ -669,9 +788,9 @@ impl Link {
         }))
     }
     fn keys(&mut self, k: &Keystroke, window: &mut Window, cx: &mut Context<Self>) {
-        if k.modifiers.control && self.step.is_none() && self.s.as_ref().is_some_and(|s| s.state != "unpaired") {
-            let p = match k.key.as_str() { "1" => Page::Now, "2" => Page::Projects, "3" => Page::Messages, "4" => Page::Settings, _ => Page::Now };
-            if ["1", "2", "3", "4"].contains(&k.key.as_str()) {
+        if k.modifiers.control && self.step.is_none() && self.setup.is_none() && self.s.as_ref().is_some_and(|s| s.state != "unpaired") {
+            let p = match k.key.as_str() { "1" => Page::Now, "2" => Page::Requests, "3" => Page::Projects, "4" => Page::Messages, "5" => Page::Settings, _ => Page::Now };
+            if ["1", "2", "3", "4", "5"].contains(&k.key.as_str()) {
                 self.go(p, cx);
             }
         }
@@ -698,7 +817,9 @@ impl Render for Link {
             self.seen = now;
             self.focus.focus(window, cx);
         }
-        let body = if self.down {
+        let body = if let Some(x) = self.setup.clone() {
+            self.setup_page(&x, cx).into_any_element()
+        } else if self.down {
             v_flex().flex_1().p(px(24.)).child(banner(BAD, "The connection isn't running.").child(Button::new("startd").small().label("Start it").on_click(|_, _, _| start_background()))).into_any_element()
         } else if let Some(s) = self.s.clone() {
             if s.state == "unpaired" && self.step.is_none() {
@@ -706,12 +827,15 @@ impl Render for Link {
             } else if let Some(n) = self.step {
                 self.first_run(n, window, cx)
             } else {
-                let b = self.banners(&s, cx);
+                let mut b = self.banners(&s, cx);
+                if let Some(e) = self.error.clone().filter(|_| self.page != Page::Settings && !self.picking) {
+                    b.push(banner(BAD, e));
+                }
                 let page = match self.page {
                     Page::Messages => self.messages(&s, wide, cx),
                     Page::Projects if self.picking => v_flex().size_full().p(px(24.)).child(self.projects(&s, window, cx)).into_any_element(),
                     p => {
-                        let inner = match p { Page::Now => self.now(&s, cx), Page::Projects => self.projects(&s, window, cx), _ => self.settings(&s, cx) };
+                        let inner = match p { Page::Now => self.now(&s, cx), Page::Requests => self.requests(&s, cx), Page::Projects => self.projects(&s, window, cx), _ => self.settings(&s, cx) };
                         div().size_full().overflow_y_scrollbar().child(inner.p(px(24.)).max_w(px(760.))).into_any_element()
                     }
                 };

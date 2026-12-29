@@ -24,6 +24,7 @@ pub const BAD: u32 = 0xff7a70;
 pub fn apply(cx: &mut App) {
     Theme::change(ThemeMode::Dark, None, cx);
     Theme::update(cx, |t| {
+        t.scrollbar_mode = gpui_kit::component::scroll::ScrollbarMode::Always; // so it shows that there is more
         if cfg!(windows) {
             t.font_family = "Segoe UI".into();
             t.mono_font_family = "Cascadia Mono".into();

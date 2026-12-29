@@ -69,6 +69,50 @@ pub fn write_skill() -> std::io::Result<()> {
     fs::write(d.join("SKILL.md"), format!(include_str!("skill.md"), me = me()))
 }
 
+/// A name that is also a file name and a word on a command line.
+pub fn plain(n: &str) -> bool {
+    n.len() > 1 && n.len() <= 40 && !n.starts_with('-') && n.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+pub fn skill_file(name: &str) -> PathBuf {
+    claude_dir().join("skills").join(name).join("SKILL.md")
+}
+/// Open a Claude session the owner can see, in a shared project. The box's words go into a file, never on the command line.
+pub fn open(c: &Conf, r: &link_core::ipc::Request) -> Result<String, String> {
+    let bin = sys::find_claude(c).ok_or("Claude Code was not found on this computer")?;
+    let p = c.sharing().into_iter().find(|p| p.name.eq_ignore_ascii_case(&r.project)).ok_or("that project is no longer shared")?;
+    if !plain(&r.name) || !Path::new(&p.folder).is_dir() {
+        return Err("that name or folder can't be used".into());
+    }
+    let d = dir().join("agents");
+    let f = d.join(format!("{}.md", r.name));
+    let first = if r.first.trim().is_empty() { "Say in a line what you are here for, then wait." } else { &r.first };
+    fs::create_dir_all(&d).and_then(|()| fs::write(&f, format!("{}\n\n## Start with this\n{first}\n", r.text))).map_err(|e| e.to_string())?;
+    let mut x = std::process::Command::new(bin);
+    x.args(["--name", &r.name, "--append-system-prompt-file"]).arg(&f);
+    if c.mode != "default" && MODES.contains(&c.mode.as_str()) {
+        x.args(["--permission-mode", &c.mode]);
+    }
+    x.arg("Do what your briefing says to start with.").current_dir(&p.folder);
+    for k in ["CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_SESSION_ID"] {
+        x.env_remove(k);
+    }
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut x, 0x10); // a console window of its own
+    #[cfg(not(windows))]
+    x.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    let mut child = x.spawn().map_err(|e| format!("could not start Claude: {e}"))?;
+    std::thread::spawn(move || child.wait());
+    Ok(format!("Opened \"{}\" in {}, in a window the owner can see. It appears among the open sessions in a moment.", r.name, p.name))
+}
+pub fn add_skill(r: &link_core::ipc::Request) -> Result<String, String> {
+    if !plain(&r.name) || r.name == "ccc-link" {
+        return Err("that name can't be used".into());
+    }
+    let f = skill_file(&r.name);
+    fs::create_dir_all(f.parent().unwrap_or(Path::new("."))).and_then(|()| fs::write(&f, &r.text)).map_err(|e| e.to_string())?;
+    Ok(format!("Added the skill \"{}\". Sessions opened from now on have it.", r.name))
+}
+
 pub async fn run(c: Conf, i: Info, a: Agent, from: String, text: String, pid: impl FnOnce(u32)) -> Outcome {
     let Some(bin) = sys::find_claude(&c) else { return Outcome::fail("Claude Code was not found on this computer") };
     let mode = if a.relay || !MODES.contains(&c.mode.as_str()) { "default" } else { &c.mode };

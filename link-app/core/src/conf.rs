@@ -22,6 +22,8 @@ pub struct Conf {
     pub mode: String,
     /// Agents on the box may write to any Claude session open here.
     pub relay: bool,
+    /// Agents may open new sessions in shared projects without a click here each time.
+    pub open: bool,
     pub paused: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub claude: Option<String>,

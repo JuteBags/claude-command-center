@@ -100,6 +100,12 @@ pub async fn main(a: Vec<String>) -> Result<(), String> {
             set(&json!({ "relay": yes(a.get(1).map_or("", String::as_str))? }))?;
             println!("Saved.");
         }
+        // Setup and uninstall use this: the box forgets this computer, and any other CCC Link here loses its connection.
+        "leave" => {
+            hello()?;
+            ws::once(&c.url, ws::auth(&c, "daemon"), Some(json!({ "t": "leave" })), "never", 8000).await.or_else(|e| if e.contains("closed before") { Ok(json!(0)) } else { Err(e) })?;
+            println!("The box no longer lists this computer.");
+        }
         "skill" => {
             crate::claude::write_skill().map_err(|e| e.to_string())?;
             println!("Saved.");

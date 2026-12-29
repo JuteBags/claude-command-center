@@ -2,6 +2,7 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 extern crate gpui_kit as gpui;
 mod demo;
+mod setup;
 mod theme;
 mod ui;
 #[cfg(test)]
@@ -13,6 +14,10 @@ use gpui_kit::*;
 fn main() {
     let a: Vec<String> = std::env::args().collect();
     let demo = a.iter().position(|x| x == "--demo").map(|i| a.get(i + 1).cloned().unwrap_or_default());
+    if demo.is_none() && setup::quietly(&a) {
+        return;
+    }
+    let start = if a.iter().any(|x| x == "--uninstall") { Some("uninstall") } else if demo.is_none() && setup::is_setup() { Some("install") } else { None };
     gpui_kit::application().with_assets(gpui_kit::assets::Assets).run(move |cx| {
         gpui_kit::init(cx);
         theme::apply(cx);
@@ -27,7 +32,7 @@ fn main() {
         };
         gpui_kit::open_window(o, cx, move |window, cx| {
             window.set_window_title("CCC Link");
-            cx.new(|cx| ui::Link::new(demo.clone(), window, cx))
+            cx.new(|cx| ui::Link::new(demo.clone(), start, window, cx))
         })
         .detach_and_log_err(cx);
         cx.activate(true);

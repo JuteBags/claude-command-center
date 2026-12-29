@@ -15,13 +15,13 @@ public class W {
 New-Item -ItemType Directory -Force $out | Out-Null
 $bad = 0
 foreach ($size in '900x640', '640x480') {
-  foreach ($s in 'connect','choose','permissions','now','projects','messages','settings','offline','paused','refused','noclaude','auto','empty','loading','stopped') {
+  foreach ($s in 'connect','choose','permissions','now','projects','messages','settings','offline','paused','refused','noclaude','auto','empty','loading','stopped','ask','log','setup','setup-new','uninstall','requests') {
     if ($size -eq '640x480' -and $s -in 'paused','refused','auto','loading','stopped') { continue }
-    $env:CCC_LINK_SIZE = $size
+    $env:CCC_LINK_SIZE = if ($s -in 'settings', 'requests' -and $size -eq '900x640') { '900x730' } else { $size }
     $p = Start-Process $exe -ArgumentList '--demo', $s -PassThru
     for ($i = 0; $i -lt 60 -and -not $p.HasExited -and $p.MainWindowHandle -eq 0; $i++) { Start-Sleep -Milliseconds 100; $p.Refresh() }
     if ($p.HasExited -or $p.MainWindowHandle -eq 0) { "NO WINDOW: $s"; $bad++; continue }
-    [void][W]::SetWindowPos($p.MainWindowHandle, [IntPtr]::Zero, 20, 20, 0, 0, 1); [void][W]::SetForegroundWindow($p.MainWindowHandle)
+    [void][W]::SetWindowPos($p.MainWindowHandle, [IntPtr]::Zero, 4, 4, 0, 0, 1); [void][W]::SetForegroundWindow($p.MainWindowHandle)
     Start-Sleep -Milliseconds 900
     $r = New-Object W+R; [void][W]::DwmGetWindowAttribute($p.MainWindowHandle, 9, [ref]$r, 16)
     $b = New-Object System.Drawing.Bitmap ($r.Rt - $r.L), ($r.B - $r.T)

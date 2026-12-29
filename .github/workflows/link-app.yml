@@ -43,12 +43,15 @@ jobs:
           key: link-app-${{ hashFiles('link-app/Cargo.lock') }}
           restore-keys: link-app-
       - run: rustup toolchain install stable --profile minimal
-      - run: cargo build --release --locked
+      - run: cargo build --release --locked -p ccc-link
         working-directory: link-app
+      - run: cargo build --release --locked -p ccc-link-app --features ccc-link-app/setup
+        working-directory: link-app
+        env: { CCC_LINK_BINS: '${{ github.workspace }}/link-app/target/release' }
       - name: The program, end to end
         env: { LINK_BIN: link-app/target/release/ccc-link.exe }
         run: node scripts/link-test.mjs
-      - name: The installer
+      - name: The setup program
         if: always()
         run: node scripts/link-app-test.mjs link-app/target/release
       - name: Every screen

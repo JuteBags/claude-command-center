@@ -9,6 +9,14 @@ link-core = { path = "../core" }
 gpui-kit = "1.2"
 serde_json = "1"
 
+[features]
+# The setup program: carries the other two (built before it, in the folder CCC_LINK_BINS names).
+setup = []
+
+[target.'cfg(windows)'.dependencies]
+winreg = "0.56"
+mslnk = "0.1.8"
+
 [dev-dependencies]
 gpui-kit = { version = "1.2", features = ["test-support"] }
 

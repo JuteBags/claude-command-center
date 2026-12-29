@@ -15,6 +15,7 @@ fs.mkdirSync(proj); fs.writeFileSync(path.join(proj, 'CLAUDE.md'), '# Shop\nSell
 fs.mkdirSync(path.join(claudeDir, 'projects', 'x'), { recursive: true });
 fs.writeFileSync(path.join(claudeDir, 'projects', 'x', `${OLD}.jsonl`), [{ type: 'user', cwd: proj, message: { content: 'hello' } }, { type: 'custom-title', customTitle: 'Checkout page' }].map((x) => JSON.stringify(x)).join('\n'));
 fs.writeFileSync(path.join(T, 'fake.mjs'), `const a=process.argv.slice(2);if(a[0]==='--version'){console.log('9.9.9 (Claude Code)');process.exit()}
+if(a[0]==='--name'){const f=await import('node:fs');f.writeFileSync(${JSON.stringify(path.join(T, 'opened.json'))},JSON.stringify({args:a,cwd:process.cwd(),brief:f.readFileSync(a[3],'utf8')}));process.exit()}
 let s='';for await(const d of process.stdin)s+=d;if(s.includes('SLOW'))await new Promise(r=>setTimeout(r,60000));
 console.log(JSON.stringify({type:'result',is_error:s.includes('BREAK'),result:JSON.stringify({args:a,cwd:process.cwd(),text:s}),permission_denials:s.includes('DENY')?[{tool_name:'Bash',tool_input:{command:'del x'}}]:[]}))`);
 const fake = path.join(T, WIN ? 'claude.cmd' : 'claude');
@@ -79,6 +80,21 @@ try {
     const snap = async () => (await ipc({ op: 'snapshot' })).ok, online = () => links.view().computers[0]?.online;
     check('window: a wrong key gets nothing', (await ipc({ op: 'snapshot' }, 'nope')) === null);
     let s = await snap(); check('window: state, projects and messages', s.state === 'connected' && s.projects[0].name === 'My-Shop' && s.messages.some((x) => x.denied === 'Bash: del x') && s.messages.some((x) => x.dir === 'out' && x.reply === 'fine\nthanks'), JSON.stringify(s).slice(0, 600));
+    // What needs the owner's yes: nothing happens before it, and the asking agent hears the answer.
+    const opened = () => { try { return JSON.parse(fs.readFileSync(path.join(T, 'opened.json'), 'utf8')); } catch { return null; } }, asked = async () => until(async () => (await snap()).requests[0]);
+    const q = links.request('Vm-Manager', 'lap', { kind: 'open', name: 'shop-ui-ux', project: 'My-Shop', text: 'You are "the" partner & more', first: 'Say hello' }); let w0 = await asked();
+    check('a request to open a session waits', w0?.name === 'shop-ui-ux' && w0.text.includes('& more') && !opened() && !links.message(q.id).ended, JSON.stringify(w0));
+    await ipc({ op: 'decide', id: q.id, yes: true }); let o = await until(opened);
+    check('a yes opens it, in the project, with the briefing in a file', o && real(o.cwd) === real(proj) && o.brief.includes('You are "the" partner & more') && o.brief.includes('Say hello') && !o.args.includes('--permission-mode') === (links.view().computers[0].info.mode === 'default') && !o.args.join(' ').includes('partner'), JSON.stringify(o));
+    check('and the agent hears it', /The owner allowed it/.test((await until(() => links.message(q.id).ended && links.message(q.id)))?.reply ?? ''));
+    fs.rmSync(path.join(T, 'opened.json')); const q2 = links.request('Vm-Manager', 'lap', { kind: 'open', name: 'again', project: 'My-Shop', text: 'x' }); await asked(); await ipc({ op: 'decide', id: q2.id, yes: false });
+    check('a no is a no', /said no/.test((await until(() => links.message(q2.id).ended && links.message(q2.id)))?.error ?? '') && !opened());
+    const q3 = links.request('Vm-Manager', 'lap', { kind: 'skill', name: 'ui-ux', text: 'how to review' }), sk = path.join(claudeDir, 'skills', 'ui-ux', 'SKILL.md'); await asked(); const early = fs.existsSync(sk); await ipc({ op: 'decide', id: q3.id, yes: true });
+    check('a skill is added only on a yes', !early && fs.readFileSync(sk, 'utf8') === 'how to review');
+    await ipc({ op: 'set', open: true }); links.request('Vm-Manager', 'lap', { kind: 'open', name: 'free', project: 'My-Shop', text: 'x' }); links.request('Vm-Manager', 'lap', { kind: 'skill', name: 'other', text: 'x' }); o = await until(opened); w0 = await asked();
+    check('with the switch on, sessions open at once but skills still ask', o?.args[1] === 'free' && w0?.kind === 'skill' && (await snap()).requests.length === 1); await ipc({ op: 'decide', id: w0.id, yes: false });
+    let bad = 0; for (const x of [{ kind: 'open', name: '../x', project: 'My-Shop', text: 'x' }, { kind: 'open', name: 'ok', project: 'nope', text: 'x' }, { kind: 'skill', name: 'ok', text: ' ' }]) try { links.request('Vm-Manager', 'lap', x); } catch { bad++; } try { links.request('Stranger', 'lap', { kind: 'skill', name: 'ok', text: 'x' }); } catch { bad++; }
+    check('bad requests are refused', bad === 4, bad);
     await ipc({ op: 'pause', on: true }); check('pause drops the connection', !!(await until(() => !online())) && (await snap()).state === 'paused');
     const w = links.sendOut('Vm-Manager', 'lap/my-shop', 'while paused', null); await new Promise((r) => setTimeout(r, 1500)); check('paused: the message waits', !links.message(w.id).ended);
     await ipc({ op: 'pause', on: false }); check('resume: it is answered', !!(await until(() => links.message(w.id).ended)));
