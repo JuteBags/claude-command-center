@@ -10,7 +10,7 @@ export function stateWord(s: McpServer, checking: boolean): { text: string; tone
   if (s.state === 'needs-auth') return yours(s) ? { text: 'Sign in', tone: 'need' } : { text: 'Not connected', tone: '' };
   if (s.state === 'connected') return { text: 'Connected', tone: 'ok' };
   if (s.state === 'failed') return { text: 'Not working', tone: '' };
-  if (s.state === 'pending') return { text: 'Not approved', tone: '' };
+  if (s.state === 'pending') return { text: 'Connecting', tone: '' };
   return { text: checking ? 'Checking' : 'After a restart', tone: '' };
 }
 const RANK: Record<McpServer['state'], number> = { 'needs-auth': 0, failed: 1, pending: 2, unknown: 3, connected: 4, off: 5 };

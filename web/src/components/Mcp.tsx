@@ -134,7 +134,7 @@ function Restart({ agent, busy, act }: { agent: AgentView; busy: boolean; act: (
 function One({ s, agent, checking, login, other, busy, act, onGone }: { s: McpServer; agent: AgentView; checking: boolean; login: NonNullable<McpView['login']> | null; other: boolean; busy: boolean; act: (w: What, b?: Record<string, unknown>) => Promise<boolean>; onGone: () => void }) {
   const [sure, setSure] = useState(false);
   const w = stateWord(s, checking);
-  const say = s.on && s.state === 'failed' ? s.error ?? 'It didn’t answer.' : s.on && s.state === 'pending' ? 'This project asks for it, and it isn’t approved yet. Approve it in Terminal with /mcp.' : null;
+  const say = s.on && s.state === 'failed' ? s.error ?? 'It didn’t answer.' : s.on && s.state === 'pending' ? 'It hasn’t answered yet. Some servers are slow to start: check again in a moment.' : null;
   return <>
     <p className="mcp-line">{[FROM[s.from], s.host, s.tools && s.on ? `${s.tools} tools` : ''].filter(Boolean).join(', ')}</p>
     {login ? (
