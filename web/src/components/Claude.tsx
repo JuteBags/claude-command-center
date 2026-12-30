@@ -178,7 +178,8 @@ function Defaults({ s, styles, set }: { s: ClaudeSettings; styles: string[]; set
   const efforts = (EFFORT.some(([v]) => v === effort) ? EFFORT : [...EFFORT, [effort, cap(effort)]]) as readonly (readonly [string, string])[];
   const keep = s.cleanupPeriodDays ?? 30;
   const keeps = [...new Set([...KEEP, keep])].sort((a, b) => a - b);
-  const changed = (Object.keys(s) as (keyof ClaudeSettings)[]).filter((k) => s[k] !== null);
+  // Not how long chats are kept: going back to 30 days can delete chats, so that is only ever changed above, where it asks.
+  const changed = (Object.keys(s) as (keyof ClaudeSettings)[]).filter((k) => s[k] !== null && k !== 'cleanupPeriodDays');
   return (
     <>
       <p className="cl-when">Your choices below apply to every agent, from the next time it starts or wakes.</p>
@@ -187,6 +188,7 @@ function Defaults({ s, styles, set }: { s: ClaudeSettings; styles: string[]; set
         <div className="card">
           <p className="cl-model"><span>Model</span><b>{known.includes(model) ? (model === 'default' ? 'Claude picks' : cap(model)) : model}</b></p>
           <Segmented label="Model" value={model} onChange={(v) => void set('model', v === 'default' ? null : v)} options={models} />
+          <p className="faint small">For sessions without a model of their own. An agent given one in CCC keeps it.</p>
           <p>Effort</p>
           <Segmented label="Effort" value={effort} onChange={(v) => void set('effortLevel', v === 'default' ? null : v)} options={efforts} itemClassName="px-0.5 max-[380px]:text-[13px]" />
           <p className="faint small">More effort thinks longer, and uses your plan faster.</p>
