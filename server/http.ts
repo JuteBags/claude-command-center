@@ -881,6 +881,7 @@ export function startServer(cfg: Config, secrets: Secrets, store: Store, mgr: Ag
   // chat events never sits in front of a voice packet, and a slow socket never stalls dictation.
   const vss = new WebSocketServer({ noServer: true, maxPayload: 256_000 });
   const voiceSocket = (ws: WebSocket, url: URL) => {
+    ws.on('error', () => ws.terminate()); // see attach()
     const agentId = url.searchParams.get('agent') ?? '';
     const say = (m: unknown) => { if (ws.readyState === ws.OPEN) ws.send(JSON.stringify(m)); };
     let take: VoiceTake;
@@ -920,6 +921,8 @@ export function startServer(cfg: Config, secrets: Secrets, store: Store, mgr: Ag
    * One page's socket: the channels it carries, and its frames. `rpc`: the direct channel (#29) also runs API calls.
    */
   function attach(ws: WebSocket, chans: Chan[], legacy: boolean, extra: { rpc?: (c: Client, m: RpcFrame) => void; up?: (c: Client, m: any) => void; bin?: (c: Client, b: Buffer) => boolean; hello?: Record<string, unknown> } = {}): Client {
+    // A frame ws can't read (or a broken socket) is an 'error' event, and one nobody listens to ends the whole server.
+    ws.on('error', () => ws.terminate());
       const c: Client = { ws, id: crypto.randomBytes(6).toString('hex'), chans: new Set(chans), legacy, term: null, voice: null, alive: true };
       clients.add(c);
       ws.on('pong', () => { c.alive = true; });
