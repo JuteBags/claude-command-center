@@ -295,7 +295,7 @@ export function startServer(cfg: Config, secrets: Secrets, store: Store, mgr: Ag
     }
     if (m === 'GET' && p === '/api/state') {
       return json(res, 200, {
-        agents: mgr.views(), approvals: mgr.approvalViews(), host, limits: mgr.limits,
+        agents: mgr.views(), approvals: mgr.approvalViews(), host, limits: mgr.limits, signin: mgr.signin,
         config: { voice: mgr.voice.available, voiceReason: mgr.voice.reason, hostLabel: cfg.hostLabel, workRoot: cfg.workRoot, defaultMode: cfg.defaultMode, modes: cfg.allowedModes, backend: cfg.backend, approvalTimeoutSec: cfg.approvalTimeoutSec, awayAfterMin: cfg.awayAfterMin, testHooks: TEST_HOOKS, direct: !!dataChannel.url() || dataChannel.pending() },
         // Shown when Bypass is picked: these "ask first" rules are skipped in bypass (deny rules still apply).
         bypassSkips: rulesFrom(path.join(claudeConfigDir(), 'settings.json'))?.ask ?? [],
@@ -986,6 +986,7 @@ export function startServer(cfg: Config, secrets: Secrets, store: Store, mgr: Ag
   mgr.on('approvals', () => broadcast('control', { type: 'approvals', approvals: mgr.approvalViews() }));
   mgr.on('chat', (id: string, d: ChatDelta) => broadcast('chat', { type: 'chat', id, epoch: d.epoch, prev: d.prev, seq: d.seq, added: d.added, updated: d.updated }));
   mgr.on('toast', (t) => broadcast('control', { type: 'toast', ...t }));
+  mgr.on('signin', (signin) => broadcast('control', { type: 'signin', signin }));
   mgr.on('limits', (limits) => broadcast('control', { type: 'limits', limits }));
   mgr.on('artifacts', (agentId) => broadcast('control', { type: 'artifacts', agentId }));
   previews.on('changed', () => broadcast('control', { type: 'previews' }));

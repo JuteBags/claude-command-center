@@ -2,7 +2,7 @@
 // Components read it with useStore(selector). Writes go through api(), which is swapped for a local
 // simulation in demo mode (?demo).
 import { useRef, useSyncExternalStore } from 'react';
-import type { AgentView, ApprovalView, ChatItem, HostInfo, ServerConfig, Limits } from './types.ts';
+import type { AgentView, ApprovalView, ChatItem, HostInfo, ServerConfig, Limits, Signin } from './types.ts';
 import { clearChats, writeChat } from './chatdb.ts';
 import { CHAT_KEEP } from './sync.ts';
 import { toast as sonner } from 'sonner';
@@ -35,6 +35,7 @@ export interface State {
   toasts: Toast[];
   demo: boolean;
   limits: Limits | null;
+  signin: Signin | null;
   /** How the live connection reaches the box (#29): straight to it, or through Tailscale Funnel. null: not yet known. */
   link: 'direct' | 'funnel' | null;
   /** What's on screen came from this device's cache (the last visit) and is being refreshed. */
@@ -44,7 +45,7 @@ export interface State {
 }
 
 let state: State = {
-  conn: 'connecting', agents: [], approvals: [], host: null, config: null, bypassSkips: [], limits: null,
+  conn: 'connecting', agents: [], approvals: [], host: null, config: null, bypassSkips: [], limits: null, signin: null,
   vapidPublicKey: null, pushSubscriptions: 0, chats: {}, chatSeq: {}, chatMore: {}, link: null, decisions: {}, recent: [], toasts: [], demo: false, cached: false, updateReady: false,
 };
 
@@ -145,6 +146,7 @@ function clean(p: Partial<State>, prev: State): Partial<State> {
   if ('bypassSkips' in p && !arr(p.bypassSkips)) out.bypassSkips = [];
   if ('chatSeq' in p && !isObj(p.chatSeq)) delete out.chatSeq;
   if ('chatMore' in p && !isObj(p.chatMore)) delete out.chatMore;
+  if ('signin' in p && p.signin !== null && !isObj(p.signin)) delete out.signin;
   if ('config' in p && p.config !== null && !isObj(p.config)) delete out.config;
   return out;
 }

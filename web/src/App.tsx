@@ -223,7 +223,7 @@ export function App() {
 
   return (
     <div className={`app ${desktop ? 'desk' : 'phone'} ${route.agent ? 'has-agent' : ''} ${desktop && route.agent && !sideOpen ? 'side-closed' : ''}`}>
-      <VoiceStrip />
+      <VoiceStrip agent={route.agent} pane={route.pane} />
       {desktop ? (
         <>
           <aside className="side" inert={desktop && route.agent && !sideOpen ? true : undefined}>

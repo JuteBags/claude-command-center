@@ -71,8 +71,29 @@ export function VoiceBar({ rec, onCancel, onStop, onSend, busy, state, sent, cap
   );
 }
 
+/** Warn this long before Claude's sign-in ends by itself. */
+const SIGNIN_SOON_MS = 24 * 3600e3;
+/** Claude itself is signed out on the machine (or will be within a day): no agent can answer and no note is written down. */
+function SigninStrip({ open, pane }: { open: string | null; pane: string }) {
+  const s = useStore((x) => x.signin), live = useStore((x) => x.conn === 'live' && !x.cached);
+  const agents = useStore((x) => x.agents);
+  const out = s?.state === 'out', soon = s?.state === 'in' && !!s.until && s.until - Date.now() < SIGNIN_SOON_MS;
+  if (!live || !s || (!out && !soon)) return null;
+  const to = open ?? (agents.find((a) => a.status === 'idle') ?? agents.find((a) => a.status !== 'closed') ?? agents[0])?.id;
+  const there = pane === 'terminal' && !!open;
+  return (
+    <div className="talk talk-signin" role="status">
+      <span className="talk-text">
+        <b>{out ? 'Claude is signed out' : `Claude signs out ${new Date(s.until!).toLocaleString([], { weekday: 'short', hour: 'numeric', minute: '2-digit' })}`}</b>
+        <span>{there ? 'Type /login here and follow the link.' : out ? 'Agents and voice notes are stopped. Type /login in Terminal.' : 'Type /login in Terminal before then.'}</span>
+      </span>
+      {to && !there ? <a className="talk-stop" href={`#/agent/${to}/terminal`}><Icon name="terminal" size={18} />Terminal</a> : null}
+    </div>
+  );
+}
+
 /** You are talking to one agent and looking at something else: who, for how long, and Stop or Send. A tap goes back. */
-export function VoiceStrip() {
+export function VoiceStrip({ agent: open, pane }: { agent: string | null; pane: string }) {
   const t = useTakingElsewhere();
   // The whole list, looked up here: useStore keeps its answer until the store changes, and `t` is not in the store.
   const agents = useStore((s) => s.agents);
@@ -86,7 +107,7 @@ export function VoiceStrip() {
     const meter = setInterval(() => { level.current?.style.setProperty('--lv', String(rec.level())); }, 90);
     return () => { clearInterval(second); clearInterval(meter); };
   }, [rec]);
-  if (!t || !agent) return null;
+  if (!t || !agent) return <SigninStrip open={open} pane={pane} />;
   const ms = rec ? Date.now() - rec.startedAt : 0, s = Math.floor(ms / 1000), left = Math.ceil((t.capMs - ms) / 1000);
   const warn = !!rec && t.capMs - ms <= CAP_WARN_MS;
   const line = t.phase === 'writing' ? 'Writing it down…' : !rec ? 'Opening the microphone…' : t.state?.state === 'preparing' ? 'Getting ready… keep talking'

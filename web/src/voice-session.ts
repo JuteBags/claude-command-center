@@ -172,7 +172,8 @@ function finish(t: { agentId: string; at: number | null; then: 'stop' | 'send' }
   if (!heard && res?.pending) {
     // Never "nothing": the words aren't there yet. Nothing was sent; the audio waits on the box for a retry.
     retryAt.set(agentId, t.at);
-    const why = res.stopped === 'dropped' ? 'Connection lost · what you said is kept · not sent' : "Claude hasn't written this note down yet · not sent, not lost";
+    const why = res.stopped === 'nostart' ? "Claude's dictation didn't start · what you said is kept · not sent"
+      : res.stopped === 'dropped' ? 'Connection lost · what you said is kept · not sent' : "Claude hasn't written this note down yet · not sent, not lost";
     setVoiceNote(agentId, { why, retry: 'ready' });
     if (!shown(agentId)) toast(`${name}: ${why}`, 'warn', agentId);
     reportEvent('voice', `${name}: note not written down in time; kept for a retry`);

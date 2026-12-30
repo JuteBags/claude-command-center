@@ -7,6 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { CCC_HOME, loadConfig, resolveClaude, claudeConfigDir } from './config.ts';
 import { scratchEnv, freeBytes } from './scratch.ts';
+import { SigninWatch } from './signin.ts';
 import { currentCert, dueForRenewal } from './certs.ts';
 import { DataChannel, checkServed, directoryUrl, hookFailed } from './datachannel.ts';
 
@@ -41,8 +42,9 @@ export async function doctor(opts: { ci?: boolean } = {}): Promise<Check[]> {
   add('claude found', !!claude, claude ?? `"${cfg.claudeBin}" not on PATH, ~/.local/bin or ~/.claude/local`, 'install Claude Code: curl -fsSL https://claude.ai/install.sh | bash');
   if (claude) add('claude runs', run(claude, ['--version']) !== null, run(claude, ['--version']) ?? 'claude --version failed');
   if (!opts.ci) {
-    const creds = fs.existsSync(path.join(claudeConfigDir(), '.credentials.json')) || !!process.env.ANTHROPIC_API_KEY;
-    add('claude is logged in (claude.ai account; /voice needs it)', creds, creds ? 'credentials found' : 'no ~/.claude/.credentials.json', 'run `claude` once and log in with your claude.ai account');
+    const signin = new SigninWatch().onFile();
+    const creds = signin.state === 'in' || !!process.env.ANTHROPIC_API_KEY;
+    add('claude is logged in (claude.ai account; /voice needs it)', creds, creds ? 'signed in' : signin.state === 'out' ? 'the sign-in has expired' : 'no login in ~/.claude/.credentials.json', 'run `claude` once and log in with your claude.ai account');
   }
 
   // ---- GitHub CLI (login is the owner's; not logged in is fine) ----
