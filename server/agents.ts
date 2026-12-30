@@ -19,6 +19,7 @@ import { plainText, DEFAULT_NOTIFY, type NotifyPrefs } from './push.ts';
 import { riskTags, isDangerous, type RiskTag } from './risk.ts';
 import { VoiceRig, silence, voiced, RATE } from './voice.ts';
 import { fetchLimits } from './limits.ts';
+import { SigninWatch, type Signin } from './signin.ts';
 import { CCC_HOME } from './config.ts';
 import { agentCommands } from './commands.ts';
 import { scratchEnv } from './scratch.ts';
@@ -31,6 +32,8 @@ const VOICE_SPAN_MS = (MAX_VOICE_SECONDS + 10 * 60) * 1000;
 const VOICE_GONE_MS = 45_000;
 /** Space repeats while CCC holds the dictation key (Claude lets go ~200 ms after the last one). */
 const HOLD_REPEAT_MS = 60;
+/** Dictation needs Claude's own sign-in. */
+const SIGNED_OUT = 'Claude is signed out on this machine. Open Terminal, type /login, then talk again';
 /** A note with at least this much sound in it said something: an empty read of it is never taken as "nothing". */
 const VOICED_MIN_MS = 300;
 /** After an empty read of a note with sound, how long Claude may still take to write the words into its box. */
@@ -52,6 +55,8 @@ function testBlind(): boolean {
 }
 /** A note Claude didn't write down in time is kept this long for a retry (then dropped: it is audio of the owner). */
 const KEEP_VOICE_MS = 15 * 60_000;
+/** Presses of the dictation key before a note gives up (4 s each). */
+const START_TRIES = 2;
 /** Claude's external editor for agents (see editor.sh): hands CCC the input box's exact text on Ctrl-G. */
 const EDITOR_SH = path.join(import.meta.dirname, 'editor.sh');
 const grabFile = (id: string) => path.join(CCC_HOME, 'run', `grab-${id}.txt`);
@@ -315,6 +320,20 @@ export class AgentManager extends EventEmitter {
     if (this.limits && !('at' in this.limits)) this.limits = null;
     for (const [id, st] of Object.entries(store.setting<Record<string, AgentStats>>('agentStats', {}))) this.stats.set(id, st);
     this.setMaxListeners(100);
+    this.signin = this.signinWatch.now();
+    setInterval(() => this.checkSignin(), 20_000).unref();
+  }
+
+  private signinWatch = new SigninWatch();
+  /** Claude's own sign-in on this machine (not CCC's). */
+  signin: Signin;
+  private checkSignin() {
+    const was = this.signin, s = this.signin = this.signinWatch.now();
+    if (s.state === was.state && s.until === was.until) return;
+    this.emit('signin', s);
+    if (s.state === was.state) return;
+    console.log(`[ccc] Claude's sign-in: ${was.state} -> ${s.state}`);
+    if (s.state === 'out') void this.notifyBox({ title: 'Claude is signed out', body: 'Agents and voice notes stop until you sign in again: open an agent’s Terminal and type /login.', tag: 'signin', url: '/#/agents' });
   }
 
   /** Re-attach agents whose sessions outlived the daemon (tmux). Others are marked closed. */
@@ -1078,6 +1097,8 @@ export class AgentManager extends EventEmitter {
    */
   startVoice(idOrName: string, onState: (s: VoiceState) => void, actor = 'owner', opts: { retry?: boolean } = {}): VoiceTake {
     if (!this.voice.available) throw new HttpError(501, this.voice.reason ?? 'voice is not available');
+    // Signed out, Claude ignores the held key: say so before anything is said, not after.
+    if (this.signinWatch.onFile().state === 'out') { this.checkSignin(); throw new HttpError(409, SIGNED_OUT); }
     const row = this.row(idOrName);
     if (!this.live.has(row.id)) this.open(row.id, actor);
     const l = this.live.get(row.id)!;
@@ -1168,16 +1189,40 @@ export class AgentManager extends EventEmitter {
         const baseline = l.screen.dictationText(); // a greyed suggestion is not speech
         // Hold Space: the first press starts recording, the repeats keep it going (Claude lets go ~200 ms after
         // the last one). The extra spaces are Claude's key repeat, which it strips itself.
-        l.handle.write(' ');
-        const held = this.backend.holdKey?.(row.id, ' ', HOLD_REPEAT_MS, VOICE_SPAN_MS);
-        const tick = setInterval(() => {
-          if (this.live.get(row.id) !== l) return;
-          // A menu or question opened: Space would answer it. Let go; the note ends with what was said.
-          if (l.dialog) { letGo(); if (!ended) { why = 'dialog'; ended = true; poke(); } return; }
-          if (!held) l.handle.write(' ');
-        }, HOLD_REPEAT_MS);
-        holding = () => { clearInterval(tick); held?.(); };
-        if (!(await until(() => l.screen.recording(), 4000))) throw new HttpError(502, 'Claude did not start recording');
+        const hold = () => {
+          l.handle.write(' ');
+          const held = this.backend.holdKey?.(row.id, ' ', HOLD_REPEAT_MS, VOICE_SPAN_MS);
+          const tick = setInterval(() => {
+            if (this.live.get(row.id) !== l) return;
+            // A menu or question opened: Space would answer it. Let go; the note ends with what was said.
+            if (l.dialog) { letGo(); if (!ended) { why = 'dialog'; ended = true; poke(); } return; }
+            if (!held) l.handle.write(' ');
+          }, HOLD_REPEAT_MS);
+          holding = () => { clearInterval(tick); held?.(); };
+        };
+        // Claude may miss the first press (busy redrawing, just woken): let go, empty the box and press again. The
+        // page goes on recording meanwhile, and its audio waits in `pending`.
+        let up = false;
+        for (let i = 0; i < START_TRIES && !up && !cancelled; i++) {
+          if (i) { await wait(300); l.handle.write('\x15'); await wait(200); if (l.dialog) break; }
+          hold();
+          up = await until(() => l.screen.recording() || cancelled || !!l.dialog, 4000) && l.screen.recording();
+          if (!up) { letGo(); console.log(`[voice] ${row.name}: Claude did not start recording (try ${i + 1})`); }
+        }
+        if (cancelled) throw new HttpError(499, 'cancelled');
+        if (!up) {
+          l.handle.write('\x15');
+          // What was said is kept, like a note not written down in time: the page offers Retry.
+          if (!opts.retry && voicedMs >= VOICED_MIN_MS) {
+            const at = Date.now();
+            this.keptVoice.set(row.id, { pcm: Buffer.concat(kept), at });
+            setTimeout(() => { if (this.keptVoice.get(row.id)?.at === at) this.keptVoice.delete(row.id); }, KEEP_VOICE_MS).unref();
+            const out: VoiceResult = { heard: '', submitted: false, held: false, stopped: 'nostart', pending: true };
+            state({ state: 'done', ...out });
+            return out;
+          }
+          throw new HttpError(502, this.signin.state === 'out' ? SIGNED_OUT : 'Claude did not start listening. Try again; if it keeps happening, check Terminal');
+        }
         recording = true;
         // Claude shows "listening…" before its recorder runs (it sets the state, then starts SoX), and audio played
         // into the mic before that is lost: the note's first words. Hold the audio back until the recorder reads it.
@@ -1554,6 +1599,8 @@ export class AgentManager extends EventEmitter {
         if (l) l.turnStart = null;
         const text = (p.last_assistant_message as string | undefined)?.trim();
         if (text) this.store.updateAgent(id, { last_text: text.slice(0, 400), last_reply_at: Date.now() });
+        if (ev === 'StopFailure') this.signinWatch.failed(`${p.error ?? ''} ${p.error_details ?? ''} ${text ?? ''}`); else this.signinWatch.worked();
+        this.checkSignin();
         if (ev === 'StopFailure') void this.notify(id, { kind: 'problems', title: `${row.name}: error`, body: String(p.error ?? 'The turn failed').slice(0, 180), tag: `agent-${id}`, url: `/#/agent/${id}`, urgent: true });
         else if (took > 10000) void this.notify(id, { kind: 'done', title: `${row.name} is idle · done in ${fmtDuration(took)}`, body: summaryPoints(text ?? '') || 'Finished.', tag: `agent-${id}`, url: `/#/agent/${id}` });
         break;

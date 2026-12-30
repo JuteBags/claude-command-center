@@ -96,6 +96,9 @@ export const RISK_LABEL: Record<RiskTag, string> = {
 };
 export const DANGER: RiskTag[] = ['cant-undo', 'leaves-box', 'installs', 'privileged', 'secrets'];
 
+/** Claude's own sign-in on the machine. `until`: when it ends by itself. */
+export interface Signin { state: 'in' | 'out' | 'unknown'; until: number | null }
+
 /** The account's plan limits (5-hour and weekly use), from Claude's status line. Null until an agent has run. */
 export interface Limits { fiveHour: { pct: number; resetsAt: number | null } | null; week: { pct: number; resetsAt: number | null } | null; at: number }
 

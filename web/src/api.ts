@@ -784,7 +784,7 @@ export async function loadState() {
   // setState keeps the previous value of any field that came back malformed (#22).
   setState({
     agents: gateAgents(s.agents) as AgentView[], approvals: s.approvals, host: s.host ?? getState().host, config: s.config ?? getState().config,
-    bypassSkips: s.bypassSkips ?? [], vapidPublicKey: s.vapidPublicKey ?? null, pushSubscriptions: s.pushSubscriptions ?? 0, limits: s.limits ?? null,
+    bypassSkips: s.bypassSkips ?? [], vapidPublicKey: s.vapidPublicKey ?? null, pushSubscriptions: s.pushSubscriptions ?? 0, limits: s.limits ?? null, signin: s.signin ?? null,
     cached: false,
   });
   // Fresh 5-hour / weekly limits every time the app opens or comes back (server asks Claude's account;
@@ -966,6 +966,7 @@ function onControl(m: any) {
       return { approvals: m.approvals, decisions, recent: gone.length ? [...s.recent, ...gone.map(([k, d]) => recentOf(s, k, d.kind)).filter((r): r is Recent => !!r)] : s.recent };
     }); break;
     case 'host': setState({ host: m.host }); break;
+    case 'signin': setState({ signin: m.signin ?? null }); break;
     case 'limits': setState({ limits: m.limits ?? null }); break;
     case 'artifacts': window.dispatchEvent(new CustomEvent('ccc:artifacts', { detail: m.agentId })); break;
     case 'previews': window.dispatchEvent(new CustomEvent('ccc:previews')); window.dispatchEvent(new CustomEvent('ccc:procs')); break;
