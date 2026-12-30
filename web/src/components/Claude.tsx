@@ -1,20 +1,19 @@
 // Settings → Claude (owner, 30 Dec 2026): one place for the machine's Claude, tied to no chat. Who is signed in, signing
 // in and out, and how Claude answers. Signing in happens on Claude's own page in the browser: CCC never asks for a
 // password, only for the one-time code that page shows. The box runs the sign-in, so leaving this page loses nothing.
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { Radio } from '@base-ui/react/radio';
 import { RadioGroup } from '@base-ui/react/radio-group';
-import { ExternalLink } from 'lucide-react';
 import { api } from '../api.ts';
 import { useClaude } from '../claude.ts';
 import { toast, useStore } from '../store.ts';
 import type { ClaudeInfo, ClaudeLogin, ClaudeSettings, Signin } from '../types.ts';
-import { signinHost } from '@/ui/usage-math';
 import { Segmented } from '@/ui/segmented';
 import { ListSkeleton } from '@/ui/skeleton';
 import { SwitchRow } from '@/ui/switch-row';
 import { Icon } from './Icon.tsx';
 import { Sheet } from './Sheet.tsx';
+import { SignInSteps } from './SignInSteps.tsx';
 
 const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 const dayOf = (t: number) => (t - Date.now() < 36 * 3600e3 ? new Date(t).toLocaleString(undefined, { weekday: 'long', hour: 'numeric', minute: '2-digit' }) : new Date(t).toLocaleDateString(undefined, { day: 'numeric', month: 'long' }));
@@ -58,7 +57,8 @@ function Account({ info, signin, login }: { info: ClaudeInfo; signin: Signin; lo
   const isIn = signin.state === 'in', a = info.account;
   return (
     <>
-      {going ? <SignIn login={login} busy={busy} start={start} run={run} />
+      {going ? <SignInSteps login={login} busy={busy} onStart={() => start(login.method ?? 'claudeai')} onCode={(c) => void run(() => api.claudeCode(c))} onCancel={() => void run(api.claudeCancel)}
+        words={{ open: 'Sign in on Claude’s page', button: 'Open Claude’s page', then: 'It ends with a code: copy it and come back. This page waits for you.', paste: 'Paste the code here', box: 'One-time code', who: 'Claude' }} />
         : isIn || (signin.state === 'unknown' && a) ? (
           <div className="card cl-acc">
             <div className="cl-who">
@@ -85,61 +85,6 @@ function Account({ info, signin, login }: { info: ClaudeInfo; signin: Signin; lo
         )}
       {leaving ? <SignOut onClose={() => setLeaving(false)} run={run} busy={busy} /> : null}
     </>
-  );
-}
-
-/** The sign-in, step by step, wherever it stands on the box: also after the phone dropped this page. */
-function SignIn({ login, busy, start, run }: { login: ClaudeLogin; busy: boolean; start: (m: 'claudeai' | 'console') => void; run: (f: () => Promise<unknown>) => Promise<boolean> }) {
-  const [code, setCode] = useState('');
-  const host = signinHost(login.url);
-  // A new link means a new code: the old one is spent.
-  useEffect(() => { setCode(''); }, [login.startedAt]);
-  const cancel = <button className="btn ghost" onClick={() => void run(api.claudeCancel)}>Cancel</button>;
-  if (login.phase === 'failed') {
-    return (
-      <div className="card cl-acc cl-out">
-        <p className="cl-lead" role="alert"><b>That didn’t work</b><span>{login.error ?? 'Claude ended the sign-in without a reason.'}</span></p>
-        <button className="btn primary big" disabled={busy} onClick={() => start(login.method ?? 'claudeai')}>Get a new link</button>
-        <div className="cl-acts">{cancel}</div>
-      </div>
-    );
-  }
-  if (login.phase !== 'code') {
-    return (
-      <div className="card cl-acc" role="status">
-        <p className="cl-wait"><span className="spin" />{login.phase === 'starting' ? 'Getting your sign-in link…' : 'Checking your code…'}</p>
-        <div className="cl-acts">{cancel}</div>
-      </div>
-    );
-  }
-  const send = () => { const c = code.trim(); if (c && !busy) void run(() => api.claudeCode(c)); };
-  const paste = async () => {
-    try { const t = (await navigator.clipboard.readText()).trim(); if (t) setCode(t); else toast('Nothing copied yet. Copy the code on Claude’s page first.'); }
-    catch { document.getElementById('cl-code')?.focus(); toast('Press and hold in the box, then tap Paste.'); }
-  };
-  return (
-    <div className="card cl-acc cl-out">
-      <div className="cl-step">
-        <b>1. Sign in on Claude’s page</b>
-        {host ? <>
-          <a className={`btn big${code ? '' : ' primary'}`} href={login.url!} target="_blank" rel="noreferrer noopener"><ExternalLink size={18} aria-hidden="true" />Open Claude’s page</a>
-          <p className="faint small">Opens {host} in your browser. It ends with a code: copy it and come back. This page waits for you.</p>
-        </> : <p className="small">The link from Claude doesn’t look right, so CCC won’t open it. Cancel and try again.</p>}
-      </div>
-      <form className="cl-step" onSubmit={(e) => { e.preventDefault(); send(); }}>
-        <label htmlFor="cl-code"><b>2. Paste the code here</b></label>
-        <span className="cl-code">
-          <input id="cl-code" value={code} onChange={(e) => setCode(e.target.value)} placeholder="One-time code" autoComplete="off" autoCapitalize="off" autoCorrect="off" spellCheck={false} enterKeyHint="go" maxLength={2000} />
-          {code ? <button type="button" className="btn" onClick={() => setCode('')}>Clear</button> : <button type="button" className="btn" onClick={() => void paste()}>Paste</button>}
-        </span>
-        {login.error ? <p className="cl-need small" role="alert">{login.error}</p> : null}
-        <button className={`btn big${code ? ' primary' : ''}`} disabled={!code.trim() || busy}>Sign in</button>
-      </form>
-      <div className="cl-acts">
-        {cancel}
-        {host ? <button className="btn ghost" onClick={() => void navigator.clipboard.writeText(login.url!).then(() => toast('Link copied'), () => toast('Couldn’t copy the link', 'warn'))}>Copy the link</button> : null}
-      </div>
-    </div>
   );
 }
 

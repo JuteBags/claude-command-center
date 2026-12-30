@@ -1753,3 +1753,16 @@ html[data-tab-dir=back]::view-transition-new(tabpane) { animation-name: tab-in-l
 @media (min-width: 1000px) { .us-limits { grid-template-columns: 1fr 1fr; } .us-limit.big { grid-column: 1 / -1; } }
 .cl-model { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; } .cl-model b { min-width: 0; overflow-wrap: anywhere; font-size: 17px; font-weight: 620; }
 .us-key { display: flex; align-items: center; gap: 9px; margin: 12px 4px 0; } .us-key i { flex: none; width: 2px; height: 14px; border-radius: 1px; background: var(--text); }
+
+/* ---------- MCP servers over a chat (owner, 30 Dec 2026) ---------- */
+.mcp { display: flex; flex-direction: column; gap: 14px; } .mcp .btn, .mcp .link-btn { min-height: 44px; } .mcp .cl-sw { margin: 0; } .mcp .card { background: rgba(255, 255, 255, .045); }
+.mcp-line { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 12px; margin-top: -4px; font-size: 14.5px; line-height: 1.45; color: var(--muted); overflow-wrap: anywhere; } .mcp-now { flex-wrap: nowrap; gap: 9px; }
+.mcp-row { min-height: 60px; } .mcp-st { flex: none; font-size: 14px; color: var(--muted); } .mcp-st.need { color: var(--need); font-weight: 560; } .mcp-st.ok { color: var(--done); }
+.mcp-back { display: inline-flex; align-items: center; gap: 5px; align-self: flex-start; min-height: 44px; margin: -8px 0 -10px -4px; padding-right: 10px; font-size: 14.5px; color: var(--muted); } .mcp-back:hover { color: var(--text); }
+.mcp-restart { display: flex; flex-direction: column; gap: 11px; padding: 14px; border-radius: 16px; background: rgba(140, 184, 255, .09); font-size: 14.5px; line-height: 1.45; } .mcp-say { font-size: 14.5px; line-height: 1.45; overflow-wrap: anywhere; } .mcp-none { line-height: 1.5; } .mcp-rm { align-self: flex-start; }
+.mcp-group > .sec-h { margin-top: 4px; } .mcp-fold { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 52px; padding: 0 14px; border-radius: 16px; text-align: left; font-weight: 560; background: rgba(255, 255, 255, .045); } .mcp-fold .faint { font-size: 13.5px; font-weight: 450; } .mcp-fold[aria-expanded=true] { margin-bottom: 8px; }
+.mcp-again { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: -6px; } .mcp-again .link-btn { flex: none; } .mcp .search { margin: 0; }
+@media (pointer: coarse) { .sheet-x { width: 44px; height: 44px; } }
+.mcp > *, .mcp .search { flex: none; } .mcp .search { min-height: 48px; } .mcp .search input { min-height: 44px; }
+/* A sheet starts 12vh down on a laptop: a long one must still end on the screen. */
+@media (min-width: 900px) { .sheet { max-height: 84dvh; } }

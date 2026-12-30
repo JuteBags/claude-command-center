@@ -98,7 +98,16 @@ export const DANGER: RiskTag[] = ['cant-undo', 'leaves-box', 'installs', 'privil
 
 /** Claude's own sign-in on the machine. `until`: when it ends by itself. */
 /** Claude's own sign-in on the machine, run by the box (Settings → Claude). A wrong code ends it: a retry needs a new link. */
-export interface ClaudeLogin { phase: 'idle' | 'starting' | 'code' | 'checking' | 'done' | 'failed'; method: 'claudeai' | 'console' | null; url: string | null; error: string | null; startedAt: number | null }
+export interface ClaudeLogin extends SignInState { method: 'claudeai' | 'console' | null }
+export interface SignInState { phase: 'idle' | 'starting' | 'code' | 'checking' | 'done' | 'failed'; url: string | null; error: string | null; startedAt: number | null }
+/** An MCP server as one chat sees it. `on`: used in this chat. Only those added to this chat can be removed here. */
+export interface McpServer {
+  id: string; name: string; kind: 'http' | 'sse' | 'stdio' | 'connector'; from: 'chat' | 'project' | 'machine' | 'plugin' | 'claude.ai';
+  state: 'connected' | 'needs-auth' | 'failed' | 'pending' | 'off' | 'unknown'; tools: number | null; host: string | null; error: string | null;
+  on: boolean; canRemove: boolean; canSignIn: boolean;
+}
+/** A chat's servers as last known. checking: a fresh look is running. restart: changes the agent hasn't picked up yet. */
+export interface McpView { at: number | null; checking: boolean; restart: boolean; servers: McpServer[]; login?: (SignInState & { id: string }) | null }
 /** Claude's defaults for every agent; null is Claude's own default. */
 export interface ClaudeSettings {
   model: string | null; outputStyle: string | null; language: string | null; effortLevel: string | null;

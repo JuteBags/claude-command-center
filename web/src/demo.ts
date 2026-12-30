@@ -2,7 +2,7 @@
 // simulation, so the design can be reviewed and screenshotted anywhere. Sample data only; replace nothing here.
 import { getState, setState, toast, upsertAgent, mergeChat } from './store.ts';
 import type { LinksView } from './api.ts';
-import type { AgentView, ApprovalView, ChatItem, ClaudeLogin, ClaudeSettings, HostInfo, PermissionMode } from './types.ts';
+import type { AgentView, ApprovalView, ChatItem, ClaudeLogin, ClaudeSettings, HostInfo, McpServer, McpView, PermissionMode } from './types.ts';
 
 const now = Date.now();
 const min = 60_000;
@@ -220,8 +220,41 @@ function demoClaude(method: string, path: string, body: any): unknown {
   if (path === '/api/claude/logout') { login({ ...LOGIN0 }); setState({ signin: { state: 'out', until: null } }); return { ok: true }; }
   return undefined;
 }
+// One chat's MCP servers. "half" and "wrong" behave as in Claude's sign-in.
+const MCP: Record<string, McpView> = {};
+const srv = (id: string, from: McpServer['from'], state: McpServer['state'], p: Partial<McpServer> = {}): McpServer => ({ id, name: id, kind: 'http', from, state, tools: null, host: `${id}.example.com`, error: null, on: state !== 'off', canRemove: from === 'chat', canSignIn: state === 'needs-auth', ...p });
+function demoMcp(id: string, what: string | undefined, b: any, fresh = false): McpView {
+  const v = MCP[id] ??= id === 'a5' ? { at: now, checking: false, restart: false, login: null, servers: [] } : { at: now - 40 * min, checking: false, restart: false, login: null, servers: [
+    srv('tickets', 'project', 'needs-auth'), srv('design-files', 'machine', 'connected', { tools: 12 }), srv('team-wiki', 'project', 'connected', { tools: 4 }),
+    srv('metrics', 'project', 'failed', { error: 'metrics.example.com did not answer in 10 s' }), srv('browser', 'plugin', 'off', { kind: 'stdio', host: null })] };
+  const say = () => window.dispatchEvent(new CustomEvent('ccc:mcp', { detail: id }));
+  // One agent with a real account's long list; the box has never looked at it, so the first answer is empty.
+  if (id === 'a1' && !what && v.at && !v.servers.some((x) => x.from === 'claude.ai' && x.id === 'c1')) {
+    v.servers = []; v.at = null; v.checking = true;
+    const names = ['Calendar', 'Mail', 'Drive', 'Whiteboard', 'Design tool', 'Issue tracker', 'Notes', 'CRM', 'Help desk', 'Forms', 'Payments', 'Analytics', 'Papers', 'Trials', 'Compounds', 'Preprints', 'Meetings', 'Recorder', 'Slides', 'Sheets', 'Docs', 'Chat', 'Tasks', 'Boards', 'Storage', 'Signatures', 'Surveys'];
+    setTimeout(() => { v.checking = false; v.at = Date.now(); v.servers = [srv('design-files', 'machine', 'connected', { tools: 12 }), srv('ludo-tools', 'project', 'connected', { tools: 4 }), srv('tickets', 'project', 'needs-auth'), srv('browser', 'plugin', 'off', { kind: 'stdio', host: null }),
+      ...names.map((name, i) => srv(`c${i + 1}`, 'claude.ai', i % 2 ? 'needs-auth' : 'connected', { name, kind: 'connector', host: null, tools: i % 2 ? null : 5 + i, canSignIn: false }))]; say(); }, 1500);
+    return structuredClone(v);
+  }
+  const s = v.servers.find((x) => x.id === (b?.id ?? v.login?.id));
+  const a = A(id), awake = a && a.status !== 'closed';
+  if (!what) { if (!v.checking && v.at! < Date.now() - 60_000 || fresh) { v.checking = true; setTimeout(() => { v.checking = false; v.at = Date.now(); say(); }, 1500); } }
+  else if (what === 'toggle' && s) { s.on = b.on; s.state = b.on ? 'unknown' : 'off'; v.restart = !!awake; }
+  else if (what === 'add') { if (v.servers.some((x) => x.name === b.name)) throw Object.assign(new Error(`This chat already has a server called ${b.name}`), { status: 409 }); v.servers.push(srv(b.name, 'chat', 'unknown', { kind: b.transport, host: new URL(b.url).host })); v.restart = !!awake; }
+  else if (what === 'remove') { v.servers = v.servers.filter((x) => x.id !== b.id); v.restart = !!awake; }
+  else if (what === 'login') { v.login = { id: b.id, phase: 'starting', url: null, error: null, startedAt: Date.now() }; setTimeout(() => { if (v.login?.phase === 'starting') { v.login = { ...v.login, phase: 'code', url: `https://${b.id}.example.com/authorize?request=demo-1234` }; say(); } }, 600); }
+  else if (what === 'login/code' && v.login) { v.login = { ...v.login, phase: 'checking', error: null }; setTimeout(() => { if (!v.login) return;
+    if (b.code === 'half') v.login = { ...v.login, phase: 'code', error: 'That isn’t the whole address. Copy all of it.' };
+    else if (b.code === 'wrong') v.login = { ...v.login, phase: 'failed', url: null, error: 'The sign-in was refused.' };
+    else { v.login = { ...v.login, phase: 'done', url: null }; if (s) Object.assign(s, { state: 'connected', tools: 7, canSignIn: false }); v.restart = !!awake; } say(); }, 700); }
+  else if (what === 'login/cancel') v.login = null;
+  else if (what === 'apply') { if (a && (a.status === 'working' || a.status === 'needs-you') && !b?.stopTurn) throw Object.assign(new Error(`${a.name} is busy`), { status: 409 }); v.restart = false; for (const x of v.servers) if (x.state === 'unknown') Object.assign(x, { state: 'connected', tools: 3 }); }
+  return structuredClone(v);
+}
 export async function demoApi(method: string, path: string, body: any): Promise<unknown> {
   await wait(120);
+  const mcp = /^\/api\/agents\/([^/]+)\/mcp(?:\/(.+))?$/.exec(path.split('?')[0]);
+  if (mcp) return demoMcp(decodeURIComponent(mcp[1]), mcp[2], body, path.includes('fresh=1'));
   if (path.startsWith('/api/claude')) return demoClaude(method, path, body);
   const files = demoFiles(method, path, body);
   if (path === '/api/notify-prefs') { if (method === 'POST') Object.assign(NOTIFY, body); return { ...NOTIFY }; }

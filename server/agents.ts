@@ -1548,7 +1548,7 @@ export class AgentManager extends EventEmitter {
     const row = this.store.agent(id);
     // Blocks show inline, as a toast, and as a push when nobody is looking. Skip history replays on wake.
     for (const n of added) {
-      if (n.kind !== 'notice' || n.level !== 'block' || !row) continue;
+      if (n.kind !== 'notice' || n.level !== 'block' || n.declined || !row) continue; // declined: the owner stopped or refused it themselves
       if (Date.now() - (Date.parse(n.ts) || 0) > 60_000) continue;
       if (!this.muted(id)) this.emit('toast', { level: 'warn', text: plainText(`${row.name}: ${n.text}`).slice(0, 160), agentId: id });
       void this.notify(id, { kind: 'problems', title: `${row.name}: blocked`, body: n.text.slice(0, 180), tag: `agent-${id}`, url: `/#/agent/${id}` });
