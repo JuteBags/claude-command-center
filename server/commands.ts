@@ -19,6 +19,7 @@ const BUILT_IN: [string, string][] = [
   ['permissions', 'View or change permission rules'], ['mcp', 'Manage MCP servers'], ['memory', 'Edit memory files'],
   ['todos', 'Show the todo list'], ['agents', 'Manage subagents'], ['hooks', 'View hooks'], ['config', 'Settings'],
   ['doctor', 'Check the installation'], ['init', 'Create a CLAUDE.md for this project'], ['export', 'Export the conversation'],
+  ['login', 'Sign in to Claude'], ['logout', 'Sign out of Claude'], ['usage', 'Plan limits and who used what'],
   ['voice', 'Voice dictation'], ['exit', 'End the session'],
 ];
 

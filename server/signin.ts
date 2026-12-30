@@ -2,6 +2,7 @@
 // Claude ignores the held key without a word (30 Dec 2026: four notes ended in "Claude did not start recording").
 // Read-only: the login file is Claude Code's, CCC never refreshes or rewrites it. Only dates are kept, never a token.
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { claudeConfigDir } from './config.ts';
 
@@ -29,7 +30,17 @@ export class SigninWatch {
   onFile(now = Date.now()): Signin {
     let raw: string | null = null;
     try { raw = fs.readFileSync(this.file, 'utf8'); } catch { /* none */ }
-    return signinOf(raw, now);
+    const s = signinOf(raw, now);
+    return s.state === 'unknown' && this.none(raw) ? { state: 'out', until: null } : s;
+  }
+  /** Surely no sign-in at all: on Linux it is always in this file (after /logout it is gone), and no key is set instead. */
+  private none(raw: string | null): boolean {
+    if (process.platform !== 'linux') return false;
+    if (raw !== null) try { JSON.parse(raw); } catch { return false; } // being written
+    if (['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'CLAUDE_CODE_OAUTH_TOKEN', 'CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX', 'CLAUDE_CODE_USE_FOUNDRY'].some((k) => process.env[k])) return false;
+    const key = (f: string, k: string) => { try { return !!JSON.parse(fs.readFileSync(f, 'utf8'))?.[k]; } catch { return false; } };
+    const home = process.env.CLAUDE_CONFIG_DIR ?? os.homedir();
+    return !key(path.join(home, '.claude.json'), 'primaryApiKey') && !key(path.join(claudeConfigDir(), 'settings.json'), 'apiKeyHelper');
   }
   now(): Signin {
     const s = this.onFile();

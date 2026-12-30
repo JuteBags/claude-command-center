@@ -19,8 +19,8 @@ function accessToken(): string | null {
   } catch { return null; }
 }
 
-/** Current 5-hour and weekly use, or null (no login, expired login, network trouble). */
-export async function fetchLimits(): Promise<Limits | null> {
+/** The account's whole usage answer, or null (no login, expired login, network trouble). */
+export async function fetchUsage(): Promise<Record<string, any> | null> {
   const token = accessToken();
   if (!token) return null;
   try {
@@ -28,8 +28,15 @@ export async function fetchLimits(): Promise<Limits | null> {
       headers: { authorization: `Bearer ${token}`, 'anthropic-beta': 'oauth-2025-04-20', 'user-agent': 'claude-command-center' },
       signal: AbortSignal.timeout(5000),
     });
-    if (!r.ok) return null;
-    const d = await r.json() as Record<string, any>;
+    return r.ok ? await r.json() as Record<string, any> : null;
+  } catch { return null; }
+}
+
+/** Current 5-hour and weekly use, or null. */
+export async function fetchLimits(): Promise<Limits | null> {
+  const d = await fetchUsage();
+  if (!d) return null;
+  try {
     const win = (w: any) => {
       const pct = typeof w?.utilization_precise === 'number' ? w.utilization_precise : typeof w?.utilization === 'number' ? w.utilization : null;
       if (pct === null) return null;
