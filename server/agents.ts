@@ -327,7 +327,8 @@ export class AgentManager extends EventEmitter {
   private signinWatch = new SigninWatch();
   /** Claude's own sign-in on this machine (not CCC's). */
   signin: Signin;
-  private checkSignin() {
+  /** Look now (a sign-in just ended), not at the next tick. */
+  checkSignin() {
     const was = this.signin, s = this.signin = this.signinWatch.now();
     if (s.state === was.state && s.until === was.until) return;
     this.emit('signin', s);

@@ -6,6 +6,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import zlib from 'node:zlib';
+import { ClaudeLogin, account, claudeSettings, claudeVersion, outputStyles, setClaudeSetting } from './claude.ts';
+import { countTokens, planLimits, projectDir, tally } from './usage.ts';
+import { fetchUsage } from './limits.ts';
 import { WebSocketServer, type WebSocket } from 'ws';
 import { DataChannel } from './datachannel.ts';
 import { Links, LinkError, linkFile } from './link.ts';
@@ -284,6 +287,7 @@ export function startServer(cfg: Config, secrets: Secrets, store: Store, mgr: Ag
   }
 
   let host: HostInfo | null = null;
+  const claudeLogin = new ClaudeLogin(cfg.claudeBin);
   const arts = artifactRoutes(store, secrets.hookToken);
 
   async function api(req: http.IncomingMessage, res: http.ServerResponse, url: URL) {
@@ -472,6 +476,28 @@ export function startServer(cfg: Config, secrets: Secrets, store: Store, mgr: Ag
       const a = store.artifact(String(url.searchParams.get('url') ?? ''));
       if (!a) throw new HttpError(404, 'not published by an agent here');
       return json(res, 200, arts.view(a));
+    }
+    // ---- Claude's own account, defaults and usage on this machine (Settings → Claude, Usage) ----
+    if (m === 'GET' && p === '/api/claude') {
+      return json(res, 200, { signin: mgr.signin, account: account(), version: await claudeVersion(cfg.claudeBin), login: claudeLogin.state, settings: claudeSettings(), outputStyles: outputStyles() });
+    }
+    if (m === 'GET' && p === '/api/claude/usage') {
+      const tz = Math.max(-840, Math.min(840, Number(url.searchParams.get('tz')) || 0));
+      const [plan, rows] = await Promise.all([fetchUsage(), countTokens()]);
+      return json(res, 200, { at: Date.now(), plan: !!plan, ...planLimits(plan), ...tally(rows, store.agents().map((a) => ({ id: a.id, name: a.name, session: a.session_id, dir: projectDir(a.cwd) })), Date.now(), tz) });
+    }
+    if (m === 'POST' && p.startsWith('/api/claude/')) {
+      const b = await readBody(req, 8192);
+      try {
+        if (p === '/api/claude/login') { if (b.method !== 'claudeai' && b.method !== 'console') throw new HttpError(400, 'method must be claudeai or console'); store.audit('owner', 'claude:login', null, { method: b.method }); return json(res, 200, { login: claudeLogin.start(b.method) }); }
+        if (p === '/api/claude/login/code') return json(res, 200, { login: claudeLogin.code(b.code) });
+        if (p === '/api/claude/login/cancel') return json(res, 200, { login: claudeLogin.cancel() });
+        if (p === '/api/claude/logout') {
+          if (b.confirm !== true) throw new HttpError(400, 'confirm it: every agent stops until you sign in again');
+          store.audit('owner', 'claude:logout', null, {}); await claudeLogin.logout(); mgr.checkSignin(); return json(res, 200, { ok: true, signin: mgr.signin });
+        }
+        if (p === '/api/claude/settings') { const settings = setClaudeSetting(b.key, b.value ?? null); store.audit('owner', 'claude:setting', null, { key: b.key, value: b.value ?? null }); return json(res, 200, { settings }); }
+      } catch (e: any) { throw e instanceof HttpError || !e?.status ? e : new HttpError(e.status, e.message); }
     }
     if (m === 'POST' && p === '/api/limits/refresh') return json(res, 200, { limits: await mgr.refreshLimits() });
     if (m === 'GET' && p === '/api/monitor') {
@@ -989,6 +1015,7 @@ export function startServer(cfg: Config, secrets: Secrets, store: Store, mgr: Ag
   mgr.on('approvals', () => broadcast('control', { type: 'approvals', approvals: mgr.approvalViews() }));
   mgr.on('chat', (id: string, d: ChatDelta) => broadcast('chat', { type: 'chat', id, epoch: d.epoch, prev: d.prev, seq: d.seq, added: d.added, updated: d.updated }));
   mgr.on('toast', (t) => broadcast('control', { type: 'toast', ...t }));
+  claudeLogin.on('change', (s) => { if (s.phase === 'done') mgr.checkSignin(); broadcast('control', { type: 'claude.login', login: s }); });
   mgr.on('signin', (signin) => broadcast('control', { type: 'signin', signin }));
   mgr.on('limits', (limits) => broadcast('control', { type: 'limits', limits }));
   mgr.on('artifacts', (agentId) => broadcast('control', { type: 'artifacts', agentId }));
