@@ -97,6 +97,27 @@ export const RISK_LABEL: Record<RiskTag, string> = {
 export const DANGER: RiskTag[] = ['cant-undo', 'leaves-box', 'installs', 'privileged', 'secrets'];
 
 /** Claude's own sign-in on the machine. `until`: when it ends by itself. */
+/** Claude's own sign-in on the machine, run by the box (Settings → Claude). A wrong code ends it: a retry needs a new link. */
+export interface ClaudeLogin { phase: 'idle' | 'starting' | 'code' | 'checking' | 'done' | 'failed'; method: 'claudeai' | 'console' | null; url: string | null; error: string | null; startedAt: number | null }
+/** Claude's defaults for every agent; null is Claude's own default. */
+export interface ClaudeSettings {
+  model: string | null; outputStyle: string | null; language: string | null; effortLevel: string | null;
+  alwaysThinkingEnabled: boolean | null; autoCompactEnabled: boolean | null; showThinkingSummaries: boolean | null; cleanupPeriodDays: number | null;
+}
+export interface ClaudeInfo {
+  signin: Signin; account: { email: string | null; org: string | null; plan: string | null } | null; version: string | null;
+  login: ClaudeLogin; settings: ClaudeSettings; outputStyles: string[];
+}
+/** What /usage shows, and where the tokens went on this machine in the last 7 days (counted from its chats: an estimate). */
+export interface ClaudeUsage {
+  at: number;
+  /** false: the plan's limits couldn't be read (signed out, no network). */
+  plan?: boolean;
+  limits: { kind: 'session' | 'weekly_all' | 'weekly_scoped'; label: string; pct: number; resetsAt: number | null; severity: string | null }[];
+  extra: { enabled: boolean; reason: string | null } | null;
+  byAgent: { id: string | null; name: string; tokens: number; output: number; models: Record<string, number> }[];
+  byDay: { day: string; tokens: number }[];
+}
 export interface Signin { state: 'in' | 'out' | 'unknown'; until: number | null }
 
 /** The account's plan limits (5-hour and weekly use), from Claude's status line. Null until an agent has run. */

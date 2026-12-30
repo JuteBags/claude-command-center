@@ -33,7 +33,7 @@ const VOICE_GONE_MS = 45_000;
 /** Space repeats while CCC holds the dictation key (Claude lets go ~200 ms after the last one). */
 const HOLD_REPEAT_MS = 60;
 /** Dictation needs Claude's own sign-in. */
-const SIGNED_OUT = 'Claude is signed out on this machine. Open Terminal, type /login, then talk again';
+const SIGNED_OUT = 'Claude is signed out on this machine. Sign in under Settings, Claude, then talk again';
 /** A note with at least this much sound in it said something: an empty read of it is never taken as "nothing". */
 const VOICED_MIN_MS = 300;
 /** After an empty read of a note with sound, how long Claude may still take to write the words into its box. */
@@ -334,7 +334,7 @@ export class AgentManager extends EventEmitter {
     this.emit('signin', s);
     if (s.state === was.state) return;
     console.log(`[ccc] Claude's sign-in: ${was.state} -> ${s.state}`);
-    if (s.state === 'out') void this.notifyBox({ title: 'Claude is signed out', body: 'Agents and voice notes stop until you sign in again: open an agent’s Terminal and type /login.', tag: 'signin', url: '/#/agents' });
+    if (s.state === 'out') void this.notifyBox({ title: 'Claude is signed out', body: 'Agents and voice notes stop until you sign in again: Settings, Claude.', tag: 'signin', url: '/#/settings/claude' });
   }
 
   /** Re-attach agents whose sessions outlived the daemon (tmux). Others are marked closed. */

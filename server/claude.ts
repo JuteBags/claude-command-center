@@ -26,6 +26,9 @@ export function signInLink(out: string): string | null {
 /** Why it failed, in Claude's words. */
 export const loginError = (out: string) => (/(?:Couldn't log in|Login failed|Error):?\s*([^\n]+)/i.exec(plain(out))?.[1]?.trim() ?? 'Claude ended the sign-in. Get a new link and try again.').slice(0, 300);
 
+/** Half a code was pasted: Claude says so and goes on waiting for the whole one (the sign-in doesn't end). */
+export const wantsFullCode = (out: string) => /doesn['’]t look like the full code/i.test(out);
+
 export class ClaudeLogin extends EventEmitter {
   state: Login = IDLE;
   private p: ChildProcess | null = null;
@@ -46,6 +49,7 @@ export class ClaudeLogin extends EventEmitter {
       if (this.p !== p) return;
       out = (out + d.toString('utf8')).slice(-20_000);
       if (this.state.phase === 'starting' && /paste code/i.test(out)) { const url = signInLink(out); if (url) this.set({ phase: 'code', url }); }
+      if (this.state.phase === 'checking' && wantsFullCode(out)) { out = ''; this.set({ phase: 'code', error: 'That isn’t the whole code. Copy all of it, including the # in the middle.' }); }
     };
     p.stdout!.on('data', got); p.stderr!.on('data', got);
     p.stdin!.on('error', () => { /* it ended first: 'close' says why */ });
@@ -63,7 +67,7 @@ export class ClaudeLogin extends EventEmitter {
     const c = typeof code === 'string' ? code.trim() : '';
     if (!this.p || this.state.phase !== 'code') throw new Refused(409, 'no sign-in is waiting for a code');
     if (!/^[\x21-\x7e]{6,2000}$/.test(c)) throw new Refused(400, 'that does not look like the code');
-    this.set({ phase: 'checking' });
+    this.set({ phase: 'checking', error: null });
     this.p.stdin!.write(`${c}\n`);
     return this.state;
   }

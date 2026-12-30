@@ -29,6 +29,7 @@ import { MadeLinks, Work } from './Work.tsx';
 import { voiceSupported } from '../voice.ts';
 import { cancelNote, endNote, hostVoice, isTaking, messageWith, retryNote, sendOnce, setVoiceNote, startNote, useTaking, useVoiceNote, type VoiceWords } from '../voice-session.ts';
 import { VoiceBar } from './VoiceBar.tsx';
+import { commandPage } from '@/ui/usage-math';
 import { ChatSkeleton } from '@/ui/skeleton';
 const TerminalLazy = lazy(() => import('./Terminal.tsx').then((m) => ({ default: m.Terminal })));
 const Terminal = (p: { id: string; running: boolean; onWake: () => void }) => <Suspense fallback={<div className="term-wrap" />}><TerminalLazy {...p} /></Suspense>;
@@ -603,6 +604,7 @@ function Step({ t, cwd }: { t: Extract<ChatItem, { kind: 'tool' }>; cwd: string 
 interface Cmd { name: string; description: string; source: 'built-in' | 'user' | 'project' | 'skill' | 'plugin'; hint?: string }
 /** Used when the daemon can't list commands (older daemon, demo): Claude Code's common built-ins. */
 const BUILTINS: Cmd[] = [
+  ['login', 'Sign in to Claude'], ['logout', 'Sign out of Claude'], ['config', 'Claude’s defaults'], ['usage', 'Plan limits and tokens'],
   ['compact', 'Summarise the conversation to free up context'], ['clear', 'Start a fresh conversation'], ['model', 'Switch the model'],
   ['context', 'Show what fills the context window'], ['cost', 'Tokens and cost so far'], ['review', 'Review a pull request'],
   ['rename', 'Rename this session'], ['resume', 'Resume an earlier session'], ['mcp', 'Manage MCP servers'], ['memory', 'Edit memory files'],
@@ -719,6 +721,9 @@ function Composer({ agent, desktop, onQueued, dropPending }: { agent: A; desktop
     if (held) return;
     if (uploading) { if (body || files.length) setAfterUpload(true); return; }
     if (!body && !files.some((f) => f.status === 'done')) return;
+    // /login, /logout, /config and /usage are about the machine, not this chat: CCC has a page for each.
+    const page = files.length ? null : commandPage(body);
+    if (page) { setText(''); saveDraft(agent.id, ''); go(`settings/${page}`); return; }
     // Taken out of the composer and this device's store in one step: they go with this message, once.
     const ready = takeAttachments(agent.id);
     if (!body && !ready.length) return;
