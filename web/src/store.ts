@@ -2,7 +2,7 @@
 // Components read it with useStore(selector). Writes go through api(), which is swapped for a local
 // simulation in demo mode (?demo).
 import { useRef, useSyncExternalStore } from 'react';
-import type { AgentView, ApprovalView, ChatItem, HostInfo, ServerConfig, Limits, Signin } from './types.ts';
+import type { AgentView, ApprovalView, ChatItem, HostInfo, ServerConfig, Limits, Signin, ClaudeLogin } from './types.ts';
 import { clearChats, writeChat } from './chatdb.ts';
 import { CHAT_KEEP } from './sync.ts';
 import { toast as sonner } from 'sonner';
@@ -36,6 +36,8 @@ export interface State {
   demo: boolean;
   limits: Limits | null;
   signin: Signin | null;
+  /** The sign-in in progress on the box. In memory only (its link is a secret). */
+  claudeLogin: ClaudeLogin | null;
   /** How the live connection reaches the box (#29): straight to it, or through Tailscale Funnel. null: not yet known. */
   link: 'direct' | 'funnel' | null;
   /** What's on screen came from this device's cache (the last visit) and is being refreshed. */
@@ -45,7 +47,7 @@ export interface State {
 }
 
 let state: State = {
-  conn: 'connecting', agents: [], approvals: [], host: null, config: null, bypassSkips: [], limits: null, signin: null,
+  conn: 'connecting', agents: [], approvals: [], host: null, config: null, bypassSkips: [], limits: null, signin: null, claudeLogin: null,
   vapidPublicKey: null, pushSubscriptions: 0, chats: {}, chatSeq: {}, chatMore: {}, link: null, decisions: {}, recent: [], toasts: [], demo: false, cached: false, updateReady: false,
 };
 

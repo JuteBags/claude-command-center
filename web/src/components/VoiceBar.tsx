@@ -2,6 +2,7 @@
 // strip at the top of the app (VoiceStrip), like a phone call you keep while using other apps.
 import { useEffect, useRef, useState } from 'react';
 import { CAP_WARN_MS, HINT_MS } from '../silence.ts';
+import { useClaude } from '../claude.ts';
 import { useStore } from '../store.ts';
 import type { LiveVoiceState } from '../voice.ts';
 import { endNote, useTakingElsewhere } from '../voice-session.ts';
@@ -73,27 +74,29 @@ export function VoiceBar({ rec, onCancel, onStop, onSend, busy, state, sent, cap
 
 /** Warn this long before Claude's sign-in ends by itself. */
 const SIGNIN_SOON_MS = 24 * 3600e3;
-/** Claude itself is signed out on the machine (or will be within a day): no agent can answer and no note is written down. */
-function SigninStrip({ open, pane }: { open: string | null; pane: string }) {
+/** Claude itself is signed out on the machine (or will be within a day): no agent can answer and no note is written down.
+ *  Signing in is on Settings → Claude; a sign-in left halfway says so here, so its step is never lost. */
+function SigninStrip({ here }: { here: string }) {
   const s = useStore((x) => x.signin), live = useStore((x) => x.conn === 'live' && !x.cached);
-  const agents = useStore((x) => x.agents);
   const out = s?.state === 'out', soon = s?.state === 'in' && !!s.until && s.until - Date.now() < SIGNIN_SOON_MS;
-  if (!live || !s || (!out && !soon)) return null;
-  const to = open ?? (agents.find((a) => a.status === 'idle') ?? agents.find((a) => a.status !== 'closed') ?? agents[0])?.id;
-  const there = pane === 'terminal' && !!open;
+  const show = live && (out || soon);
+  useClaude(show); // the sign-in may have been begun before this page was opened
+  const half = useStore((x) => x.claudeLogin?.phase === 'code');
+  if (!show || here === 'settings/claude') return null;
   return (
     <div className="talk talk-signin" role="status">
       <span className="talk-text">
-        <b>{out ? 'Claude is signed out' : `Claude signs out ${new Date(s.until!).toLocaleString([], { weekday: 'short', hour: 'numeric', minute: '2-digit' })}`}</b>
-        <span>{there ? 'Type /login here and follow the link.' : out ? 'Agents and voice notes are stopped. Type /login in Terminal.' : 'Type /login in Terminal before then.'}</span>
+        <b>{half ? 'Sign-in not finished' : out ? 'Claude is signed out' : `Claude signs out ${new Date(s!.until!).toLocaleString([], { weekday: 'short', hour: 'numeric', minute: '2-digit' })}`}</b>
+        <span>{half ? 'Waiting for your code.' : out ? 'Agents and voice notes are waiting.' : 'Sign in again before then.'}</span>
       </span>
-      {to && !there ? <a className="talk-stop" href={`#/agent/${to}/terminal`}><Icon name="terminal" size={18} />Terminal</a> : null}
+      <a className="talk-stop" href="#/settings/claude">{half ? 'Enter code' : 'Sign in'}</a>
     </div>
   );
 }
 
 /** You are talking to one agent and looking at something else: who, for how long, and Stop or Send. A tap goes back. */
-export function VoiceStrip({ agent: open, pane }: { agent: string | null; pane: string }) {
+/** `here`: the page on screen, such as "settings/claude". */
+export function VoiceStrip({ here }: { here: string }) {
   const t = useTakingElsewhere();
   // The whole list, looked up here: useStore keeps its answer until the store changes, and `t` is not in the store.
   const agents = useStore((s) => s.agents);
@@ -107,7 +110,7 @@ export function VoiceStrip({ agent: open, pane }: { agent: string | null; pane: 
     const meter = setInterval(() => { level.current?.style.setProperty('--lv', String(rec.level())); }, 90);
     return () => { clearInterval(second); clearInterval(meter); };
   }, [rec]);
-  if (!t || !agent) return <SigninStrip open={open} pane={pane} />;
+  if (!t || !agent) return <SigninStrip here={here} />;
   const ms = rec ? Date.now() - rec.startedAt : 0, s = Math.floor(ms / 1000), left = Math.ceil((t.capMs - ms) / 1000);
   const warn = !!rec && t.capMs - ms <= CAP_WARN_MS;
   const line = t.phase === 'writing' ? 'Writing it down…' : !rec ? 'Opening the microphone…' : t.state?.state === 'preparing' ? 'Getting ready… keep talking'

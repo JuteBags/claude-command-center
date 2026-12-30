@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { claudeSettings, loginError, setClaudeSetting, signInLink } from '../claude.ts';
+import { claudeSettings, loginError, setClaudeSetting, signInLink, ClaudeLogin } from '../claude.ts';
 import { planLimits, projectDir, tally } from '../usage.ts';
 import { SigninWatch } from '../signin.ts';
 
@@ -54,4 +54,24 @@ test('usage: tokens go to their agent, in the owner’s days', () => {
   const r = tally([row({}), row({ session: 'older' }), row({ dir: '-w', session: 's2', fresh: 5 }), row({ dir: '-w', session: 'gone', fresh: 3 }), row({ at: now - 8 * 86400e3 }), row({ at: Date.parse('2026-12-29T19:00:00Z'), fresh: 7 })], agents, now, -330);
   assert.deepEqual(r.byAgent.map((x) => [x.id, x.tokens]), [['A', 27], ['B', 5], [null, 3]]);
   assert.equal(r.byDay.length, 7); assert.deepEqual(r.byDay.at(-1), { day: '2026-12-30', tokens: 35 }); // 19:00 UTC is the 30th in India
+});
+
+test('claude login: half a code is asked for again, on the same link; a refused one ends it', { skip: process.platform === 'win32' }, async () => {
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'ccc-login-')), bin = path.join(d, 'claude');
+  // A stand-in that answers as Claude 2.1 does.
+  fs.writeFileSync(bin, `#!/bin/sh
+echo "visit: https://claude.ai/oauth/authorize?x=1"; echo "Paste code here if prompted >"
+while read c; do case "$c" in *#bad) echo "Couldn't log in: That code wasn't accepted." >&2; exit 1;; *#*) exit 0;; *) echo "That doesn't look like the full code. Copy all of it, including the # in the middle.";; esac; done
+`, { mode: 0o755 });
+  const l = new ClaudeLogin(bin);
+  const until = async (phase: string) => { for (let i = 0; i < 200 && l.state.phase !== phase; i++) await new Promise((r) => setTimeout(r, 20)); assert.equal(l.state.phase, phase); };
+  try {
+    l.start('claudeai'); await until('code');
+    const url = l.state.url;
+    l.code('half-a-code'); assert.equal(l.state.phase, 'checking');
+    await until('code'); assert.match(l.state.error!, /whole code/); assert.equal(l.state.url, url);
+    l.code('another-half'); assert.equal(l.state.error, null); await until('code'); assert.match(l.state.error!, /whole code/);
+    l.code('whole#bad'); await until('failed'); assert.match(l.state.error!, /wasn't accepted/);
+    l.start('claudeai'); await until('code'); l.code('whole#good'); await until('done');
+  } finally { l.cancel(); fs.rmSync(d, { recursive: true, force: true }); }
 });

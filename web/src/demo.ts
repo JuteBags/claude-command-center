@@ -2,7 +2,7 @@
 // simulation, so the design can be reviewed and screenshotted anywhere. Sample data only; replace nothing here.
 import { getState, setState, toast, upsertAgent, mergeChat } from './store.ts';
 import type { LinksView } from './api.ts';
-import type { AgentView, ApprovalView, ChatItem, HostInfo, PermissionMode } from './types.ts';
+import type { AgentView, ApprovalView, ChatItem, ClaudeLogin, ClaudeSettings, HostInfo, PermissionMode } from './types.ts';
 
 const now = Date.now();
 const min = 60_000;
@@ -98,6 +98,7 @@ export function startDemo() {
     conn: 'live', agents: AGENTS, approvals: APPROVALS, host: HOST, pushSubscriptions: 0, vapidPublicKey: null,
     config: { hostLabel: 'gpu-box', workRoot: '/home/me/work', defaultMode: 'manual', modes: ['manual', 'acceptEdits', 'plan', 'auto', 'bypassPermissions'], backend: 'tmux', approvalTimeoutSec: 600, voice: true },
     bypassSkips: ['Bash(git push:*)', 'Bash(rm -rf:*)', 'mcp__slack__send_message'],
+    signin: { state: demoOut() ? 'out' : 'in', until: demoOut() ? null : now + 12 * 864e5 },
     limits: { fiveHour: { pct: 48, resetsAt: now + 3 * 3600e3 }, week: { pct: 81, resetsAt: now + 4 * 864e5 }, at: now },
   });
   // A little life: the working agents change what they are doing.
@@ -177,8 +178,51 @@ const LINKS: LinksView = { agents: ['notebook'], code: null, computers: [{ id: '
   info: { os: 'Windows_NT 10.0 x64', claude: '2.1.358 (Claude Code)', mode: 'acceptEdits', relay: true, projects: [
     { name: 'shop-app', folder: 'C:\\Users\\me\\code\\shop-app', brief: '', busy: true, sessions: [{ id: 's1', title: 'Checkout page', at: now, live: 'busy' }, { id: 's4', title: 'shop-ui-ux', at: now - 4 * min, live: 'idle' }, { id: 's2', title: 'Fix login', at: now - 900 * min }] },
     { name: 'notes', folder: 'C:\\Users\\me\\notes', brief: '', busy: false, sessions: [{ id: 's3', title: 'Weekly notes', at: now - 3000 * min }] }] } }] };
+// Claude's sign-in, defaults and usage. ?demo&signedout starts signed out; the code "wrong" is refused, any other works.
+const demoOut = () => new URLSearchParams(location.search).has('signedout');
+const LOGIN0: ClaudeLogin = { phase: 'idle', method: null, url: null, error: null, startedAt: null };
+const DEFAULTS: ClaudeSettings = { model: 'opus', outputStyle: null, language: null, effortLevel: null, alwaysThinkingEnabled: null, autoCompactEnabled: null, showThinkingSummaries: null, cleanupPeriodDays: null };
+let loginRun = 0;
+function demoClaude(method: string, path: string, body: any): unknown {
+  const login = (p: Partial<ClaudeLogin>) => setState((s) => ({ claudeLogin: { ...(s.claudeLogin ?? LOGIN0), ...p } }));
+  const later = (ms: number, f: () => void) => { const mine = ++loginRun; setTimeout(() => { if (mine === loginRun) f(); }, ms); };
+  if (path === '/api/claude') {
+    const s = getState();
+    return { signin: s.signin, account: s.signin?.state === 'in' ? { email: 'maya@example.com', org: 'Example Studio', plan: 'max' } : null, version: '2.1.360',
+      login: s.claudeLogin ?? LOGIN0, settings: { ...DEFAULTS }, outputStyles: ['default', 'Proactive', 'Explanatory', 'Learning', 'plain-words'] };
+  }
+  if (path.startsWith('/api/claude/usage')) {
+    const day = (d: number) => { const t = new Date(now - d * 864e5); return `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, '0')}-${String(t.getDate()).padStart(2, '0')}`; };
+    const out = getState().signin?.state === 'out';
+    return { at: Date.now(), plan: !out, limits: out ? [] : [
+      { kind: 'session', label: 'Current session', pct: 48, resetsAt: now + 1.9 * 3600e3, severity: 'normal' },
+      { kind: 'weekly_all', label: 'Current week (all models)', pct: 81, resetsAt: now + 2.6 * 864e5, severity: 'warning' },
+      { kind: 'weekly_scoped', label: 'Opus, this week', pct: 34, resetsAt: now + 2.6 * 864e5, severity: 'normal' }],
+      extra: { enabled: false, reason: null },
+      byAgent: [
+        { id: 'a2', name: 'kernels', tokens: 9_840_000, output: 412_000, models: { 'claude-opus-5-6': 9_100_000, 'claude-haiku-5-5': 740_000 } },
+        { id: 'a1', name: 'ludo-web', tokens: 6_210_000, output: 288_000, models: { 'claude-opus-5-6': 6_210_000 } },
+        { id: 'a5', name: 'infra', tokens: 2_950_000, output: 97_000, models: { 'claude-sonnet-5-6': 2_950_000 } },
+        { id: 'a4', name: 'api-tests', tokens: 1_120_000, output: 51_000, models: { 'claude-opus-5-6': 1_120_000 } },
+        { id: null, name: 'Other sessions', tokens: 430_000, output: 12_000, models: { 'claude-sonnet-5-6': 430_000 } }],
+      byDay: [2_100_000, 3_400_000, 1_250_000, 380_000, 5_200_000, 4_720_000, 3_500_000].map((tokens, i) => ({ day: day(6 - i), tokens })) };
+  }
+  if (path === '/api/claude/settings') { (DEFAULTS as any)[body.key] = body.value; return { ok: true }; }
+  if (path === '/api/claude/login') { login({ ...LOGIN0, phase: 'starting', method: body.method, startedAt: Date.now() }); later(700, () => login({ phase: 'code', url: 'https://claude.example/sign-in?request=demo-1234' })); return { ok: true }; }
+  if (path === '/api/claude/login/code') {
+    login({ phase: 'checking', error: null });
+    later(900, () => { if (body.code === 'half') login({ phase: 'code', error: 'That isn’t the whole code. Copy all of it, including the # in the middle.' });
+      else if (body.code === 'wrong') login({ phase: 'failed', url: null, error: 'That code wasn’t accepted. It may be incomplete, expired, already used, or from an earlier sign-in attempt.' });
+      else { login({ phase: 'done', url: null }); setState({ signin: { state: 'in', until: Date.now() + 30 * 864e5 } }); } });
+    return { ok: true };
+  }
+  if (path === '/api/claude/login/cancel') { loginRun++; login({ ...LOGIN0 }); return { ok: true }; }
+  if (path === '/api/claude/logout') { login({ ...LOGIN0 }); setState({ signin: { state: 'out', until: null } }); return { ok: true }; }
+  return undefined;
+}
 export async function demoApi(method: string, path: string, body: any): Promise<unknown> {
   await wait(120);
+  if (path.startsWith('/api/claude')) return demoClaude(method, path, body);
   const files = demoFiles(method, path, body);
   if (path === '/api/notify-prefs') { if (method === 'POST') Object.assign(NOTIFY, body); return { ...NOTIFY }; }
   if (path === '/api/update') return method === 'POST' ? { ok: true, note: 'demo' } : { canUpdate: true, current: 'e9f00d3', latest: '7b1c2aa', running: false,

@@ -11,10 +11,13 @@ import { CAP_CHOICES, SILENCE_CHOICES } from '../silence.ts';
 import { Icon } from './Icon.tsx';
 import { SecuritySection, useSecurityLine } from './Security.tsx';
 import { ComputersSection, useComputersLine } from './Computers.tsx';
-import { limitTone, LimitsBar, Ring } from './Usage.tsx';
-import { Clock, Eye, History, Layers, Wifi } from 'lucide-react';
+import { limitTone, Ring } from './Usage.tsx';
+import { ClaudeSection, useClaudeLine } from './Claude.tsx';
+import { UsageSection } from './UsagePage.tsx';
+import { Clock, Eye, History, KeyRound, Layers, Wifi } from 'lucide-react';
 import { serviceName } from '@/ui/page-lines';
 import { Segmented } from '@/ui/segmented';
+import { SwitchRow } from '@/ui/switch-row';
 import { ListSkeleton, TilesSkeleton } from '@/ui/skeleton';
 
 function Meter({ label, value, max, text, sub }: { label: string; value: number; max: number; text: string; sub?: string }) {
@@ -55,16 +58,6 @@ function InstallSection() {
 }
 
 
-/** An on/off switch with its label; the whole row is the target. */
-function Switch({ on, onChange, label, hint, disabled }: { on: boolean; onChange: (v: boolean) => void; label: string; hint?: string; disabled?: boolean }) {
-  return (
-    <button className="switch-row" role="switch" aria-checked={on} disabled={disabled} onClick={() => onChange(!on)}>
-      <span className="grow"><span className="sw-label">{label}</span>{hint ? <span className="faint small">{hint}</span> : null}</span>
-      <span className={`switch ${on ? 'on' : ''}`} aria-hidden="true"><span /></span>
-    </button>
-  );
-}
-
 /** Which kinds of notification to get. Shared by every device you use. */
 function NotifyKinds() {
   const [p, setP] = useState<{ needs: boolean; done: boolean; problems: boolean } | null>(null);
@@ -76,9 +69,9 @@ function NotifyKinds() {
   };
   return (
     <div className="switches">
-      <Switch on={p.needs} onChange={(v) => void set('needs', v)} label="An agent needs you" hint="Permissions, questions, menus" />
-      <Switch on={p.done} onChange={(v) => void set('done', v)} label="An agent is done" hint="With a short summary of what it did" />
-      <Switch on={p.problems} onChange={(v) => void set('problems', v)} label="Something went wrong" hint="Errors, blocked actions, crashes" />
+      <SwitchRow on={p.needs} onChange={(v) => void set('needs', v)} label="An agent needs you" hint="Permissions, questions, menus" />
+      <SwitchRow on={p.done} onChange={(v) => void set('done', v)} label="An agent is done" hint="With a short summary of what it did" />
+      <SwitchRow on={p.problems} onChange={(v) => void set('problems', v)} label="Something went wrong" hint="Errors, blocked actions, crashes" />
       <p className="faint small pad">Mute a single agent from its ⋯ menu.</p>
     </div>
   );
@@ -209,17 +202,6 @@ export function HostCard() {
     </section>
 
     </>
-  );
-}
-
-function UsageSection() {
-  const l = useStore((s) => s.limits);
-  if (!l) return null;
-  return (
-    <section aria-labelledby="h-usage">
-      <h2 id="h-usage" className="sec-h">Plan usage</h2>
-      <div className="card"><LimitsBar /></div>
-    </section>
   );
 }
 
@@ -364,7 +346,8 @@ function AuditSection() {
 }
 
 const PAGES: Record<string, { title: string; page: () => React.ReactNode }> = {
-  usage: { title: 'Plan usage', page: () => <UsageSection /> },
+  claude: { title: 'Claude', page: () => <ClaudeSection /> },
+  usage: { title: 'Usage', page: () => <UsageSection /> },
   alerts: { title: 'Alerts', page: () => <AlertsSection /> },
   away: { title: 'When you’re away', page: () => <AwaySection /> },
   voice: { title: 'Voice notes', page: () => <VoiceSection /> },
@@ -381,7 +364,7 @@ const PAGES: Record<string, { title: string; page: () => React.ReactNode }> = {
 /** The name of a page inside Settings; null when there is no such page. */
 export const settingsTitle = (sub: string | null) => (sub && Object.hasOwn(PAGES, sub) ? PAGES[sub].title : null);
 
-function Row({ id, icon, value, on }: { id: string; icon: React.ReactNode; value?: string | null; on: boolean }) {
+function Row({ id, icon, value, on }: { id: string; icon: React.ReactNode; value?: React.ReactNode; on: boolean }) {
   return (
     <a className={`wk-row set-row ${on ? 'sel' : ''}`} href={`#/settings/${id}`} aria-current={on ? 'page' : undefined}>
       <span className="set-ic">{typeof icon === 'string' ? <Icon name={icon} size={21} /> : icon}</span>
@@ -394,7 +377,7 @@ function Row({ id, icon, value, on }: { id: string; icon: React.ReactNode; value
 /** Settings as a list: every line shows what it is set to now; a tap opens it. */
 function Index({ current }: { current: string | null }) {
   const cfg = useStore((s) => s.config), limits = useStore((s) => s.limits), link = useStore((s) => s.link);
-  const [push] = usePush();
+  const [push] = usePush(), claude = useClaudeLine();
   const rules = useRules(), audit = useAudit();
   const verbosity = useVerbosity(), solid = useSolidChrome(), silence = useVoiceSilence();
   const ping = usePing(), security = useSecurityLine(), computers = useComputersLine(), install = useInstall();
@@ -403,10 +386,10 @@ function Index({ current }: { current: string | null }) {
   const away = cfg?.awayAfterMin ?? 0;
   const pct = (l: { pct: number; resetsAt: number | null } | null | undefined) => (!l ? null : l.resetsAt && l.resetsAt < Date.now() ? 0 : Math.round(l.pct));
   const h5 = pct(limits?.fiveHour), wk = pct(limits?.week), worst = Math.max(h5 ?? 0, wk ?? 0);
-  const row = (id: string, icon: React.ReactNode, value?: string | null) => <Row key={id} id={id} icon={icon} value={value} on={current === id} />;
+  const row = (id: string, icon: React.ReactNode, value?: React.ReactNode) => <Row key={id} id={id} icon={icon} value={value} on={current === id} />;
   return (
     <div className="set-index">
-      {limits ? <div className="wk-list set-first">{row('usage', <Ring pct={worst} size={22} tint={limitTone(worst)} />, [h5 !== null ? `5 hours ${h5}%` : '', wk !== null ? `week ${wk}%` : ''].filter(Boolean).join(', '))}</div> : null}
+      <div className="wk-list set-first">{row('claude', <KeyRound size={21} strokeWidth={1.6} />, claude)}{row('usage', <Ring pct={worst} size={22} tint={limitTone(worst)} />, [h5 !== null ? `5 hours ${h5}%` : '', wk !== null ? `week ${wk}%` : ''].filter(Boolean).join(', '))}</div>
       <section><h2 className="sec-h">You</h2><div className="wk-list">
         {row('alerts', 'bell', pushWords(push))}
         {row('away', <Clock size={21} strokeWidth={1.6} />, away ? `Requests are denied after ${away} min` : 'Requests wait for you')}
@@ -432,8 +415,7 @@ function Index({ current }: { current: string | null }) {
 
 /** Settings. Phone: the list, then one page. Laptop: the list with the open page beside it. */
 export function Box({ sub, desktop }: { sub: string | null; desktop: boolean }) {
-  const limits = useStore((s) => !!s.limits);
-  const open = settingsTitle(sub) ? sub! : desktop ? (limits ? 'usage' : 'alerts') : null;
+  const open = settingsTitle(sub) ? sub! : desktop ? 'claude' : null;
   if (!desktop) return <div className="box">{open ? <div className="set-page">{PAGES[open].page()}</div> : <Index current={null} />}</div>;
   return <div className="box set-desk"><Index current={open} /><div className="set-page" key={open}>{PAGES[open!].page()}</div></div>;
 }
