@@ -331,6 +331,10 @@ textarea:focus, input:not([type="checkbox"]):focus { border-color: var(--border-
 .md li + li { margin-top: 2px; }
 .md .md-h { font-weight: 650; }
 .md code { background: rgba(255,255,255,.07); padding: 1px 5px; border-radius: 5px; }
+/* A path that opens on a tap: the code look, in the link colour, underlined. The padding widens the tap area only. */
+.md a.path-link { text-decoration: none; padding: 6px 0; -webkit-tap-highlight-color: transparent; }
+.md a.path-link code { color: inherit; text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 3px; overflow-wrap: anywhere; }
+.md a.path-link:active code { background: rgba(255,255,255,.14); }
 .md pre.code { margin: 0; padding: 10px 12px; border-radius: var(--r-in); background: var(--term-bg); overflow-x: auto; }
 .md pre.code code { background: none; padding: 0; }
 .md-table { overflow-x: auto; }

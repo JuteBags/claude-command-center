@@ -9,6 +9,7 @@ import { openArtifact } from './Artifacts.tsx';
 import { CodeBlock } from './Code.tsx';
 import { langOf } from '../highlight.ts';
 import { openImage } from '../ui/image-viewer.tsx';
+import { openPath, pathIn } from '../open-path.ts';
 
 const TALL = new Map<string, boolean>(); // per image: remembered so a redraw doesn't flash the wrong preview shape
 
@@ -23,7 +24,7 @@ export function inline(s: string, base?: string): ReactNode[] {
     if (m[13]) out.push(<FileChip key={k++} kind={m[13]} name={m[14] || base_(m[15])} path={m[15].trim()} base={base} />);
     else if (m[12]) out.push(<Img key={k++} alt={base_(m[12])} src={m[12].trim()} base={base} />);
     else if (m[1]) out.push(<Img key={k++} alt={m[2]} src={m[3].trim()} base={base} />);
-    else if (m[4]) out.push(<code key={k++}>{m[4].slice(1, -1)}</code>);
+    else if (m[4]) out.push(<PathCode key={k++} text={m[4].slice(1, -1)} base={base} />);
     else if (m[5]) out.push(<strong key={k++}>{m[5].slice(2, -2)}</strong>);
     else if (m[6]) out.push(<Link key={k++} text={m[7]} href={m[8]} base={base} />);
     else if (m[9]) out.push(<a key={k++} href={m[9]} target="_blank" rel="noopener noreferrer nofollow">{m[9]}</a>);
@@ -44,15 +45,18 @@ export function Link({ text, href, base }: { text: ReactNode; href: string; base
   if (base && /\.html?$/i.test(href) && !/^https?:/i.test(href)) return <ArtLink text={text} href={href.replace(/^file:\/\//, '')} base={base} />;
   if (/^https?:\/\//i.test(href)) return <a href={href} target="_blank" rel="noopener noreferrer nofollow" title={href}>{text}</a>;
   if (/^(mailto:|#)/i.test(href) || !base) return <span>{text}</span>;
-  // A file path: open it in the agent's Files tab.
+  // A file or folder path: open it in the file browser.
   const path = href.replace(/^file:\/\//, '').replace(/#L?\d+.*$/, '');
   return (
-    <a href={`#/agent/${base}/files`} title={path} onClick={(e) => {
-      e.preventDefault();
-      try { sessionStorage.setItem(`ccc.files.${base}.file`, path); } catch { /* ignore */ }
-      go(`agent/${base}/files`);
-    }}>{text}</a>
+    <a href={`#/agent/${base}/files`} title={path} onClick={(e) => { e.preventDefault(); void openPath(path, base); }}>{text}</a>
   );
+}
+
+/** `code`; when it is a full path on the machine, a tap opens that file or folder. */
+export function PathCode({ text, base, className }: { text: string; base?: string; className?: string }) {
+  const path = base ? pathIn(text, base) : null;
+  if (!path) return <code className={className}>{text}</code>;
+  return <a className="path-link" href={`#/agent/${base}/files`} title={`Open ${path}`} onClick={(e) => { e.preventDefault(); void openPath(path, base); }}><code>{text}</code></a>;
 }
 
 const base_ = (p: string) => p.split(/[\\/]/).pop() ?? p;
@@ -70,8 +74,7 @@ function FileChip({ kind, name, path, base }: { kind: string; name: string; path
   const open = (e: React.MouseEvent) => {
     if (!base) return;
     e.preventDefault();
-    try { sessionStorage.setItem(`ccc.files.${base}.file`, path); } catch { /* ignore */ }
-    go(`agent/${base}/files`);
+    void openPath(path, base);
   };
   return <a className="file-chip" href={base ? `#/agent/${base}/files` : undefined} onClick={open} title={path}><span className="fc-kind">{kind}</span>{name}</a>;
 }
