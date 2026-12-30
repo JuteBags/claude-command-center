@@ -15,7 +15,7 @@ import { Children, Component, cloneElement, isValidElement, useEffect, useState,
 import { CodeBlock } from './Code.tsx';
 import { langOf } from '../highlight.ts';
 import * as runtime from 'react/jsx-runtime';
-import { Md, Img, Link, inline } from './Md.tsx';
+import { Md, Img, Link, PathCode, inline } from './Md.tsx';
 import { BAD_URL, looksLikeMdx, scrub } from '../mdx-core.ts';
 
 type Compiled = ComponentType<{ components?: Record<string, unknown> }>;
@@ -78,6 +78,8 @@ function components(base?: string): Record<string, unknown> {
     h1: heading(1), h2: heading(2), h3: heading(3), h4: heading(4), h5: heading(5), h6: heading(6),
     a: ({ href, children }: any) => (typeof href === 'string' && !BAD_URL.test(href) ? <Link text={children} href={href} base={base} /> : <span>{children}</span>),
     img: ({ src, alt }: any) => (typeof src === 'string' ? <Img src={src} alt={typeof alt === 'string' ? alt : ''} base={base} /> : null),
+    // Inline `code` only: `pre` below takes a fenced block's text out before this could see it, or clears its class.
+    code: ({ children, className }: any) => (typeof children === 'string' && !className ? <PathCode text={children} base={base} /> : <code className={className}>{children}</code>),
     pre: ({ children }: any) => {
       // Code blocks look like Md's: <pre class="code"><code>…</code></pre>, without the language class.
       const code = Children.toArray(children)[0];

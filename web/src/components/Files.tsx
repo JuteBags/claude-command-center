@@ -11,6 +11,7 @@ import { ListSkeleton } from '@/ui/skeleton';
 import { fileLook, fileMeaning, Lock, Link2 } from '@/ui/file-kind';
 import { CodeView } from './Code.tsx';
 import { langOf } from '../highlight.ts';
+import { OPEN_EVENT } from '../open-path.ts';
 
 const IMG = /\.(png|jpe?g|gif|webp|svg|bmp|ico)$/i;
 const size = (n: number) => (n >= 1e6 ? `${(n / 1e6).toFixed(1)} MB` : n >= 1e3 ? `${Math.round(n / 1e3)} KB` : `${n} B`);
@@ -40,6 +41,16 @@ export function Files({ agentId, cwd, desktop }: { agentId: string; cwd: string;
   useEffect(() => { void load(dir); }, [agentId]); // eslint-disable-line react-hooks/exhaustive-deps
   const open = (p: string | null) => { setFile(p); if (p) sessionStorage.setItem(`${key}.file`, p); else sessionStorage.removeItem(`${key}.file`); };
   const here = list?.path ?? dir;
+  // A path tapped while this browser is already on screen (a link inside the file it shows).
+  useEffect(() => {
+    const f = (e: Event) => {
+      const d = (e as CustomEvent<{ id: string; dir: string | null; file: string | null }>).detail;
+      if (d.id !== agentId) return;
+      setFile(d.file); if (d.dir !== null) void load(d.dir);
+    };
+    window.addEventListener(OPEN_EVENT, f);
+    return () => window.removeEventListener(OPEN_EVENT, f);
+  }, [agentId]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const create = async (name: string) => {
     const n = name.trim(); if (!n || !creating) return;
