@@ -9,6 +9,7 @@
 import { useSyncExternalStore } from 'react';
 import { api, directUpload, ApiError, type Upload, type UpState } from './api.ts';
 import { getState, toast } from './store.ts';
+import { reportEvent } from './report.ts';
 
 export interface Att {
   key: string;
@@ -249,7 +250,10 @@ function xhrUpload(agentId: string, file: Blob, name: string, onProgress: (p: nu
     x.setRequestHeader('x-ccc', '1');
     x.setRequestHeader('x-ccc-key', key);
     x.upload.onprogress = (e) => { if (e.lengthComputable) onProgress(Math.min(0.99, e.loaded / e.total)); };
+    const t0 = performance.now();
     x.onload = () => {
+      const s = (performance.now() - t0) / 1000;
+      if (file.size > 500_000) reportEvent('upload', `over HTTP (${getState().link ?? 'no link yet'}): ${(file.size / 1e6).toFixed(1)} MB in ${s.toFixed(1)} s (${(file.size * 8 / 1e6 / s).toFixed(1)} Mbps)`);
       let data: any = {}; try { data = JSON.parse(x.responseText); } catch { /* ignore */ }
       if (x.status >= 200 && x.status < 300) resolve(data as Upload);
       else reject(new ApiError(x.status, data?.error ?? `HTTP ${x.status}`));

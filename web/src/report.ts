@@ -32,7 +32,7 @@ export function installErrorReporting() {
 }
 
 /** Something worth a line in the box's client log that isn't a crash (e.g. why a voice note stopped, #19). */
-export function reportEvent(kind: 'voice', message: string) {
+export function reportEvent(kind: 'voice' | 'upload', message: string) {
   try {
     const now = Date.now();
     sent = sent.filter((t) => now - t < 60_000);

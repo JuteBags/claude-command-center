@@ -5,6 +5,8 @@ import { reconcile, prepend } from './sync.ts';
 import type { AgentView, ApprovalView, AuditRow, ChatItem, PermissionMode, PreviewInfo, PreviewsView, ProcInfo, AgentNote, ShareInfo } from './types.ts';
 import { demoApi, demoFileUrl, startDemo } from './demo.ts';
 import { isOutdated } from './update.ts';
+import { UP_MIN, nextPiece } from './upload-pace.ts';
+import { reportEvent } from './report.ts';
 
 export interface FileEntry {
   name: string; dir: boolean; size: number; mtime: number;
@@ -457,7 +459,10 @@ class Channel {
       this.lastMsg = Date.now();
       let m: any; try { m = JSON.parse(ev.data); } catch { return; }
       // A pong that waited behind our own upload chunks says nothing about the link: not a round trip.
-      if (m?.type === 'pong' && typeof m.t === 'number' && !uploads.size) { const r = Date.now() - m.t; if (r >= 0 && r < 60000) { rtt = Math.max(r, rtt * 0.8); rttShown = rttShown ? rttShown * 0.6 + r * 0.4 : r; } }
+      // The one sent just ahead of a piece didn't wait: it is.
+      if (m?.type === 'pong' && uploads.size && upPing && upPing.ms === null && m.t === upPing.t) upPing.ms = performance.now() - upPing.at;
+      const clean = !uploads.size || (upPing?.t === m?.t && upPing?.ms !== null);
+      if (m?.type === 'pong' && typeof m.t === 'number' && clean) { const r = Date.now() - m.t; if (r >= 0 && r < 60000) { rtt = Math.max(r, rtt * 0.8); rttShown = rttShown ? rttShown * 0.6 + r * 0.4 : r; } }
       if (m?.type === 'hello') { this.hello = m; if (isOutdated(m.build) && !getState().updateReady) setState({ updateReady: true }); const w = this.helloWaiters; this.helloWaiters = []; for (const f of w) f(); }
       if (!m || typeof m !== 'object' || m.type === 'pong' || m.type === 'hello') return;
       try { this.onMsg(m); } catch (e) { console.error('[ccc] bad frame', m?.type, e); }
@@ -638,12 +643,14 @@ const wakeDirectWaiters = () => { const w = directWaiters; directWaiters = []; f
 // (16–256 KB), so a ping or a chat frame never waits long behind it. The box spools the chunks and hands the whole
 // file to the ordinary upload route. If the socket drops, the upload carries on from the last byte the box
 // acknowledged, on the next socket, with the resume token the box gave it.
-const UP_MIN = 16 * 1024, UP_MAX = 256 * 1024, UP_SLICE_S = 0.25, FRAME_UPLOAD = 1;
+const FRAME_UPLOAD = 1;
 /** Uploads in progress: their frame handlers, by upload id (a fresh id for each socket an upload rides on). */
 const uploads = new Map<number, (m: any) => void>();
 let upId = 0;
 /** The chunk size used last: the next upload starts from what this link managed. */
 let upChunk = UP_MIN;
+/** The ping sent just ahead of the piece now on its way: its round trip waited behind nothing of ours. */
+let upPing: { t: number; at: number; ms: number | null } | null = null;
 function upFrame(id: number, offset: number, data: ArrayBuffer): Uint8Array<ArrayBuffer> {
   const b = new Uint8Array(13 + data.byteLength), v = new DataView(b.buffer);
   b[0] = FRAME_UPLOAD; v.setUint32(1, id); v.setBigUint64(5, BigInt(offset));
@@ -697,10 +704,14 @@ function uploadOnce(agentId: string, file: Blob, name: string, onProgress: (p: n
   const id = ++upId >>> 0;
   return new Promise<Upload>((resolve, reject) => {
     let done = false, sentAt = 0, acked = st.offset;
+    const seen = { from: st.offset, at: performance.now(), waitMs: 0, piece: 0, ping: 0 };
     const base = rtt; // the round trip measured before our chunks started to share the link
     let stall: ReturnType<typeof setTimeout> | null = null;
     const finish = (err: unknown, up?: Upload) => {
       if (done) return; done = true;
+      // For the box's log: what this link really did (sizes and times only).
+      const s = (performance.now() - seen.at) / 1000, n = acked - seen.from;
+      if (n > 500_000) reportEvent('upload', `direct: ${(n / 1e6).toFixed(1)} MB in ${s.toFixed(1)} s (${(n * 8 / 1e6 / s).toFixed(1)} Mbps), largest piece ${Math.round(seen.piece / 1024)} KB, longest wait ${Math.round(seen.waitMs)} ms, slowest ping ${Math.round(seen.ping)} ms${err ? ', not finished' : ''}`);
       uploads.delete(id); if (stall) clearTimeout(stall);
       clearInterval(watch); signal?.removeEventListener('abort', onAbort);
       if (err) reject(err); else resolve(up!);
@@ -729,6 +740,9 @@ function uploadOnce(agentId: string, file: Blob, name: string, onProgress: (p: n
       const at = acked;
       const data = await file.slice(at, at + len).arrayBuffer();
       if (done) return;
+      // (+0.5: told apart from the channel's own pings, which are whole milliseconds.)
+      upPing = { t: Date.now() + 0.5, at: performance.now(), ms: null };
+      direct.send({ type: 'ping', t: upPing.t });
       sentAt = performance.now();
       if (!direct.sendBinary(upFrame(id, at, data))) { finish(new ApiError(0, 'connection lost')); return; }
       armStall();
@@ -747,11 +761,10 @@ function uploadOnce(agentId: string, file: Blob, name: string, onProgress: (p: n
       if (typeof m.token === 'string') st.token = m.token;
       const off = Number(m.offset) || 0;
       if (sentAt && off > acked) {
-        // Link speed from this chunk: its bytes over the time they took, less one round trip. Next chunk ≈ 250 ms of it.
-        const ms = performance.now() - sentAt;
-        const secs = Math.max((ms - base) / 1000, ms / 4000, 0.005);
-        const bw = (off - acked) / secs;
-        upChunk = Math.round(Math.min(UP_MAX, Math.max(UP_MIN, upChunk * 0.5 + bw * UP_SLICE_S * 0.5)));
+        const ms = performance.now() - sentAt, clean = upPing?.ms ?? null;
+        seen.waitMs = Math.max(seen.waitMs, ms); seen.piece = Math.max(seen.piece, off - acked); if (clean !== null) seen.ping = Math.max(seen.ping, clean);
+        // The last piece is whatever was left, often tiny: too small to judge the link by.
+        if (off < file.size) upChunk = nextPiece(upChunk, off - acked, ms, clean);
         sentAt = 0;
       }
       acked = off; st.offset = off;
