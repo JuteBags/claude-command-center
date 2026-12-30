@@ -20,6 +20,7 @@ import { riskTags, isDangerous, type RiskTag } from './risk.ts';
 import { VoiceRig, silence, voiced, RATE } from './voice.ts';
 import { fetchLimits } from './limits.ts';
 import { SigninWatch, type Signin } from './signin.ts';
+import { McpLogin, askMcp, choiceKey, cleanAdd, mcpArgs, mcpDenied, merged, noChoice, type McpChoice, type McpServer } from './mcp.ts';
 import { CCC_HOME } from './config.ts';
 import { agentCommands } from './commands.ts';
 import { scratchEnv } from './scratch.ts';
@@ -576,7 +577,83 @@ export class AgentManager extends EventEmitter {
     // own status line, so the terminal looks the same.
     const q = (s: string) => `"${s.replace(/"/g, '\\"')}"`;
     const statusLine = { type: 'command', command: `${q(process.execPath)} ${q(path.join(import.meta.dirname, 'statusline.mjs'))} ${row.id} ${this.cfg.port}`, padding: 0 };
-    return JSON.stringify({ hooks, statusLine, ...voice });
+    return JSON.stringify({ hooks, statusLine, ...voice, ...mcpDenied(this.mcpChoice(row.id)) });
+  }
+
+  // ---- MCP servers, per chat (mcp.ts) ----
+  private mcpChoice(id: string): McpChoice { return { ...noChoice(), ...this.store.setting<Partial<McpChoice>>(`mcp:${id}`, {}) }; }
+  private saveMcp(id: string, c: McpChoice) { this.store.setSetting(`mcp:${id}`, c); }
+  private mcpFound = new Map<string, { at: number; list: McpServer[]; checking: boolean; again: boolean }>();
+  private mcpLogins = new Map<string, McpLogin>();
+  /** The last known list, at once; when it is over a minute old (or `fresh`) a check runs and 'mcp' says when it is in. */
+  mcp(idOrName: string, fresh = false) {
+    const row = this.row(idOrName), f = this.mcpFound.get(row.id) ?? { at: 0, list: [], checking: false, again: false };
+    this.mcpFound.set(row.id, f);
+    if (fresh && f.checking) f.again = true; // the one under way may have missed the change
+    else if (!f.checking && (fresh || Date.now() - f.at > 60_000)) this.checkMcp(row, f);
+    const c = this.mcpChoice(row.id);
+    return { at: f.at || null, checking: f.checking, restart: this.live.has(row.id) && (c.started ?? choiceKey(noChoice())) !== choiceKey(c), servers: merged(f.list, c), login: this.mcpLogins.get(row.id)?.state ?? null };
+  }
+  private checkMcp(row: AgentRow, f: { at: number; list: McpServer[]; checking: boolean; again: boolean }) {
+    f.checking = true; f.again = false;
+    // With this chat's own servers but without what it switched off, so those keep their name and place in the list.
+    void askMcp(this.cfg.claudeBin, row.cwd, mcpArgs(`${row.id}.check`, this.mcpChoice(row.id))).then((l) => { if (l) f.list = l; f.at = Date.now(); f.checking = false; if (f.again) this.checkMcp(row, f); this.emit('mcp', row.id); });
+  }
+  mcpToggle(idOrName: string, server: unknown, on: unknown) {
+    const row = this.row(idOrName), c = this.mcpChoice(row.id);
+    if (typeof server !== 'string' || !merged(this.mcpFound.get(row.id)?.list ?? [], c).some((s) => s.id === server)) throw new HttpError(404, 'no such MCP server');
+    this.saveMcp(row.id, { ...c, off: on ? c.off.filter((x) => x !== server) : [...new Set([...c.off, server])] });
+    this.store.audit('owner', 'mcp:toggle', row.id, { server, on: !!on });
+    return this.mcp(row.id);
+  }
+  mcpAdd(idOrName: string, b: unknown) {
+    const row = this.row(idOrName), c = this.mcpChoice(row.id);
+    const a = cleanAdd(b, merged(this.mcpFound.get(row.id)?.list ?? [], c).map((s) => s.id));
+    if (typeof a === 'string') throw new HttpError(400, a);
+    this.saveMcp(row.id, { ...c, add: [...c.add, a] });
+    this.store.audit('owner', 'mcp:add', row.id, { server: a.name, host: new URL(a.url).host }); // not the address: it can hold a key
+    return this.mcp(row.id, true);
+  }
+  mcpRemove(idOrName: string, server: unknown) {
+    const row = this.row(idOrName), c = this.mcpChoice(row.id);
+    if (!c.add.some((a) => a.name === server)) throw new HttpError(409, 'only servers added to this chat can be removed here; the others can be switched off');
+    this.saveMcp(row.id, { ...c, add: c.add.filter((a) => a.name !== server), off: c.off.filter((x) => x !== server) });
+    const f = this.mcpFound.get(row.id); if (f) f.list = f.list.filter((s) => s.id !== server);
+    this.store.audit('owner', 'mcp:remove', row.id, { server });
+    return this.mcp(row.id);
+  }
+  mcpLogin(idOrName: string, server: unknown) {
+    const row = this.row(idOrName), c = this.mcpChoice(row.id), s = merged(this.mcpFound.get(row.id)?.list ?? [], c).find((x) => x.id === server);
+    if (!s) throw new HttpError(404, 'no such MCP server');
+    if (s.kind !== 'http' && s.kind !== 'sse') throw new HttpError(409, s.kind === 'connector' ? 'connectors are signed in on claude.ai' : 'this server has no sign-in');
+    this.mcpLogins.get(row.id)?.cancel();
+    this.store.audit('owner', 'mcp:login', row.id, { server: s.id });
+    const l: McpLogin = new McpLogin(this.cfg.claudeBin, row.cwd, s.id, c.add.find((a) => a.name === s.id) ?? null, () => {
+      if (this.mcpLogins.get(row.id) !== l) return;
+      if (l.state.phase === 'done') this.mcp(row.id, true);
+      this.emit('mcp', row.id);
+    });
+    this.mcpLogins.set(row.id, l);
+    return this.mcp(row.id);
+  }
+  mcpCode(idOrName: string, code: unknown) {
+    const row = this.row(idOrName), bad = this.mcpLogins.get(row.id) ? this.mcpLogins.get(row.id)!.code(code) : 'no sign-in is waiting';
+    if (bad) throw new HttpError(400, bad);
+    return this.mcp(row.id);
+  }
+  mcpCancel(idOrName: string) { const row = this.row(idOrName); this.mcpLogins.get(row.id)?.cancel(); this.mcpLogins.delete(row.id); this.emit('mcp', row.id); return this.mcp(row.id); }
+  /** Sleep and wake the agent, so it starts with its servers as they are now. Its conversation goes on. */
+  async mcpApply(idOrName: string, stopTurn: boolean) {
+    const row = this.row(idOrName), l = this.live.get(row.id);
+    if (l) {
+      const s = this.status(row.id);
+      if (s !== 'idle' && !stopTurn) throw new HttpError(409, `${row.name} is ${s === 'needs-you' ? 'waiting for your answer' : 'working'}: this would stop it`);
+      this.close(row.id);
+      for (let i = 0; i < 150 && this.live.get(row.id) === l; i++) await wait(200);
+      if (this.live.get(row.id) === l) throw new HttpError(504, `${row.name} is slow to stop. It picks up the changes when it next wakes.`);
+      this.open(row.id);
+    }
+    return this.mcp(row.id, true);
   }
 
   private spawn(row: AgentRow, resume: boolean, autoTrust: boolean, forkFrom?: string) {
@@ -584,6 +661,10 @@ export class AgentManager extends EventEmitter {
     if (forkFrom) args.push('--resume', forkFrom, '--fork-session', '--session-id', row.session_id);
     else if (resume) args.push('--resume', row.session_id);
     else args.push('--session-id', row.session_id);
+    // Its own MCP servers (before --name: --mcp-config takes every word up to the next flag).
+    const mcp = this.mcpChoice(row.id);
+    args.push(...mcpArgs(row.id, mcp));
+    this.saveMcp(row.id, { ...mcp, started: choiceKey(mcp) });
     args.push('--name', row.name, '--permission-mode', row.mode, '--settings', this.hookSettings(row));
     const teamNote = `You are the agent "${row.name}" in CCC (Claude Command Center). Other agents run as separate Claude sessions on this machine; reach one by its name with your SendMessage tool (ListAgents shows who is running). When the owner tags you with another agent, coordinate with it that way.`;
     args.push('--append-system-prompt', [this.cfg.appendSystemPrompt, teamNote].filter(Boolean).join('\n\n'));

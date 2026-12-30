@@ -698,6 +698,22 @@ export function startServer(cfg: Config, secrets: Secrets, store: Store, mgr: Ag
     if (m === 'GET' && r) return json(res, 200, { links: mgr.links(decodeURIComponent(r[1])) });
     r = /^\/api\/agents\/([^/]+)\/screen$/.exec(p);
     if (m === 'GET' && r) return json(res, 200, mgr.screenText(decodeURIComponent(r[1])));
+    // The agent's MCP servers: its own list, kept by CCC (mcp.ts).
+    r = /^\/api\/agents\/([^/]+)\/mcp(?:\/(toggle|add|remove|login|login\/code|login\/cancel|apply))?$/.exec(p);
+    if (r && (m === 'GET') === !r[2] && (m === 'GET' || m === 'POST')) {
+      const id = decodeURIComponent(r[1]);
+      if (m === 'GET') return json(res, 200, mgr.mcp(id, url.searchParams.get('fresh') === '1'));
+      const b = await readBody(req, 16_384);
+      switch (r[2]) {
+        case 'toggle': return json(res, 200, mgr.mcpToggle(id, b.id, b.on));
+        case 'add': return json(res, 200, mgr.mcpAdd(id, b));
+        case 'remove': return json(res, 200, mgr.mcpRemove(id, b.id));
+        case 'login': return json(res, 200, mgr.mcpLogin(id, b.id));
+        case 'login/code': return json(res, 200, mgr.mcpCode(id, b.code));
+        case 'login/cancel': return json(res, 200, mgr.mcpCancel(id));
+        case 'apply': return json(res, 200, await mgr.mcpApply(id, b.stopTurn === true));
+      }
+    }
     r = /^\/api\/agents\/([^/]+)\/([a-z]+)$/.exec(p);
     if (m === 'POST' && r) {
       const id = decodeURIComponent(r[1]);
@@ -1016,6 +1032,7 @@ export function startServer(cfg: Config, secrets: Secrets, store: Store, mgr: Ag
   mgr.on('chat', (id: string, d: ChatDelta) => broadcast('chat', { type: 'chat', id, epoch: d.epoch, prev: d.prev, seq: d.seq, added: d.added, updated: d.updated }));
   mgr.on('toast', (t) => broadcast('control', { type: 'toast', ...t }));
   claudeLogin.on('change', (s) => { if (s.phase === 'done') mgr.checkSignin(); broadcast('control', { type: 'claude.login', login: s }); });
+  mgr.on('mcp', (agentId) => broadcast('control', { type: 'mcp', agentId }));
   mgr.on('signin', (signin) => broadcast('control', { type: 'signin', signin }));
   mgr.on('limits', (limits) => broadcast('control', { type: 'limits', limits }));
   mgr.on('artifacts', (agentId) => broadcast('control', { type: 'artifacts', agentId }));
