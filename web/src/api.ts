@@ -2,7 +2,7 @@
 import { getState, setState, toast, upsertAgent, mergeChat, markKept, RECENT_MS, type Decision, type DecisionKind, type Recent, type State } from './store.ts';
 import { readChat } from './chatdb.ts';
 import { reconcile, prepend } from './sync.ts';
-import type { AgentView, ApprovalView, AuditRow, ChatItem, PermissionMode, PreviewInfo, PreviewsView, ProcInfo, AgentNote, ShareInfo, ClaudeInfo, ClaudeSettings, ClaudeUsage } from './types.ts';
+import type { AgentView, ApprovalView, AuditRow, ChatItem, PermissionMode, PreviewInfo, PreviewsView, ProcInfo, AgentNote, ShareInfo, ClaudeInfo, ClaudeSettings, ClaudeUsage, McpView } from './types.ts';
 import { demoApi, demoFileUrl, startDemo } from './demo.ts';
 import { isOutdated } from './update.ts';
 import { UP_MIN, nextPiece } from './upload-pace.ts';
@@ -126,6 +126,10 @@ function recentOf(s: State, id: string, kind: DecisionKind, elsewhere = false, s
 }
 
 export const api = {
+  /** The MCP servers of one chat. News comes as 'mcp' on the socket (ccc:mcp). */
+  mcp: (id: string, fresh = false) => call<McpView>('GET', `/api/agents/${enc(id)}/mcp${fresh ? '?fresh=1' : ''}`),
+  /** A change to one chat's MCP servers; it answers with the new view. */
+  mcpDo: (id: string, what: 'toggle' | 'add' | 'remove' | 'login' | 'login/code' | 'login/cancel' | 'apply', body: Record<string, unknown> = {}) => act(call<Partial<McpView>>('POST', `/api/agents/${enc(id)}/mcp/${what}`, body)),
   /** Claude on this machine (Settings → Claude, Usage). The sign-in's progress comes as 'claude.login' on the socket. */
   claude: () => call<ClaudeInfo>('GET', '/api/claude'),
   claudeUsage: () => call<ClaudeUsage>('GET', `/api/claude/usage?tz=${new Date().getTimezoneOffset()}`),
@@ -988,6 +992,7 @@ function onControl(m: any) {
     }); break;
     case 'host': setState({ host: m.host }); break;
     case 'signin': setState({ signin: m.signin ?? null }); break;
+    case 'mcp': window.dispatchEvent(new CustomEvent('ccc:mcp', { detail: m.agentId })); break;
     case 'claude.login': if (m.login && typeof m.login === 'object') setState({ claudeLogin: m.login }); break;
     case 'limits': setState({ limits: m.limits ?? null }); break;
     case 'artifacts': window.dispatchEvent(new CustomEvent('ccc:artifacts', { detail: m.agentId })); break;

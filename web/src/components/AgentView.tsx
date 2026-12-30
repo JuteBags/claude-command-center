@@ -30,6 +30,8 @@ import { voiceSupported } from '../voice.ts';
 import { cancelNote, endNote, hostVoice, isTaking, messageWith, retryNote, sendOnce, setVoiceNote, startNote, useTaking, useVoiceNote, type VoiceWords } from '../voice-session.ts';
 import { VoiceBar } from './VoiceBar.tsx';
 import { commandPage } from '@/ui/usage-math';
+import { Plug } from 'lucide-react';
+import { McpSheet, mcpWasOpen } from './Mcp.tsx';
 import { ChatSkeleton } from '@/ui/skeleton';
 const TerminalLazy = lazy(() => import('./Terminal.tsx').then((m) => ({ default: m.Terminal })));
 const Terminal = (p: { id: string; running: boolean; onWake: () => void }) => <Suspense fallback={<div className="term-wrap" />}><TerminalLazy {...p} /></Suspense>;
@@ -58,6 +60,13 @@ export function AgentView({ id, pane, desktop }: { id: string; pane: Pane; deskt
   const wide = useMedia('(min-width: 1360px)');
   const roomy = useMedia('(min-width: 1180px)');
   const [menu, setMenu] = useState(false);
+  // MCP servers, over the chat (/mcp or the ⋯ menu). A phone that drops the page while you sign in elsewhere finds it open again.
+  const [mcp, setMcp] = useState(() => mcpWasOpen(id));
+  useEffect(() => {
+    const f = (e: Event) => { if ((e as CustomEvent<string>).detail === id) setMcp(true); };
+    window.addEventListener('ccc:mcp-open', f);
+    return () => window.removeEventListener('ccc:mcp-open', f);
+  }, [id]);
   const v = useVerbosity();
   const [beside, setBesideS] = useState<Beside>(besideNow);
   const setBeside = (b: Beside) => { setBesideS(b); localStorage.setItem('ccc.beside', b); if (b !== 'none') localStorage.setItem('ccc.besideLast', b); };
@@ -217,7 +226,8 @@ export function AgentView({ id, pane, desktop }: { id: string; pane: Pane; deskt
         ) : null}
       </Group>
 
-      {menu ? <AgentMenu agent={agent} onClose={() => setMenu(false)} peers={peers.length > 1 ? { at: idx + 1, of: peers.length, step } : null} /> : null}
+      {mcp ? <McpSheet agent={agent} onClose={() => setMcp(false)} /> : null}
+      {menu ? <AgentMenu agent={agent} onMcp={() => { setMenu(false); setMcp(true); }} onClose={() => setMenu(false)} peers={peers.length > 1 ? { at: idx + 1, of: peers.length, step } : null} /> : null}
     </div>
   );
 }
@@ -722,6 +732,7 @@ function Composer({ agent, desktop, onQueued, dropPending }: { agent: A; desktop
     if (uploading) { if (body || files.length) setAfterUpload(true); return; }
     if (!body && !files.some((f) => f.status === 'done')) return;
     // /login, /logout, /config and /usage are about the machine, not this chat: CCC has a page for each.
+    if (body === '/mcp' && !files.length) { setText(''); saveDraft(agent.id, ''); window.dispatchEvent(new CustomEvent('ccc:mcp-open', { detail: agent.id })); return; }
     const page = files.length ? null : commandPage(body);
     if (page) { setText(''); saveDraft(agent.id, ''); go(`settings/${page}`); return; }
     // Taken out of the composer and this device's store in one step: they go with this message, once.
@@ -902,7 +913,7 @@ function untilClosed(id: string, ms = 30000) {
   });
 }
 
-function AgentMenu({ agent, onClose, peers }: { agent: A; onClose: () => void; peers: { at: number; of: number; step: (d: number) => void } | null }) {
+function AgentMenu({ agent, onClose, onMcp, peers }: { agent: A; onClose: () => void; onMcp: () => void; peers: { at: number; of: number; step: (d: number) => void } | null }) {
   const modes = useStore((s) => s.config?.modes ?? (['manual', 'acceptEdits', 'plan', 'auto', 'bypassPermissions'] as PermissionMode[]));
   const [edit, setEdit] = useState<null | 'rename' | 'label' | 'fork' | 'mode'>(null);
   const [val, setVal] = useState('');
@@ -961,6 +972,7 @@ function AgentMenu({ agent, onClose, peers }: { agent: A; onClose: () => void; p
         <button className="menu-item" onClick={() => { setVal(agent.name); setEdit('rename'); }}><Icon name="edit" />Rename</button>
         <button className="menu-item" onClick={() => { setVal(agent.label ?? ''); setEdit('label'); }}><Icon name="key" />Label</button>
         <button className="menu-item" onClick={() => { setVal(`${agent.name}-2`); setEdit('fork'); }}><Icon name="fork" />Fork</button>
+        <button className="menu-item" onClick={onMcp}><Plug size={20} strokeWidth={1.6} aria-hidden="true" />MCP servers</button>
         <button className="menu-item" onClick={() => setEdit('mode')}><Icon name="shield" />Change mode<span className="faint small push">{MODE_LABEL[agent.mode]}</span></button>
         <button className="menu-item" onClick={() => void run(() => navigator.clipboard.writeText(`cd "${agent.cwd}" && claude --resume ${agent.sessionId}`), 'Resume command copied')}><Icon name="copy" />Copy resume command</button>
         <div className="menu-sep" />
