@@ -5,11 +5,13 @@ import { useState } from 'react';
 import { api } from '../api.ts';
 import { pendingApprovals, useStore } from '../store.ts';
 import type { AgentView, ApprovalView } from '../types.ts';
-import { ago, base, byAttention, doingLine, firstLine, go, waitLabel, useTick, useSyncing } from '../util.ts';
+import { ago, base, byAttention, byName, doingLine, firstLine, go, waitLabel, useTick, useSyncing } from '../util.ts';
 import { Avatar } from './Avatar.tsx';
 import { Icon } from './Icon.tsx';
 import { Skeleton } from './Skeleton.tsx';
 import { headTitle } from '@/ui/decision';
+import { PinSheet } from '@/ui/pin-sheet';
+import { useHold } from '@/ui/use-hold';
 import { Empty } from '@/ui/skeleton';
 
 /** Where an agent works, as people read it: "~/work/Intelehealth". */
@@ -32,11 +34,12 @@ function lineOf(a: AgentView, ask: ApprovalView | undefined): string {
 }
 const Muted = () => <span className="muted-glyph" title="Muted" aria-label="Muted"><Icon name="bellOff" size={13} /></span>;
 
-export function AgentRow({ a, approvals, selected }: { a: AgentView; approvals: ApprovalView[]; selected?: boolean }) {
+export function AgentRow({ a, approvals, selected, onHold }: { a: AgentView; approvals: ApprovalView[]; selected?: boolean; onHold: (id: string) => void }) {
+  const hold = useHold(() => onHold(a.id));
   const asks = approvals.filter((p) => p.agentId === a.id).sort((x, y) => x.createdAt - y.createdAt);
   const waiting = a.status === 'needs-you' || !!asks.length, asleep = a.status === 'closed';
   return (
-    <button className={`wk-row ag-row ${selected ? 'sel' : ''} ${asleep ? 'zz' : ''}`} onClick={() => openAgent(a)}
+    <button className={`wk-row ag-row ${selected ? 'sel' : ''} ${asleep ? 'zz' : ''}`} onClick={() => openAgent(a)} {...hold}
       aria-current={selected ? 'true' : undefined} aria-label={asleep ? `${a.name}, asleep. Open to wake it` : undefined}>
       <Avatar agent={{ id: a.id, status: asleep ? 'closed' : 'idle', unread: false }} size={38} />
       <span className="wk-name">
@@ -69,16 +72,19 @@ export function Agents({ selected }: { selected?: string | null }) {
 
   const match = (a: AgentView) => !q || `${a.name} ${a.label ?? ''} ${folderOf(a)}`.toLowerCase().includes(q.toLowerCase());
   const list = agents.filter(match).sort(byAttention);
+  const [held, setHeld] = useState<string | null>(null);
+  // Pinned agents stay at the top whatever they are doing, asleep or not, and aren't repeated below.
+  const pinned = list.filter((a) => a.pinned).sort(byName), rest = list.filter((a) => !a.pinned);
   const isYours = (a: AgentView) => a.status === 'needs-you' || !!a.dialog || approvals.some((p) => p.agentId === a.id);
-  const yours = list.filter((a) => a.status !== 'closed' && isYours(a));
-  const awake = list.filter((a) => a.status !== 'closed' && !isYours(a));
-  const asleep = list.filter((a) => a.status === 'closed');
+  const yours = rest.filter((a) => a.status !== 'closed' && isYours(a));
+  const awake = rest.filter((a) => a.status !== 'closed' && !isYours(a));
+  const asleep = rest.filter((a) => a.status === 'closed');
 
   // Folders ordered by their most urgent agent, then by most recent activity.
-  const folders = [...list.reduce((m, a) => m.set(folderOf(a), [...(m.get(folderOf(a)) ?? []), a]), new Map<string, AgentView[]>())]
+  const folders = [...rest.reduce((m, a) => m.set(folderOf(a), [...(m.get(folderOf(a)) ?? []), a]), new Map<string, AgentView[]>())]
     .sort((x, y) => byAttention(x[1][0], y[1][0]));
 
-  const rows = (as: AgentView[]) => <div className="wk-list">{as.map((a) => <AgentRow key={a.id} a={a} approvals={approvals} selected={a.id === selected} />)}</div>;
+  const rows = (as: AgentView[]) => <div className="wk-list">{as.map((a) => <AgentRow key={a.id} a={a} approvals={approvals} selected={a.id === selected} onHold={setHeld} />)}</div>;
   // The one switch sits on the first heading, so it costs no row of its own.
   const swap = <button className="sec-act" onClick={() => setGroup(by === 'folder' ? 'state' : 'folder')}>{by === 'folder' ? 'By state' : 'By folder'}</button>;
 
@@ -89,7 +95,8 @@ export function Agents({ selected }: { selected?: string | null }) {
         <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Find an agent or folder" aria-label="Find an agent or folder" />
       </label>
 
-      {by === 'folder' && list.length ? <><h2 className="sec-h">Folders{swap}</h2>{folders.map(([f, as]) => {
+      {pinned.length ? <section aria-label="Pinned"><h2 className="sec-h">Pinned{rest.length && (by === 'folder' || yours.length || awake.length) ? null : swap}</h2>{rows(pinned)}</section> : null}
+      {by === 'folder' && rest.length ? <><h2 className="sec-h">Folders{swap}</h2>{folders.map(([f, as]) => {
         const isFolded = folded.has(f) && !q;
         const waitingN = as.filter(isYours).length;
         return (
@@ -121,6 +128,7 @@ export function Agents({ selected }: { selected?: string | null }) {
 
       {!list.length ? (syncing && !q ? <Skeleton /> : (q ? <Empty title={`No agent matches “${q}”`}>Search looks at names, folders and labels.</Empty> : <Empty title="No agents yet">Tap New agent, say what it should do and pick a folder.</Empty>)) : null}
 
+      {held ? <PinSheet id={held} onClose={() => setHeld(null)} /> : null}
       {!syncing ? (
         <button className="adopt-row" onClick={() => window.dispatchEvent(new Event('ccc:adopt'))}>
           <Icon name="plus" size={16} />Add an existing session<span className="faint small">from a Claude Code you started elsewhere</span>
