@@ -7,6 +7,7 @@ import { toast } from '../store.ts';
 import { ago, base } from '../util.ts';
 import { Icon } from './Icon.tsx';
 import { Md } from './Md.tsx';
+import { Player } from './Player.tsx';
 import { ListSkeleton } from '@/ui/skeleton';
 import { fileLook, fileMeaning, Lock, Link2 } from '@/ui/file-kind';
 import { CodeView } from './Code.tsx';
@@ -288,8 +289,8 @@ function Viewer({ agentId, path, onBack }: { agentId: string; path: string; onBa
       <div className="fx-body">
         {err ? <div className="fx-none"><p className="muted">{err}</p><a className="btn small" href={dlUrl} download={base(path)}>Download</a></div>
           : !doc ? <p className="faint center pad">Opening…</p>
-          : isVideo ? <div className="fx-media"><video controls playsInline preload="metadata" src={api.fileUrl(agentId, path)} /></div>
-          : isAudio ? <div className="fx-media audio"><audio controls preload="metadata" src={api.fileUrl(agentId, path)} /></div>
+          : isVideo ? <Player key={path} kind="video" src={api.fileUrl(agentId, path)} />
+          : isAudio ? <Player key={path} kind="audio" src={api.fileUrl(agentId, path)} />
           : isPdf ? <PdfView url={api.fileUrl(agentId, path)} pages={pdfPages} />
           : isImg ? <div className="fx-img"><img src={api.fileUrl(agentId, path)} alt={base(path)} /></div>
           : binary ? <div className="fx-none"><p className="muted">Binary file, {size(doc.size)}.</p><a className="btn small" href={api.fileUrl(agentId, path)} download>Download</a></div>

@@ -6,6 +6,7 @@
 //  • Only artifacts no agent here published (typed decks/docs) open in Claude.
 // A claude.ai artifact link anywhere in a reply opens the full-screen viewer (openArtifact).
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { Player } from './Player.tsx';
 import { api, WORKSPACE, type LocalArtifact, type PublishedArtifact } from '../api.ts';
 import { toast } from '../store.ts';
 import type { ChatItem } from '../types.ts';
@@ -132,7 +133,7 @@ export function Preview({ a, agentId: chatId, onBack, onReload }: { a: Artifact;
           : a.kind === 'html' ? <div className="art-zoom"><iframe className="art-frame" src={api.fileViewUrl(agentId, a.ref)} sandbox="allow-scripts" title={a.title} /></div>
           : a.kind === 'pdf' ? <PdfView url={api.fileViewUrl(agentId, a.ref)} title={a.title} />
           : a.kind === 'md' ? (md === null ? <p className="faint center pad">Opening…</p> : <div className="fx-md"><Md text={md} fileBase={agentId} /></div>)
-          : a.kind === 'video' ? <div className="fx-media"><video controls playsInline preload="metadata" src={api.fileUrl(agentId, a.ref)} /></div>
+          : a.kind === 'video' ? <Player key={a.ref} kind="video" src={api.fileUrl(agentId, a.ref)} />
           : a.kind === 'image' || a.kind === 'svg' ? <div className="fx-img"><img src={api.fileUrl(agentId, a.ref)} alt={a.title} /></div>
           : (
             <div className="art-link">

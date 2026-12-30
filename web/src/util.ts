@@ -35,13 +35,23 @@ export function useRoute(): Route {
 }
 
 // ---------- media ----------
+/**
+ * A media query, held still while something is full screen. A phone turns sideways for a full-screen video and is then
+ * wide enough for the desktop layout; switching would rebuild the page and take the playing video with it (owner,
+ * 31 Dec 2026). A change also waits a moment, because the new width can arrive just before full screen is reported, and
+ * the old one only after it has ended.
+ */
 export function useMedia(q: string) {
   const [m, setM] = useState(() => matchMedia(q).matches);
   useEffect(() => {
     const mq = matchMedia(q);
-    const f = () => setM(mq.matches);
-    mq.addEventListener('change', f);
-    return () => mq.removeEventListener('change', f);
+    let t: ReturnType<typeof setTimeout> | undefined;
+    const later = (ms: number) => { clearTimeout(t); t = setTimeout(() => { if (!document.fullscreenElement) setM(mq.matches); }, ms); };
+    const onChange = () => later(200), onFull = () => later(1000);
+    mq.addEventListener('change', onChange);
+    document.addEventListener('fullscreenchange', onFull);
+    setM(mq.matches);
+    return () => { clearTimeout(t); mq.removeEventListener('change', onChange); document.removeEventListener('fullscreenchange', onFull); };
   }, [q]);
   return m;
 }
@@ -98,6 +108,9 @@ export function suggestName(task: string, taken: Set<string>): string {
   while (taken.has(out)) out = `${n}-${i++}`;
   return out;
 }
+
+/** Pinned agents in a fixed order, so the top of the list never moves under your thumb. */
+export const byName = (a: AgentView, b: AgentView) => a.name.localeCompare(b.name);
 
 // ---------- ordering: the cost of waiting decides the order ----------
 export const RANK: Record<AgentView['status'], number> = { 'needs-you': 0, working: 1, starting: 2, closing: 3, idle: 4, closed: 5 };
