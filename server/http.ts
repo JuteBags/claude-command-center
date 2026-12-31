@@ -372,6 +372,11 @@ export function startServer(cfg: Config, secrets: Secrets, store: Store, mgr: Ag
     if (p === '/api/links' && m === 'GET') return json(res, 200, links.view());
     const lr = /^\/api\/links\/recent\/([a-f0-9]{12})$/.exec(p);
     if (lr && m === 'GET') return json(res, 200, links.recent(lr[1]));
+    if (p === '/api/links/sent' && m === 'GET') {
+      const a = mgr.views().find((v) => v.id === url.searchParams.get('agent'));
+      if (!a) throw new HttpError(404, 'no such agent');
+      return json(res, 200, links.sentBy(a.name, Number(url.searchParams.get('after')) || 0));
+    }
     const lk = /^\/api\/links\/(code|remove|agents|send|reply|request)$/.exec(p);
     if (lk && m === 'POST') {
       const pub = !!onPublic.get(req);

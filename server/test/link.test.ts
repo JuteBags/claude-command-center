@@ -78,3 +78,13 @@ test('a frame that breaks something ends that connection, not the server', () =>
 test('the owner can change who may use it, down to nobody', () => {
   const x = make(); x.l.setAllowed(['WhatsApp', 'nobody']); assert.deepEqual(x.l.allowed(), ['WhatsApp']); x.l.setAllowed([]); assert.deepEqual(x.l.allowed(), []);
 });
+test('what an agent told the computers, for its chat: its messages and answers, nobody else\'s, newer ones only on asking again', () => {
+  const x = make(); const p = x.pair(); const s = x.up(p), cli = x.conn({ t: 'auth', role: 'cli', ...p }); const seen: string[] = []; x.l.on('message', (id) => seen.push(id));
+  x.l.setAllowed(['Vm-Manager', 'WhatsApp']);
+  const m = x.l.sendOut('Vm-Manager', 'My-Laptop/shop', 'hi', null); assert.deepEqual(seen, [m.id]);
+  s.say({ t: 'reply', id: m.id, text: 'yo' }); x.l.sendOut('WhatsApp', 'My-Laptop/shop', 'other', null);
+  cli.say({ t: 'ask', to: 'Vm-Manager', text: 'which?', from: 'Claude in shop' }); const q = cli.last('asked').id;
+  assert.equal(x.l.sentBy('Vm-Manager').length, 1); x.tick(5000); x.l.answer('Vm-Manager', q, 'that one');
+  assert.deepEqual(x.l.sentBy('Vm-Manager'), [{ id: q, at: 1e12 + 5000, computer: 'My-Laptop', to: 'Claude in shop', text: 'that one' }, { id: m.id, at: 1e12, computer: 'My-Laptop', to: 'shop', text: 'hi' }]);
+  assert.deepEqual(x.l.sentBy('Vm-Manager', 1e12 + 1).map((r) => r.id), [q]);
+});

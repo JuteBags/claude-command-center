@@ -50,6 +50,8 @@ export type ChatItem =
   /** `via` (frames.ts): it came over CCC Link from this computer, so `from` is no agent of this box, whatever its name.
    *  `notes`: the process notes that went in front of it (Procs.tsx, NotesTab). */
   | { kind: 'peer'; id: string; ts: string; from: string; text: string; via?: string; notes?: string }
+  /** Told to one of the owner's computers over CCC Link (link-sent.ts); not in the transcript. */
+  | { kind: 'sent'; id: string; ts: string; to: string; via: string; text: string }
   /** End of a turn, from Claude's own turn_duration record. */
   | { kind: 'turn'; id: string; ts: string; ms: number }
   /** A tool call that didn't run. `declined`: someone said no or stopped it; otherwise a rule, hook or safety check did. */

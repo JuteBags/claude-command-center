@@ -131,6 +131,14 @@ export class Links extends EventEmitter {
     return this.store.db.prepare('SELECT * FROM link_msgs WHERE link=? ORDER BY created DESC LIMIT ?').all(link, n).map((r) => { const m = this.row(r); return { ...m, text: m.text.slice(0, 1500), reply: m.reply?.slice(0, 3000) ?? null }; });
   }
 
+  /** What an agent here told the computers, whole, for its chat: its messages, and its answers to their questions. */
+  sentBy(agent: string, after = 0, n = 60): { id: string; at: number; computer: string; to: string; text: string }[] {
+    const names = new Map(this.computers().map((c) => [c.id, c.name]));
+    return (this.store.db.prepare(`SELECT id, link, CASE dir WHEN 'out' THEN created ELSE ended END at, CASE dir WHEN 'out' THEN to_agent ELSE from_agent END who, CASE dir WHEN 'out' THEN text ELSE reply END said
+      FROM link_msgs WHERE ((dir='out' AND from_agent=?1 COLLATE NOCASE) OR (dir='in' AND to_agent=?1 COLLATE NOCASE AND reply IS NOT NULL)) AND at>=?2 ORDER BY at DESC LIMIT ?3`).all(agent, after, n) as any[])
+      .map((r) => ({ id: r.id, at: r.at, computer: names.get(r.link) ?? 'a removed computer', to: r.who, text: r.said }));
+  }
+
   // ---------- the owner, from the app ----------
   newCode(): { code: string; until: number } {
     const value = Array.from({ length: 8 }, () => ALPHABET[crypto.randomInt(ALPHABET.length)]).join('');
@@ -169,6 +177,7 @@ export class Links extends EventEmitter {
     const m = this.add({ id: crypto.randomBytes(8).toString('hex'), link: c.id, dir: 'out', from, to: agent, text, session, state: 'queued' });
     this.deps.audit(`agent:${from}`, 'link-send', null, { to: `${c.name}/${agent}`, text: text.slice(0, 500) });
     this.push(m);
+    this.emit('message', m.id); // an open chat shows it at once
     return { ...m, online: this.live.has(c.id) };
   }
   /** Ask the owner, on that computer, to open a session there or to add a skill. Nothing happens until they click. */
@@ -186,6 +195,7 @@ export class Links extends EventEmitter {
     this.store.db.prepare('UPDATE link_msgs SET req=? WHERE id=?').run(JSON.stringify({ ...r, project: p?.name }), m.id);
     this.deps.audit(`agent:${from}`, 'link-request', null, { computer: c.name, what });
     this.push(m);
+    this.emit('message', m.id);
     return { ...m, online: this.live.has(c.id) };
   }
   /** An agent here answers what a laptop agent asked it. */
