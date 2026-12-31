@@ -6,7 +6,8 @@ import { api, loadChat, loadOlder, setFocus, type Upload } from '../api.ts';
 import { getState, pendingApprovals, toast, useStore } from '../store.ts';
 import { MODE_LABEL, MODE_HINT, type AgentView as A, type ChatItem, type PermissionMode } from '../types.ts';
 import { ago, base, byAttention, changes, clock, diffCount, go, kTokens, pendingLabel, waitLabel, doingLine, prettyActivity, shortPath, statusLine, toolDiff, useMedia, useTick, useVerbosity, useSyncing } from '../util.ts';
-import { unframe } from '../frames.ts';
+import { sentPreview, unframe } from '../frames.ts';
+import { useWithSent } from '../link-sent.ts';
 import { mirrorBox, type Span } from '../sync.ts';
 import { Avatar } from './Avatar.tsx';
 import { DialogCard, Diff } from './Cards.tsx';
@@ -55,7 +56,7 @@ export function AgentView({ id, pane, desktop }: { id: string; pane: Pane; deskt
   const approvals = useStore(pendingApprovals);
   const held = useStore((s) => (agent ? s.chats[agent.id] : undefined));
   // Messages as the owner reads them, without the frames meant for Claude (frames.ts).
-  const chat = useMemo(() => held?.map((c) => unframe(c, stripNotes)), [held]);
+  const chat = useWithSent(agent?.id, useMemo(() => held?.map((c) => unframe(c, stripNotes)), [held]));
   const timeout = useStore((s) => s.config?.approvalTimeoutSec);
   const wide = useMedia('(min-width: 1360px)');
   const roomy = useMedia('(min-width: 1180px)');
@@ -248,15 +249,18 @@ function blocks(items: ChatItem[]): Block[] {
 }
 
 /** A turn: what you asked, the work in between, and the final reply (the last assistant message). */
-interface Turn { id: string; ask: ChatItem | null; work: ChatItem[]; final: Extract<ChatItem, { kind: 'assistant' }> | null; notices: ChatItem[]; done: boolean; ms: number }
+interface Turn { id: string; ask: ChatItem | null; work: ChatItem[]; final: Extract<ChatItem, { kind: 'assistant' }> | null; notices: ChatItem[]; sent: Sent[]; done: boolean; ms: number }
+type Sent = Extract<ChatItem, { kind: 'sent' }>;
 function turns(items: ChatItem[], live: boolean): Turn[] {
   const out: Turn[] = [];
   let cur: Turn | null = null;
   for (const it of items) {
-    if (it.kind === 'user' || it.kind === 'command' || it.kind === 'peer') { cur = { id: it.id, ask: it, work: [], final: null, notices: [], done: false, ms: 0 }; out.push(cur); continue; }
+    if (it.kind === 'user' || it.kind === 'command' || it.kind === 'peer') { cur = { id: it.id, ask: it, work: [], final: null, notices: [], sent: [], done: false, ms: 0 }; out.push(cur); continue; }
+    // Sent to a computer: with the turn it was sent in. Sent after it ended (from the background): still that one.
+    if (it.kind === 'sent') { (cur ?? out[out.length - 1])?.sent.push(it); continue; }
     // A compaction stands on its own between turns, never tucked inside the previous turn's work.
-    if (it.kind === 'system' && it.compact) { out.push({ id: it.id, ask: it, work: [], final: null, notices: [], done: true, ms: 0 }); cur = null; continue; }
-    if (!cur) { cur = { id: `pre-${it.id}`, ask: null, work: [], final: null, notices: [], done: false, ms: 0 }; out.push(cur); }
+    if (it.kind === 'system' && it.compact) { out.push({ id: it.id, ask: it, work: [], final: null, notices: [], sent: [], done: true, ms: 0 }); cur = null; continue; }
+    if (!cur) { cur = { id: `pre-${it.id}`, ask: null, work: [], final: null, notices: [], sent: [], done: false, ms: 0 }; out.push(cur); }
     if (it.kind === 'turn') { cur.done = true; cur.ms = it.ms; cur = null; continue; }
     if (it.kind === 'notice') { cur.notices.push(it); continue; }
     cur.work.push(it);
@@ -443,9 +447,10 @@ function TurnView({ t, arts, agent, running }: { t: Turn; arts: Artifact[]; agen
           {open ? <Timeline work={t.work} agent={agent} notes={quiet} /> : null}
         </div>
       ) : null}
-      {/* What this agent told other agents (its SendMessage calls), visible without opening the steps. */}
-      {tools.filter((x) => x.name === 'SendMessage' && x.input && typeof x.input.to === 'string').map((x) => (
-        <PeerBubble key={`${x.id}:out`} dir="out" name={peerLabel(String(x.input.to))} text={String(x.input.message ?? '')} summary={typeof x.input.summary === 'string' ? x.input.summary : undefined} ts={x.ts} fileBase={fileBase} />
+      {/* What this agent told other agents (its SendMessage calls) and the owner's computers (CCC Link), visible without opening the steps. */}
+      {[...tools.filter((x) => x.name === 'SendMessage' && x.input && typeof x.input.to === 'string'), ...t.sent].sort((a, b) => Date.parse(a.ts) - Date.parse(b.ts)).map((x) => (x.kind === 'sent'
+        ? <PeerBubble key={x.id} dir="out" name={x.to} via={x.via} text={x.text} summary={sentPreview(x.text)} ts={x.ts} fileBase={fileBase} />
+        : <PeerBubble key={`${x.id}:out`} dir="out" name={peerLabel(String(x.input.to))} text={String(x.input.message ?? '')} summary={typeof x.input.summary === 'string' ? x.input.summary : undefined} ts={x.ts} fileBase={fileBase} />
       ))}
       {t.final ? <div className="msg assistant final"><Reply text={t.final.text} fileBase={fileBase} /></div> : null}
       {t.final && !running ? <MadeLinks work={t.work} from={t.ask && 'ts' in t.ask ? t.ask.ts : undefined} to={t.final.ts} reply={t.final.text} arts={arts} agentId={agent.id} cwd={agent.cwd} /> : null}
@@ -530,7 +535,7 @@ function PeerBubble({ dir, name, via, text, summary, ts, fileBase }: { dir: 'in'
       <div className="peer-head">
         <span className="peer-dir" aria-hidden="true">{dir === 'in' ? '↘' : '↗'}</span>
         <span className="faint small">{dir === 'in' ? 'from' : 'to'}</span>
-        {peer ? <button className="peer-name" onClick={() => go(`agent/${peer.id}`)} title={`Open ${peer.name}`}><Avatar agent={peer} size={18} />{name}</button> : via ? <button className="peer-name" onClick={() => go('settings/computers')} title={`On ${via}: open Computers`}><Icon name="laptop" size={16} /><span className="peer-who">{name}</span><span className="faint peer-via trunc">{via}</span></button> : <b className="peer-name">{name}</b>}
+        {peer ? <button className="peer-name" onClick={() => go(`agent/${peer.id}`)} title={`Open ${peer.name}`}><Avatar agent={peer} size={18} />{name}</button> : via ? <button className="peer-name" onClick={() => go('settings/computers')} title={`On ${via}: open Computers`}><Icon name="laptop" size={16} /><span className="peer-who">{name}</span>{via !== name ? <span className="faint peer-via trunc">{via}</span> : null}</button> : <b className="peer-name">{name}</b>}
         <time className="faint small">{clock(ts)}</time>
       </div>
       <button className="peer-body" onClick={() => setOpen(!open)} aria-expanded={open} aria-label={open ? 'Collapse message' : 'Expand message'}>

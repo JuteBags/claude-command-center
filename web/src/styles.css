@@ -1140,7 +1140,7 @@ html.solid-chrome .sheet-glass { -webkit-backdrop-filter: none; backdrop-filter:
 .voice-pending { display: inline-flex; align-items: center; gap: 6px; }
 
 /* Messages between agents: a quiet peer style, neither the owner's bubble nor the agent's reply. */
-.peer-msg { display: flex; flex-direction: column; gap: 4px; max-width: min(92%, 640px); padding: 8px 12px; border-radius: var(--r-in); border: 1px solid var(--border); background: var(--side); }
+.peer-msg { display: flex; flex-direction: column; gap: 4px; max-width: min(84%, 640px); padding: 8px 12px; border-radius: var(--r-in); border: 1px solid var(--border); background: var(--side); } /* 84%: on a phone, which side it is on must show */
 .peer-msg.in { align-self: flex-start; background: color-mix(in oklab, var(--teal) 9%, var(--surface)); }
 .peer-msg.out { align-self: flex-end; background: color-mix(in oklab, var(--accent) 7%, var(--surface)); }
 .peer-head { display: flex; align-items: center; gap: 6px; font-size: 13px; }

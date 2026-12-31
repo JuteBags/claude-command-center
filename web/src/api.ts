@@ -21,6 +21,8 @@ export interface LinksView {
 }
 export interface LinkSession { id: string; title: string; at: number; live?: 'busy' | 'idle' | 'waiting' }
 export interface LinkMsg { id: string; dir: 'out' | 'in'; from: string; to: string; text: string; state: 'queued' | 'working' | 'done' | 'failed'; created: number; reply: string | null; error: string | null; denied: string | null }
+/** Something an agent here told a computer over CCC Link. */
+export interface LinkSent { id: string; at: number; computer: string; to: string; text: string }
 export interface FileList { root: string; path: string; parent: string | null; entries: FileEntry[] }
 
 /** An uploaded file. image / pdf: Claude opens them itself (sees the image, reads the PDF). Others: by path. */
@@ -154,6 +156,7 @@ export const api = {
   pinPreview: (id: string, pinned: boolean) => act(call('POST', `/api/previews/${enc(id)}/pin`, { pinned })),
   linkState: () => call<LinksView>('GET', '/api/links'),
   linkRecent: (id: string) => call<LinkMsg[]>('GET', `/api/links/recent/${enc(id)}`),
+  linkSent: (agent: string, after: number) => call<LinkSent[]>('GET', `/api/links/sent?agent=${enc(agent)}&after=${after}`),
   linkCode: () => call<{ code: string; until: number; host: string | null }>('POST', '/api/links/code', {}),
   linkRemove: (id: string) => call<LinksView>('POST', '/api/links/remove', { id }),
   linkAgents: (agents: string[]) => call<LinksView>('POST', '/api/links/agents', { agents }),
